@@ -179,6 +179,7 @@ impl GameState {
     fn ordinary_fielding_outcome(
         &self,
         attempt: &FielderInterception<'_>,
+        selection_path: FieldingSelectionPath,
         fielders: &[ActiveFielder],
         before: &RunnersOnBase,
         batting_side: RL,
@@ -220,7 +221,7 @@ impl GameState {
             return Ok(Some(outcome));
         }
 
-        let mut diagnostics = attempt.diagnostics(FieldingSelectionPath::Interception);
+        let mut diagnostics = attempt.diagnostics(selection_path);
         diagnostics.error_type = None;
         diagnostics.catch_time_sec = ball.time_to_field;
         if diagnostics.catch_type == CatchType::Fumble {
@@ -251,16 +252,26 @@ impl GameState {
         let mut misplays = Vec::new();
         // Remove later mistakes first so a covering fielder is only charged for
         // what happened after the ball was already past the initial fielder.
+        let primary_path = if fielding.covering_interception.is_some() {
+            FieldingSelectionPath::Interception
+        } else {
+            fielding.selection_path
+        };
         let attempts = fielding
             .covering_interception
             .iter()
-            .chain(std::iter::once(&fielding.primary_interception));
-        for attempt in attempts {
+            .map(|attempt| (attempt, FieldingSelectionPath::Covering))
+            .chain(std::iter::once((
+                &fielding.primary_interception,
+                primary_path,
+            )));
+        for (attempt, selection_path) in attempts {
             let Some(kind) = attempt.error_type else {
                 continue;
             };
             let ordinary = match self.ordinary_fielding_outcome(
                 attempt,
+                selection_path,
                 ctx.fielders,
                 ctx.runners,
                 batting_side,

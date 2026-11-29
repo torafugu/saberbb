@@ -12,7 +12,7 @@ use crate::domain::resolver::batting_resolver::{
 };
 use crate::domain::resolver::fielding_physics::{
     CatchType, FieldPlayPlayResult, FielderRiskTolerance, FieldingCatchDiagnostics,
-    RightFieldFirstBaseSnapshot,
+    FieldingSelectionPath, RightFieldFirstBaseSnapshot,
 };
 use crate::domain::resolver::fielding_resolver::{
     DefensePlayResult, PlayContext, PlayType, evaluate_base_stealing, evaluate_defense_play,
@@ -1049,7 +1049,10 @@ impl GameState {
         catch_diagnostics: FieldingCatchDiagnostics,
     ) -> Result<(DefensePlayResult, RunnerAdvanceResult), GameError> {
         let pickup_position = catch_diagnostics.pre_fence_pickup_position(&ctx.fielded_ball.ball);
-        let defense_play_result = evaluate_defense_play_from(ctx, rng, pickup_position)?;
+        let recovery_position = (catch_diagnostics.selection_path == FieldingSelectionPath::Covering)
+            .then_some(ctx.fielded_ball.catch_position);
+        let defense_play_result =
+            evaluate_defense_play_from(ctx, rng, pickup_position, recovery_position)?;
         info!("Defense Play Result: {:#?}", defense_play_result);
 
         let runner_advance_result = if ctx.fielded_ball.fielded_by.is_outfielder() {
