@@ -287,6 +287,7 @@ impl GameResult {
         &mut self,
         count_seq: u16,
         result: &DoublePlayDefensePlayResult,
+        play_type: PlayType,
     ) {
         let player_fielding = PlayerGameFielding {
             count_seq: count_seq,
@@ -299,7 +300,7 @@ impl GameResult {
             final_fielder_id: Some(result.final_fielder_id),
             final_fielder_position: Some(result.final_fielder_position),
             time_to_field: 0.0,
-            play_type: PlayType::ForcePlay,
+            play_type,
         };
 
         self.player_fieldings.push(player_fielding);
@@ -398,7 +399,7 @@ impl GameResult {
             throw_target_base: result.throw_target_base,
             target_runner_id: target_runner_id,
             event: RunningEvent::DoublePlay,
-            play_type: PlayType::TouchPlay,
+            play_type: result.play_type,
             ruling: result.ruling,
             runs_scored: result.runs_scored,
             runner_1st_id: result.unsaved_runners.runner_id_on(Base::First),

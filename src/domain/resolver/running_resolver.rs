@@ -1,3 +1,4 @@
+use super::fielding_config::TOUCH_PENALTY_TIME;
 use super::fielding_resolver::{
     DefensePlayResult, DoublePlayDefensePlayResult, PlayType, StealDefensePlayResult,
 };
@@ -55,11 +56,13 @@ pub struct StealRunnerAdvanceResult {
 
 #[derive(Clone, Debug)]
 pub struct DoublePlayRunnerAdvanceResult {
+    /// Elapsed time from contact through the second play at the base.
     pub defense_time: f64,
     pub runner_time: f64,
     pub time_difference: f64,
     pub throw_target_base: Base,
     pub target_runner: Option<ActiveRunner>,
+    pub play_type: PlayType,
     pub ruling: Ruling,
     pub batting_result: BattingResult,
     pub runs_scored: u8,
@@ -1041,69 +1044,66 @@ impl RunnersOnBase {
         previous_runner_advanced_result: &RunnerAdvanceResult,
         batting_side: RL,
     ) -> Result<DoublePlayRunnerAdvanceResult, GameError> {
-        let target_runner;
-        let runner_time;
-        let time_difference;
-        let mut unsaved_runners: RunnersUnsaved = RunnersUnsaved {
-            runner_1st: previous_runner_advanced_result.unsaved_runners.runner_1st,
-            runner_2nd: previous_runner_advanced_result.unsaved_runners.runner_2nd,
-            runner_3rd: previous_runner_advanced_result.unsaved_runners.runner_3rd,
+        let target = double_play_defense_play_result.throw_target_base;
+        let first_out = previous_runner_advanced_result.ruling == Ruling::Out;
+        // Retiring the batter at first removes the force on the runner from first.
+        let needs_tag = first_out
+            && previous_runner_advanced_result.throw_target_base == Base::First
+            && target == Base::Second;
+        let play_type = if needs_tag {
+            PlayType::TouchPlay
+        } else {
+            PlayType::ForcePlay
         };
-        let ruling;
+        let defense_time = previous_runner_advanced_result.defense_time
+            + double_play_defense_play_result.defense_time
+            + if needs_tag { TOUCH_PENALTY_TIME } else { 0.0 };
+        let mut unsaved_runners = previous_runner_advanced_result.unsaved_runners;
+        let (target_runner, runner_time, runner_at_target) = match target {
+            Base::First => (
+                self.batter_runner,
+                self.batter_runner_time_to(target, true, batting_side)?,
+                &mut unsaved_runners.runner_1st,
+            ),
+            Base::Second => (
+                self.runner_1st,
+                self.total_runner_time(Base::First, target)?,
+                &mut unsaved_runners.runner_2nd,
+            ),
+            Base::Third => (
+                self.runner_2nd,
+                self.total_runner_time(Base::Second, target)?,
+                &mut unsaved_runners.runner_3rd,
+            ),
+            _ => return Err(GameError::DoublePlayTargetBase),
+        };
+        let (ruling, time_difference) = judge(defense_time, runner_time);
         let mut batting_result = previous_runner_advanced_result.batting_result;
+        if ruling == Ruling::Out {
+            *runner_at_target = None;
+            batting_result = if first_out {
+                BattingResult::DoublePlay
+            } else if target == Base::First {
+                BattingResult::Out
+            } else {
+                batting_result
+            };
+        } else if first_out && previous_runner_advanced_result.throw_target_base != Base::First {
+            batting_result = BattingResult::FieldersChoice;
+        }
 
-        match double_play_defense_play_result.throw_target_base {
-            Base::First => {
-                target_runner = self.batter_runner;
-                runner_time = self.batter_runner_time_to(Base::First, true, batting_side)?;
-                (ruling, time_difference) =
-                    judge(double_play_defense_play_result.defense_time, runner_time);
-
-                if ruling == Ruling::Out {
-                    unsaved_runners.runner_1st = None;
-                    batting_result = BattingResult::DoublePlay;
-                };
-            }
-            Base::Second => {
-                target_runner = self.runner_1st;
-                runner_time = self.total_runner_time(Base::First, Base::Second)?;
-                (ruling, time_difference) =
-                    judge(double_play_defense_play_result.defense_time, runner_time);
-
-                if ruling == Ruling::Out {
-                    unsaved_runners.runner_2nd = None;
-                    batting_result = BattingResult::DoublePlay;
-                };
-            }
-            Base::Third => {
-                target_runner = self.runner_2nd;
-                runner_time = self.total_runner_time(Base::Second, Base::Third)?;
-                (ruling, time_difference) =
-                    judge(double_play_defense_play_result.defense_time, runner_time);
-
-                if ruling == Ruling::Out {
-                    unsaved_runners.runner_3rd = None;
-                    batting_result = BattingResult::DoublePlay;
-                };
-            }
-            _ => {
-                return Err(GameError::DoublePlayTargetBase);
-            }
-        };
-
-        let double_play_runner_advance_result = DoublePlayRunnerAdvanceResult {
-            defense_time: double_play_defense_play_result.defense_time,
-            runner_time: runner_time,
-            time_difference: time_difference,
-            throw_target_base: double_play_defense_play_result.throw_target_base,
-            target_runner: target_runner,
-            ruling: ruling,
-            batting_result: batting_result,
+        Ok(DoublePlayRunnerAdvanceResult {
+            defense_time,
+            runner_time,
+            time_difference,
+            throw_target_base: target,
+            target_runner,
+            play_type,
+            ruling,
+            batting_result,
             runs_scored: 0,
-            unsaved_runners: unsaved_runners,
-        };
-
-        Ok(double_play_runner_advance_result)
+            unsaved_runners,
+        })
     }
 
     // CONSTRAINT: Home steal is not supported.
@@ -1676,15 +1676,20 @@ mod tests {
             .total_runner_time(Base::First, Base::Second)
             .unwrap();
 
+        let mut first = runner_advance_result(BattingResult::Out, previous_unsaved);
+        first.ruling = Ruling::Out;
+        first.defense_time = 1.0;
         let result = runners
             .after_double_play(
-                &double_play_result(Base::Second, runner_time - 0.01),
-                &runner_advance_result(BattingResult::FieldersChoice, previous_unsaved),
+                &double_play_result(Base::Second, runner_time - 1.0 - TOUCH_PENALTY_TIME - 0.01),
+                &first,
                 RL::Left,
             )
             .unwrap();
 
         assert_eq!(result.ruling, Ruling::Out);
+        assert_eq!(result.play_type, PlayType::TouchPlay);
+        assert!((result.defense_time - (runner_time - 0.01)).abs() < 1e-10);
         assert_eq!(result.batting_result, BattingResult::DoublePlay);
         assert!(result.unsaved_runners.runner_2nd.is_none());
     }
@@ -1693,19 +1698,20 @@ mod tests {
     fn after_double_play_keeps_previous_batting_result_when_second_throw_loses() {
         let runners = runners(Some(runner(8.0)), Some(runner(7.0)), None, None);
         let previous_unsaved = RunnersUnsaved {
-            runner_1st: None,
-            runner_2nd: Some(runner(7.0)),
-            runner_3rd: None,
+            runner_1st: runners.batter_runner,
+            ..Default::default()
         };
-        let previous_result =
-            runner_advance_result(BattingResult::FieldersChoice, previous_unsaved);
+        let mut previous_result = runner_advance_result(BattingResult::Out, previous_unsaved);
+        previous_result.defense_time = 1.0;
+        previous_result.throw_target_base = Base::Second;
+        previous_result.ruling = Ruling::Out;
         let runner_time = runners
-            .total_runner_time(Base::First, Base::Second)
+            .batter_runner_time_to(Base::First, true, RL::Left)
             .unwrap();
 
         let result = runners
             .after_double_play(
-                &double_play_result(Base::Second, runner_time + 0.01),
+                &double_play_result(Base::First, runner_time - 0.99),
                 &previous_result,
                 RL::Left,
             )
@@ -1713,6 +1719,28 @@ mod tests {
 
         assert_eq!(result.ruling, Ruling::Safe);
         assert_eq!(result.batting_result, BattingResult::FieldersChoice);
+        assert!(result.unsaved_runners.runner_1st.is_some());
+    }
+
+    #[test]
+    fn after_double_play_records_a_groundout_when_only_the_relay_retires_the_batter() {
+        let runners = runners(Some(runner(7.0)), Some(runner(8.0)), None, None);
+        let mut first = runner_advance_result(
+            BattingResult::FieldersChoice,
+            RunnersUnsaved {
+                runner_1st: runners.batter_runner,
+                runner_2nd: runners.runner_1st,
+                ..Default::default()
+            },
+        );
+        first.throw_target_base = Base::Second;
+        first.defense_time = 3.0;
+        let result = runners
+            .after_double_play(&double_play_result(Base::First, 1.0), &first, RL::Left)
+            .unwrap();
+        assert_eq!(result.ruling, Ruling::Out);
+        assert_eq!(result.batting_result, BattingResult::Out);
+        assert!(result.unsaved_runners.runner_1st.is_none());
         assert!(result.unsaved_runners.runner_2nd.is_some());
     }
 
