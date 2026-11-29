@@ -117,6 +117,11 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
     } else {
         "NULL"
     };
+    let tag_up_snapshot = if has_batting_column(conn, "fielding_misplays")? {
+        "b.fielding_misplays IS NOT NULL"
+    } else {
+        "0"
+    };
     let mut plays = conn.prepare_cached(&format!(
         "WITH counts AS MATERIALIZED (
             SELECT seq,inning_seq,inning_tb,point,out FROM count WHERE game_id=?1
@@ -138,7 +143,8 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
                 s.target_runner_id,s.ruling,s.runner_1st_id,s.runner_2nd_id,s.runner_3rd_id,
                 first.target_runner_id,first.ruling,p.actual_location_x,p.actual_location_y,
                 COALESCE(p.pitcher_id,b.pitcher_id),c.out,
-                errors.count_seq IS NOT NULL, {blocked}, {passed}, COALESCE(errors.runs, 0)
+                errors.count_seq IS NOT NULL, {blocked}, {passed}, COALESCE(errors.runs, 0),
+                {tag_up_snapshot}
          FROM pitch k
          LEFT JOIN counts c ON c.seq=k.seq
          LEFT JOIN errors ON errors.count_seq=k.seq
@@ -193,7 +199,8 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
         let result = result.as_deref().unwrap_or_default();
         let event = event.as_deref().unwrap_or_default();
         let before = bases;
-        let sacrifice_fly = result == "Out" && event == "TagUp" && points > 0;
+        let runs_scored_on_error: u32 = row.get(25)?;
+        let sacrifice_fly = result == "Out" && event == "TagUp" && points > runs_scored_on_error;
         let wild_ball_four = result == "Walk"
             && row.get::<_, Option<bool>>(23)? != Some(true)
             && matches!(
@@ -254,8 +261,16 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
                 bases = [None, batter, before[0]];
             }
             (_, "TagUp") => {
-                // Scoring is saved, but the current simulator does not commit the tag-up snapshot.
-                scorers.extend(before[2]);
+                if row.get::<_, bool>(26)? {
+                    let retired = (ruling.as_deref() == Some("Out")).then_some(target).flatten();
+                    scorers.extend(before.into_iter().rev().flatten().filter(|id| {
+                        !recorded_bases.contains(&Some(*id)) && Some(*id) != retired
+                    }));
+                    bases = recorded_bases;
+                } else {
+                    // Older tag-ups save the run without committing the runner snapshot.
+                    scorers.extend(before[2]);
+                }
             }
             _ => {}
         }
@@ -309,7 +324,7 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
                 && result != "WildPitch"
                 && (!wild_ball_four || before.iter().all(Option::is_some))
             {
-                line.rbi += points.saturating_sub(row.get::<_, u32>(25)?);
+                line.rbi += points.saturating_sub(runs_scored_on_error);
             }
         }
         if points > 0

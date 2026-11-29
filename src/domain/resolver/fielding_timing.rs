@@ -13,6 +13,7 @@ use std::f64::consts::SQRT_2;
 pub struct DefenseTimeResult {
     pub defense_time: f64,
     pub final_fielder_position: Position,
+    pub threw: bool,
 }
 
 // TODO: case of final fielder failed to catch
@@ -102,6 +103,7 @@ impl DefenseTimeCalculator {
                 return DefenseTimeResult {
                     defense_time: run_time,
                     final_fielder_position: thrower.position,
+                    threw: false,
                 };
             }
         }
@@ -109,6 +111,7 @@ impl DefenseTimeCalculator {
         DefenseTimeResult {
             defense_time: throw_time,
             final_fielder_position,
+            threw: true,
         }
     }
 
@@ -182,16 +185,35 @@ impl DefenseTimeCalculator {
         requires_touch_penalty: bool,
         cutoff_fielder: Option<&ActiveFielder>,
     ) -> f64 {
+        self.outfield_throw_time(
+            thrower,
+            catch_pos,
+            target_base,
+            requires_touch_penalty,
+            cutoff_fielder,
+        )
+        .0
+    }
+
+    pub(crate) fn outfield_throw_time(
+        &self,
+        thrower: &ActiveFielder,
+        catch_pos: &PolarPosition,
+        target_base: Base,
+        requires_touch_penalty: bool,
+        cutoff_fielder: Option<&ActiveFielder>,
+    ) -> (f64, bool) {
         let direct_time =
             self.direct_play_time(thrower, catch_pos, target_base, requires_touch_penalty);
 
         if let Some(cutoff_fielder) = cutoff_fielder {
             let relay_time = self.relay_throw_time(thrower, catch_pos, target_base, cutoff_fielder);
 
-            relay_time.min(direct_time)
-        } else {
-            direct_time
+            if relay_time < direct_time {
+                return (relay_time, true);
+            }
         }
+        (direct_time, false)
     }
 
     pub fn multi_play_throw_time(

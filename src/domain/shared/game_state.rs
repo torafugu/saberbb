@@ -15,7 +15,7 @@ use crate::domain::resolver::fielding_physics::{
     FieldingSelectionPath, RightFieldFirstBaseSnapshot,
 };
 use crate::domain::resolver::fielding_resolver::{
-    DefensePlayResult, PlayContext, PlayType, evaluate_base_stealing, evaluate_defense_play,
+    DefensePlayResult, PlayContext, PlayType, ThrowLeg, ThrowPlan, evaluate_base_stealing,
     evaluate_defense_play_from, evaluate_double_play, process_fielding,
 };
 use crate::domain::resolver::fielding_timing::DefenseTimeCalculator;
@@ -52,8 +52,9 @@ pub use contact_first_ev_audit::{
     with_contact_first_launch_audit,
 };
 mod count_intent_audit;
-mod fielding_scoring;
 pub use count_intent_audit::{CountIntentSwing, with_count_intent_audit};
+mod fielding_scoring;
+use fielding_scoring::{ErrantThrow, PlayOutcome};
 mod intent_aim_audit;
 pub use intent_aim_audit::{
     IntentAimOffsets, IntentAimPlay, IntentAimSwing, LineDriveAttackTimingTrial,
@@ -564,6 +565,12 @@ pub struct GameState {
     pub max_inning: u8,
     pub base_four_seam_speed: f64,
 }
+struct DoublePlayAttempt {
+    ordinary: DoublePlayRunnerAdvanceResult,
+    actual: DoublePlayRunnerAdvanceResult,
+    stray: Option<ErrantThrow>,
+}
+
 impl GameState {
     const REGULATION_INNING: u8 = 9;
 
@@ -917,19 +924,48 @@ impl GameState {
     ) -> Result<(), GameError> {
         self.inning_state.add_out();
 
-        let defense_play_result = evaluate_defense_play(&ctx, self.rng.as_mut())?;
+        let (mut defense_play_result, throws) =
+            evaluate_defense_play_from(ctx, self.rng.as_mut(), None, None)?;
         info!("Defense Play Result: {:#?}", defense_play_result);
 
         let mut point = 0;
         let mut tag_up_throw = None;
+        let mut throw_misplay = None;
 
         if ctx.fielded_ball.fielded_by.is_outfielder() && self.inning_state.allows_tagup() {
             info!("Fly catch out, Tag-up.");
 
-            let runner_advance_result = self
-                .inning_state
-                .runners
-                .after_tagup(&defense_play_result)?;
+            let before = &self.inning_state.runners;
+            let ordinary = before.after_tagup(&defense_play_result)?;
+            let mut runner_advance_result = ordinary;
+            if let Some(stray) =
+                ErrantThrow::sample(throws.into_iter().flatten(), self.rng.as_mut())
+            {
+                defense_play_result.defense_time += stray.delay_sec;
+                runner_advance_result = before.after_tagup(&defense_play_result)?;
+                if self.inning_state.out + u8::from(runner_advance_result.ruling == Ruling::Out)
+                    < MAX_OUT
+                {
+                    runner_advance_result.runs_scored += before.advance_on_loose_throw(
+                        &mut runner_advance_result.unsaved_runners,
+                        ordinary.unsaved_runners,
+                        defense_play_result.defense_time,
+                        ctx.fielded_ball.time_to_field,
+                        RL::Right, // The batter is already out.
+                    )?;
+                }
+                throw_misplay = Some(stray.score(
+                    before,
+                    self.inning_state.out,
+                    PlayOutcome::in_play(&ordinary, None),
+                    PlayOutcome::in_play(&runner_advance_result, None),
+                    defense_play_result.throw_target_base,
+                    false,
+                ));
+                self.inning_state
+                    .runners
+                    .commit_unsaved_runners(runner_advance_result.unsaved_runners);
+            }
 
             if self.track_position_player_workload {
                 let work = &mut self.game_result.position_player_workloads;
@@ -952,7 +988,10 @@ impl GameState {
             if runner_advance_result.ruling == Ruling::Out {
                 self.inning_state.add_out();
                 tag_up_throw = Some(&defense_play_result);
-            } else {
+            }
+            if runner_advance_result.ruling == Ruling::Safe
+                || (throw_misplay.is_some() && self.inning_state.out < MAX_OUT)
+            {
                 point += runner_advance_result.runs_scored;
             }
         } else {
@@ -979,6 +1018,11 @@ impl GameState {
             BattingResult::Out,
         );
 
+        self.game_result
+            .player_battings
+            .last_mut()
+            .unwrap()
+            .fielding_misplays = throw_misplay.map(|misplay| vec![misplay]);
         self.add_count(point);
         self.finish_plate_appearance();
 
@@ -1047,27 +1091,31 @@ impl GameState {
         ctx: &PlayContext,
         batting_side: RL,
         catch_diagnostics: FieldingCatchDiagnostics,
-    ) -> Result<(DefensePlayResult, RunnerAdvanceResult), GameError> {
+    ) -> Result<(DefensePlayResult, RunnerAdvanceResult, ThrowPlan), GameError> {
         let pickup_position = catch_diagnostics.pre_fence_pickup_position(&ctx.fielded_ball.ball);
         let recovery_position = (catch_diagnostics.selection_path == FieldingSelectionPath::Covering)
             .then_some(ctx.fielded_ball.catch_position);
-        let defense_play_result =
+        let (defense_play_result, throws) =
             evaluate_defense_play_from(ctx, rng, pickup_position, recovery_position)?;
         info!("Defense Play Result: {:#?}", defense_play_result);
 
-        let runner_advance_result = if ctx.fielded_ball.fielded_by.is_outfielder() {
-            info!("Running : Outfield Hit.");
-
-            runners.after_outfield_hit(&defense_play_result, batting_side)?
-        } else {
-            info!("Running : Infield Grounder.");
-
-            runners.after_infield_grounder(&defense_play_result, batting_side)?
-        };
-
+        let runner_advance_result =
+            Self::advance_batted_ball(ctx, runners, &defense_play_result, batting_side)?;
         info!("Runner Advance Result: {:#?}", runner_advance_result);
+        Ok((defense_play_result, runner_advance_result, throws))
+    }
 
-        Ok((defense_play_result, runner_advance_result))
+    fn advance_batted_ball(
+        ctx: &PlayContext,
+        runners: &RunnersOnBase,
+        defense: &DefensePlayResult,
+        batting_side: RL,
+    ) -> Result<RunnerAdvanceResult, GameError> {
+        if ctx.fielded_ball.fielded_by.is_outfielder() {
+            runners.after_outfield_hit(defense, batting_side)
+        } else {
+            runners.after_infield_grounder(defense, batting_side)
+        }
     }
 
     fn try_right_field_first(
@@ -1152,7 +1200,7 @@ impl GameState {
         defense_play_result: &DefensePlayResult,
         runner_advance_result: &RunnerAdvanceResult,
         batting_side: RL,
-    ) -> Result<Option<DoublePlayRunnerAdvanceResult>, GameError> {
+    ) -> Result<Option<DoublePlayAttempt>, GameError> {
         let double_play_defense_play_result =
             evaluate_double_play(&ctx, &defense_play_result, self.rng.as_mut())?;
 
@@ -1161,7 +1209,7 @@ impl GameState {
             double_play_defense_play_result
         );
 
-        if let Some(double_play_defense_play_result) = double_play_defense_play_result {
+        if let Some(mut double_play_defense_play_result) = double_play_defense_play_result {
             if self.track_position_player_workload
                 && double_play_defense_play_result.thrower_fielder_position != Position::P
             {
@@ -1178,21 +1226,57 @@ impl GameState {
 
             info!("{:#?}", double_play_defense_play_result);
 
-            let double_play_runner_advance_result = self.inning_state.runners.after_double_play(
+            let runners = &self.inning_state.runners;
+            let ordinary = runners.after_double_play(
                 &double_play_defense_play_result,
-                &runner_advance_result,
+                runner_advance_result,
                 batting_side,
             )?;
-
-            info!("{:#?}", double_play_runner_advance_result);
+            let thrower = ctx
+                .fielders
+                .iter()
+                .find(|f| f.position == double_play_defense_play_result.thrower_fielder_position);
+            let legs = thrower.map(|f| {
+                ThrowLeg::new(
+                    f,
+                    &defense_play_result.throw_target_base.polar_position(),
+                    &double_play_defense_play_result
+                        .throw_target_base
+                        .polar_position(),
+                )
+            });
+            let stray = ErrantThrow::sample(legs, self.rng.as_mut());
+            let mut actual = ordinary.clone();
+            if let Some(stray) = stray {
+                double_play_defense_play_result.defense_time += stray.delay_sec;
+                actual = runners.after_double_play(
+                    &double_play_defense_play_result,
+                    runner_advance_result,
+                    batting_side,
+                )?;
+                if self.inning_state.out + u8::from(actual.ruling == Ruling::Out) < MAX_OUT {
+                    actual.runs_scored = runners.advance_on_loose_throw(
+                        &mut actual.unsaved_runners,
+                        ordinary.unsaved_runners,
+                        defense_play_result.defense_time + double_play_defense_play_result.defense_time,
+                        0.0,
+                        batting_side,
+                    )?;
+                }
+            }
+            info!("{:#?}", actual);
 
             self.game_result.add_player_running_from_double_play(
                 self.count_seq,
                 running_seq,
-                &double_play_runner_advance_result,
+                &actual,
             );
 
-            Ok(Some(double_play_runner_advance_result))
+            Ok(Some(DoublePlayAttempt {
+                ordinary,
+                actual,
+                stray,
+            }))
         } else {
             Ok(None)
         }
@@ -1922,16 +2006,48 @@ impl GameState {
             None
         };
         let outs_before = self.inning_state.out;
-        let (defense_play_result, runner_advance_result) = Self::resolve_ball_in_play(
+        let (mut defense_play_result, mut ordinary_first, mut throws) = Self::resolve_ball_in_play(
             self.rng.as_mut(),
             &self.inning_state.runners,
             &ctx,
             batting_side,
             catch_diagnostics,
         )?;
-        let (defense_play_result, runner_advance_result) = self
-            .try_right_field_first(&ctx, batting_side, catch_diagnostics, &runner_advance_result)?
-            .unwrap_or((defense_play_result, runner_advance_result));
+        let right_field_first =
+            self.try_right_field_first(&ctx, batting_side, catch_diagnostics, &ordinary_first)?;
+        let was_right_field_first = right_field_first.is_some();
+        if let Some((defense, advance)) = right_field_first {
+            throws = [
+                Some(ThrowLeg::new(
+                    fielder,
+                    &fielded_ball.catch_position,
+                    &Base::First.polar_position(),
+                )),
+                None,
+            ];
+            defense_play_result = defense;
+            ordinary_first = advance;
+        }
+        let stray = ErrantThrow::sample(throws.into_iter().flatten(), self.rng.as_mut());
+        let mut runner_advance_result = ordinary_first;
+        if let Some(stray) = stray {
+            defense_play_result.defense_time += stray.delay_sec;
+            runner_advance_result = if was_right_field_first {
+                ctx.runners
+                    .after_infield_grounder(&defense_play_result, batting_side)?
+            } else {
+                Self::advance_batted_ball(&ctx, ctx.runners, &defense_play_result, batting_side)?
+            };
+            if outs_before + u8::from(runner_advance_result.ruling == Ruling::Out) < MAX_OUT {
+                runner_advance_result.runs_scored += ctx.runners.advance_on_loose_throw(
+                    &mut runner_advance_result.unsaved_runners,
+                    ordinary_first.unsaved_runners,
+                    defense_play_result.defense_time,
+                    0.0,
+                    batting_side,
+                )?;
+            }
+        }
         if self.track_position_player_workload
             && defense_play_result.play_type != PlayType::CatchPlay
         {
@@ -1996,6 +2112,7 @@ impl GameState {
         }
         let second_play = if ctx.fielded_ball.fielded_by.is_infielder()
             && self.inning_state.can_double_play()
+            && stray.is_none()
         {
             self.try_double_play(
                 &ctx,
@@ -2010,30 +2127,75 @@ impl GameState {
         if second_play.is_none() {
             record_single_fielding();
         };
-        let actual =
-            fielding_scoring::PlayOutcome::in_play(&runner_advance_result, second_play.as_ref());
-        let (batting_result, misplays) = self.score_fielding_misplays(
+        let ordinary = PlayOutcome::in_play(
+            &ordinary_first,
+            second_play.as_ref().map(|play| &play.ordinary),
+        );
+        let actual = PlayOutcome::in_play(
+            &runner_advance_result,
+            second_play.as_ref().map(|play| &play.actual),
+        );
+        let (graded_ordinary, mut misplays) = self.score_fielding_misplays(
             &field_play_result,
             &ctx,
             batting_side,
             outs_before,
             replay_rng.as_deref(),
-            actual,
+            ordinary,
         );
+        let throwing_misplay = if let Some(stray) = stray {
+            Some(stray.score(
+                ctx.runners,
+                outs_before,
+                ordinary,
+                actual,
+                defense_play_result.throw_target_base,
+                false,
+            ))
+        } else {
+            second_play.as_ref().and_then(|play| {
+                play.stray.map(|stray| {
+                    stray.score(
+                        ctx.runners,
+                        outs_before,
+                        ordinary,
+                        actual,
+                        play.actual.throw_target_base,
+                        ordinary_first.ruling == Ruling::Out,
+                    )
+                })
+            })
+        };
+        let mut batting_result = if graded_ordinary == ordinary.batting_result {
+            actual.batting_result
+        } else {
+            graded_ordinary
+        };
+        if let Some(misplay) = throwing_misplay {
+            if graded_ordinary == ordinary.batting_result
+                && let Some(effect) = &misplay.error
+            {
+                batting_result = fielding_scoring::score_batting_result(
+                    ordinary.batting_result,
+                    actual.batting_result,
+                    !effect.missed_outs.is_empty(),
+                );
+            }
+            misplays.get_or_insert_with(Vec::new).push(misplay);
+        }
         self.commit_count_result(
             pitcher_id,
             batter_id,
             &ctx,
             metrics,
             batting_result,
-            runner_advance_result.runs_scored,
+            actual.runs,
             actual.runners,
         )?;
         self.game_result.player_battings.last_mut().unwrap().fielding_misplays = misplays;
-        if second_play.is_some_and(|play| play.ruling == Ruling::Out) {
+        if second_play.is_some_and(|play| play.actual.ruling == Ruling::Out) {
             self.inning_state.add_out();
         }
-
         Ok(())
     }
 

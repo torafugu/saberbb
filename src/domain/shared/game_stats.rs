@@ -252,7 +252,7 @@ impl Default for PlayerGameBattingMetrics {
 
 #[derive(Clone, Serialize, Deserialize, Debug, Validate)]
 pub struct PlayerGameBatting {
-    /// Absent in legacy saves and on pitches without a recorded handling mistake.
+    /// Absent in legacy saves and on pitches without a recorded fielding mistake.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fielding_misplays: Option<Vec<FieldingMisplay>>,
     /// None when no block was attempted or the game predates blocking.
@@ -308,6 +308,15 @@ pub struct FieldingMisplay {
     pub position: Position,
     pub kind: FieldError,
     pub error: Option<FieldingErrorEffect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throw: Option<ErrantThrowDetails>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ErrantThrowDetails {
+    pub distance_m: f64,
+    pub recovery_delay_sec: f64,
+    pub target_base: Base,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

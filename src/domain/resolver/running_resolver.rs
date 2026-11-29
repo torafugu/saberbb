@@ -62,6 +62,7 @@ pub struct DoublePlayRunnerAdvanceResult {
     pub target_runner: Option<ActiveRunner>,
     pub ruling: Ruling,
     pub batting_result: BattingResult,
+    pub runs_scored: u8,
     pub unsaved_runners: RunnersUnsaved,
 }
 
@@ -425,6 +426,70 @@ impl RunnersOnBase {
         self.runner_1st = unsaved_runners.runner_1st;
         self.runner_2nd = unsaved_runners.runner_2nd;
         self.runner_3rd = unsaved_runners.runner_3rd;
+    }
+
+    /// A runner can take one additional base on a loose ball if they reach it
+    /// before the defense completes its recovery and the base is vacant.
+    pub(crate) fn advance_on_loose_throw(
+        &self,
+        runners: &mut RunnersUnsaved,
+        ordinary: RunnersUnsaved,
+        recovery_time: f64,
+        start_time: f64,
+        batting_side: RL,
+    ) -> Result<u8, GameError> {
+        let mut runs = 0;
+        let before = [
+            self.batter_runner,
+            self.runner_1st,
+            self.runner_2nd,
+            self.runner_3rd,
+        ];
+        let bases = [Base::First, Base::Second, Base::Third, Base::Home];
+        for index in (0..3).rev() {
+            let current = match index {
+                0 => &mut runners.runner_1st,
+                1 => &mut runners.runner_2nd,
+                _ => &mut runners.runner_3rd,
+            };
+            let Some(runner) = *current else { continue };
+            // The ordinary running resolver already gave this runner an extra base.
+            if bases[..index]
+                .iter()
+                .any(|base| ordinary.runner_id_on(*base) == Some(runner.id))
+            {
+                continue;
+            }
+            let next = bases[index + 1];
+            let Some(start) = before
+                .iter()
+                .position(|entry| entry.is_some_and(|entry| entry.id == runner.id))
+            else {
+                continue;
+            };
+            let arrival = if start == 0 {
+                if next == Base::Home {
+                    continue; // The running model excludes inside-the-park home runs.
+                }
+                self.batter_runner_time_to(next, true, batting_side)?
+            } else {
+                self.total_runner_time(bases[start - 1], next)?
+            };
+            if start_time + arrival > recovery_time || runners.runner_id_on(next).is_some() {
+                continue;
+            }
+            match index {
+                0 => runners.runner_1st = None,
+                1 => runners.runner_2nd = None,
+                _ => runners.runner_3rd = None,
+            }
+            if next == Base::Home {
+                runs += 1;
+            } else {
+                runners.put(next, runner);
+            }
+        }
+        Ok(runs)
     }
 
     pub fn after_infield_grounder(
@@ -1021,6 +1086,7 @@ impl RunnersOnBase {
             target_runner: target_runner,
             ruling: ruling,
             batting_result: batting_result,
+            runs_scored: 0,
             unsaved_runners: unsaved_runners,
         };
 

@@ -68,7 +68,7 @@ fn infield_grounder_defense_play(
     ctx: &PlayContext,
     throw_target: &ThrowTarget,
     origin: &PolarPosition,
-) -> Result<DefensePlayResult, GameError> {
+) -> Result<(DefensePlayResult, ThrowPlan), GameError> {
     let calculator = DefenseTimeCalculator::default();
 
     let result = calculator.infield_play_time(
@@ -97,7 +97,14 @@ fn infield_grounder_defense_play(
         cutoff_fielder_position: throw_target.cutoff_fielder_position,
         defense_time: result.defense_time + ctx.fielded_ball.time_to_field,
     };
-    Ok(defense_play_result)
+    let target = throw_target.base.polar_position();
+    let plan = [
+        result
+            .threw
+            .then(|| ThrowLeg::new(ctx.try_catch_fielder, origin, &target)),
+        None,
+    ];
+    Ok((defense_play_result, plan))
 }
 
 // TODO: case of final fielder failed to catch
@@ -105,7 +112,7 @@ fn outfield_hit_tagup_defense_play(
     ctx: &PlayContext,
     throw_target: &ThrowTarget,
     origin: &PolarPosition,
-) -> Result<DefensePlayResult, GameError> {
+) -> Result<(DefensePlayResult, ThrowPlan), GameError> {
     let calculator = DefenseTimeCalculator::default();
 
     let cutoff_fielder = throw_target
@@ -114,13 +121,14 @@ fn outfield_hit_tagup_defense_play(
         .transpose()?;
 
     // Catch + Throw time
-    let defense_time = calculator.best_outfield_throw_time(
+    let (throw_time, uses_relay) = calculator.outfield_throw_time(
         ctx.try_catch_fielder,
         origin,
         throw_target.base,
         throw_target.play_type != PlayType::ForcePlay,
         cutoff_fielder,
-    ) + ctx.fielded_ball.time_to_field;
+    );
+    let defense_time = throw_time + ctx.fielded_ball.time_to_field;
 
     let final_player = find_fielder_by_position(ctx.fielders, throw_target.final_fielder_position)?;
     let cutoff_fielder_id = if let Some(fielder) = cutoff_fielder {
@@ -139,7 +147,39 @@ fn outfield_hit_tagup_defense_play(
         cutoff_fielder_position: throw_target.cutoff_fielder_position,
         defense_time: defense_time,
     };
-    Ok(defense_play_result)
+    let target = throw_target.base.polar_position();
+    let plan = if let Some(relay) = cutoff_fielder.filter(|_| uses_relay) {
+        let cutoff = calculator.cutoff_position(origin, throw_target.base);
+        [
+            Some(ThrowLeg::new(ctx.try_catch_fielder, origin, &cutoff)),
+            Some(ThrowLeg::new(relay, &cutoff, &target)),
+        ]
+    } else {
+        [
+            Some(ThrowLeg::new(ctx.try_catch_fielder, origin, &target)),
+            None,
+        ]
+    };
+    Ok((defense_play_result, plan))
+}
+
+pub(crate) type ThrowPlan = [Option<ThrowLeg>; 2];
+
+#[derive(Clone, Copy)]
+pub(crate) struct ThrowLeg {
+    pub fielder_id: i64,
+    pub position: Position,
+    pub distance_m: f64,
+}
+
+impl ThrowLeg {
+    pub(crate) fn new(fielder: &ActiveFielder, from: &PolarPosition, to: &PolarPosition) -> Self {
+        Self {
+            fielder_id: fielder.id,
+            position: fielder.position,
+            distance_m: calculate_polar_distance(from, to),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, EnumString, AsRefStr)]
@@ -473,7 +513,7 @@ pub fn evaluate_defense_play(
     ctx: &PlayContext,
     rng: &mut dyn RandomProvider,
 ) -> Result<DefensePlayResult, GameError> {
-    evaluate_defense_play_from(ctx, rng, None, None)
+    evaluate_defense_play_from(ctx, rng, None, None).map(|(play, _)| play)
 }
 
 pub(crate) fn evaluate_defense_play_from(
@@ -481,14 +521,13 @@ pub(crate) fn evaluate_defense_play_from(
     rng: &mut dyn RandomProvider,
     pre_fence_pickup: Option<PolarPosition>,
     recovery_position: Option<PolarPosition>,
-) -> Result<DefensePlayResult, GameError> {
+) -> Result<(DefensePlayResult, ThrowPlan), GameError> {
     let origin = recovery_position
         .or(pre_fence_pickup)
         .unwrap_or(ctx.fielded_ball.ball.final_position);
     if ctx.fielded_ball.ball.is_infield() && pre_fence_pickup.is_none() {
         let throw_target = judge_infield_grounder_throw_target(ctx, rng);
-        let defense_play_result = infield_grounder_defense_play(ctx, &throw_target, &origin)?;
-        Ok(defense_play_result)
+        infield_grounder_defense_play(ctx, &throw_target, &origin)
     } else {
         let throw_target = if ctx.fielded_ball.is_fly_catch {
             judge_tagup_throw_target(ctx, rng)
@@ -496,8 +535,7 @@ pub(crate) fn evaluate_defense_play_from(
             judge_outfield_hit_throw_target(ctx, rng)
         };
 
-        let defense_play_result = outfield_hit_tagup_defense_play(ctx, &throw_target, &origin)?;
-        Ok(defense_play_result)
+        outfield_hit_tagup_defense_play(ctx, &throw_target, &origin)
     }
 }
 
@@ -1388,13 +1426,9 @@ mod tests {
         assert_near(result.defense_time, expected_defense_time);
 
         let recovery_position = PolarPosition::new(25.0, 40.0);
-        let recovery = evaluate_defense_play_from(
-            &ctx,
-            &mut *fixed_rng(),
-            None,
-            Some(recovery_position),
-        )
-        .unwrap();
+        let (recovery, _) =
+            evaluate_defense_play_from(&ctx, &mut *fixed_rng(), None, Some(recovery_position))
+                .unwrap();
         let recovery_distance =
             calculate_polar_distance(&recovery_position, &Base::First.polar_position());
         let expected_recovery_time = fielded_ball.time_to_field
@@ -1489,7 +1523,7 @@ mod tests {
         assert_near(result.defense_time, expected_defense_time);
 
         let pickup_position = PolarPosition::new(78.0, -8.0);
-        let trial =
+        let (trial, _) =
             evaluate_defense_play_from(&ctx, &mut *fixed_rng(), Some(pickup_position), None).unwrap();
         let expected_trial_time = fielded_ball.time_to_field
             + DefenseTimeCalculator::default().best_outfield_throw_time(
@@ -1502,7 +1536,7 @@ mod tests {
         assert_eq!(trial.throw_target_base, result.throw_target_base);
         assert_near(trial.defense_time, expected_trial_time);
         assert!(trial.defense_time < result.defense_time);
-        let recovery =
+        let (recovery, _) =
             evaluate_defense_play_from(&ctx, &mut *fixed_rng(), None, Some(pickup_position)).unwrap();
         assert_eq!(recovery.throw_target_base, result.throw_target_base);
         assert_near(recovery.defense_time, expected_trial_time);

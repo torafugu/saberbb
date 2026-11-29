@@ -400,7 +400,7 @@ impl GameResult {
             event: RunningEvent::DoublePlay,
             play_type: PlayType::TouchPlay,
             ruling: result.ruling,
-            runs_scored: 0,
+            runs_scored: result.runs_scored,
             runner_1st_id: result.unsaved_runners.runner_id_on(Base::First),
             runner_2nd_id: result.unsaved_runners.runner_id_on(Base::Second),
             runner_3rd_id: result.unsaved_runners.runner_id_on(Base::Third),

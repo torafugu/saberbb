@@ -121,6 +121,7 @@ impl FieldingCatchDiagnostics {
 pub enum FieldError {
     Fumble, // Fumbling around at the hands (processing time delay)
     Passed, // Ball gets by / tunneled (slips behind, transitions to covering play)
+    Throwing,
 }
 
 /// Diagnostics of the actual search prefix, ending at the first interception or exhaustion.
