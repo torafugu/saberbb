@@ -221,6 +221,29 @@ mod tests {
     }
 
     #[test]
+    fn dropping_the_last_double_play_throw_preserves_gidp_without_the_second_out() {
+        let conn = fixture();
+        super::super::fielding_scoring::ensure_schema(&conn).unwrap();
+        conn.execute_batch(
+            r#"INSERT INTO count VALUES (1,3,1,'Top',1,2);
+               INSERT INTO player_game_batting VALUES (1,3,2,10,'FieldersChoice',
+                   '[{"fielder_id":20,"position":"FB","kind":"Receiving",
+                      "error":{"missed_outs":[2],"prevented_double_play":true}}]');
+               INSERT INTO player_game_running VALUES
+                   (1,3,1,'GrounderPlay','Out',1,2,NULL,NULL),
+                   (1,3,2,'DoublePlay','Safe',2,2,NULL,NULL);"#,
+        )
+        .unwrap();
+        refresh_game(&conn, 1).unwrap();
+        let batting = conn.query_row(
+            "SELECT pa,ab,gidp,rbi FROM game_batting_stat_cache WHERE game_id=1 AND player_id=2",
+            [],
+            |row| Ok((row.get::<_, u32>(0)?, row.get::<_, u32>(1)?, row.get::<_, u32>(2)?, row.get::<_, u32>(3)?)),
+        ).unwrap();
+        assert_eq!(batting, (1, 1, 1, 0));
+    }
+
+    #[test]
     fn rebuilt_batting_totals_use_saved_plays_and_defensive_lineups() {
         let conn = fixture();
         conn.execute_batch(

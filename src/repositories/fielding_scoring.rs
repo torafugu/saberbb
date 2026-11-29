@@ -68,3 +68,20 @@ pub(super) fn error_credits_sql(conn: &Connection, games: &str) -> rusqlite::Res
     }
     Ok(sources.join(" UNION ALL "))
 }
+
+pub(super) fn receiving_assists_sql(conn: &Connection, games: &str) -> rusqlite::Result<String> {
+    if !has_column(conn, "player_game_batting", "fielding_misplays")? {
+        return Ok(
+            "SELECT NULL AS game_id, NULL AS count_seq, NULL AS position,
+                          NULL AS fielder_id WHERE 0"
+                .to_owned(),
+        );
+    }
+    Ok(format!(
+        "SELECT f.game_id, f.count_seq, json_extract(a.value, '$.position') AS position,
+                json_extract(a.value, '$.fielder_id') AS fielder_id
+         FROM player_game_batting f JOIN json_each(f.fielding_misplays) m
+         JOIN json_each(m.value, '$.error.assists') a
+         WHERE ({games}) AND json_extract(m.value, '$.kind') = 'Receiving'"
+    ))
+}

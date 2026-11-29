@@ -309,14 +309,22 @@ pub struct FieldingMisplay {
     pub kind: FieldError,
     pub error: Option<FieldingErrorEffect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub throw: Option<ErrantThrowDetails>,
+    pub throw: Option<ThrowMisplayDetails>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub struct ErrantThrowDetails {
+pub struct ThrowMisplayDetails {
     pub distance_m: f64,
     pub recovery_delay_sec: f64,
     pub target_base: Base,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thrower: Option<FieldingCredit>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldingCredit {
+    pub fielder_id: i64,
+    pub position: Position,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -325,6 +333,10 @@ pub struct FieldingErrorEffect {
     pub additional_advances: Vec<ErrorAdvance>,
     pub runs_scored_on_error: u8,
     pub extended_at_bat: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assists: Vec<FieldingCredit>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prevented_double_play: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
