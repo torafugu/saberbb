@@ -681,6 +681,7 @@ impl GameCursor {
                     stat.home_runs += 1;
                 }
                 BattingResult::FieldersChoice
+                | BattingResult::ReachedOnError
                 | BattingResult::Out
                 | BattingResult::DoublePlay
                 | BattingResult::Strikeout => {
@@ -794,7 +795,8 @@ impl GameCursor {
                     stat.at_bats += 1;
                     stat.hits += 1;
                 }
-                BattingResult::FieldersChoice | BattingResult::Out | BattingResult::DoublePlay => {
+                BattingResult::FieldersChoice | BattingResult::ReachedOnError
+                | BattingResult::Out | BattingResult::DoublePlay => {
                     stat.at_bats += 1;
                 }
                 BattingResult::Strikeout => {

@@ -11,6 +11,7 @@ fn fill(conn: &Connection, game: Option<u32>) -> Result<()> {
     // Direct keyed predicates keep incremental saves limited to one game's logs.
     let predicate=|alias:&str| if game.is_some(){format!("{alias}.game_id=?1")}else{"?1 IS NULL".into()};
     let games=if game.is_some(){"g.id=?1"}else{"?1 IS NULL"};
+    let error_credits = super::fielding_scoring::error_credits_sql(conn, &predicate("f"))?;
     let sql=format!("WITH
       sides AS (
         SELECT g.id AS game_id,g.away_team_id AS team_id,'Top' AS attack,'Bottom' AS defense,
@@ -23,7 +24,7 @@ fn fill(conn: &Connection, game: Option<u32>) -> Result<()> {
         SELECT b.game_id,c.inning_tb,
           SUM(b.result='HomeRun') AS hr,
           SUM(b.result IN ('Single','Double','Triple','HomeRun')) AS hits,
-          SUM(b.result IN ('Single','Double','Triple','HomeRun','Strikeout','Out','FieldersChoice','DoublePlay')) AS ab
+          SUM(b.result IN ('Single','Double','Triple','HomeRun','Strikeout','Out','FieldersChoice','ReachedOnError','DoublePlay')) AS ab
         FROM player_game_batting b JOIN count c ON c.game_id=b.game_id AND c.seq=b.count_seq
         WHERE ({batting}) GROUP BY b.game_id,c.inning_tb
       ), running AS (
@@ -32,8 +33,7 @@ fn fill(conn: &Connection, game: Option<u32>) -> Result<()> {
         WHERE ({running}) GROUP BY r.game_id,c.inning_tb
       ), fielding AS (
         SELECT f.game_id,c.inning_tb,COUNT(*) AS errors
-        FROM player_game_fielding f JOIN count c ON c.game_id=f.game_id AND c.seq=f.count_seq
-        WHERE ({fielding}) AND f.error_type IS NOT NULL AND f.error_type NOT IN ('','None')
+        FROM ({error_credits}) f JOIN count c ON c.game_id=f.game_id AND c.seq=f.count_seq
         GROUP BY f.game_id,c.inning_tb
       ), half_outs AS (
         SELECT c.game_id,c.inning_tb,c.inning_seq,MIN(3,MAX(c.out)) AS outs
@@ -50,7 +50,7 @@ fn fill(conn: &Connection, game: Option<u32>) -> Result<()> {
       LEFT JOIN running r ON r.game_id=s.game_id AND r.inning_tb=s.attack
       LEFT JOIN fielding f ON f.game_id=s.game_id AND f.inning_tb=s.defense
       LEFT JOIN pitching p ON p.game_id=s.game_id AND p.inning_tb=s.defense",
-      batting=predicate("b"),running=predicate("r"),fielding=predicate("f"),counts=predicate("c"));
+      batting=predicate("b"),running=predicate("r"),counts=predicate("c"));
     conn.execute(&sql,[game])?;
     Ok(())
 }

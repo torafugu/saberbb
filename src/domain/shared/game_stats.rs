@@ -1,6 +1,6 @@
 use super::game::BattingResult;
 use crate::domain::resolver::batting_resolver::{SwingContactResult, SwingContactType};
-use crate::domain::resolver::fielding_physics::{FielderCandidateDiagnostics, FieldingCatchDiagnostics};
+use crate::domain::resolver::fielding_physics::{FieldError, FielderCandidateDiagnostics, FieldingCatchDiagnostics};
 use crate::domain::resolver::fielding_resolver::PlayType;
 use crate::domain::resolver::pitching_resolver::{LocationBias, PitchDisplacement};
 use crate::domain::resolver::running_resolver::RunningEvent;
@@ -250,8 +250,11 @@ impl Default for PlayerGameBattingMetrics {
     }
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize, Debug, Validate)]
+#[derive(Clone, Serialize, Deserialize, Debug, Validate)]
 pub struct PlayerGameBatting {
+    /// Absent in legacy saves and on pitches without a recorded handling mistake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fielding_misplays: Option<Vec<FieldingMisplay>>,
     /// None when no block was attempted or the game predates blocking.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catcher_blocked: Option<bool>,
@@ -297,6 +300,29 @@ pub struct PlayerGameBatting {
     pub ball: BattedBall,
     pub fielder_position: Option<Position>,
     pub result: BattingResult,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FieldingMisplay {
+    pub fielder_id: i64,
+    pub position: Position,
+    pub kind: FieldError,
+    pub error: Option<FieldingErrorEffect>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct FieldingErrorEffect {
+    pub missed_outs: Vec<i64>,
+    pub additional_advances: Vec<ErrorAdvance>,
+    pub runs_scored_on_error: u8,
+    pub extended_at_bat: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ErrorAdvance {
+    pub runner_id: i64,
+    pub ordinary_base: Base,
+    pub actual_base: Base,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize, Debug, Validate)]

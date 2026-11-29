@@ -18,12 +18,12 @@ WITH ranges(cohort, first_game_id, last_game_id) AS (
            ('after', :after_first_game_id, :after_last_game_id)
 )
 SELECT r.cohort,
-       SUM(CASE WHEN b.result IN ('Out','Single','Double','Triple','HomeRun','DoublePlay','FieldersChoice')
+       SUM(CASE WHEN b.result IN ('Out','Single','Double','Triple','HomeRun','DoublePlay','FieldersChoice','ReachedOnError')
                 THEN 1 ELSE 0 END) AS fair_balls,
        SUM(CASE WHEN b.result IN ('Single','Double','Triple','HomeRun') THEN 1 ELSE 0 END) AS hits,
        SUM(CASE WHEN b.result = 'Single' THEN 1 ELSE 0 END) AS singles,
        ROUND(100.0 * SUM(CASE WHEN b.result IN ('Single','Double','Triple') THEN 1 ELSE 0 END)
-           / NULLIF(SUM(CASE WHEN b.result IN ('Out','Single','Double','Triple','DoublePlay','FieldersChoice')
+           / NULLIF(SUM(CASE WHEN b.result IN ('Out','Single','Double','Triple','DoublePlay','FieldersChoice','ReachedOnError')
                             THEN 1 ELSE 0 END), 0), 3) AS non_hr_fair_hit_pct
 FROM ranges r JOIN player_game_batting b
   ON b.game_id BETWEEN r.first_game_id AND r.last_game_id

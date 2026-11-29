@@ -109,6 +109,7 @@ impl ThrowOriginAudit {
                     | BattingResult::Triple
                     | BattingResult::Out
                     | BattingResult::FieldersChoice
+                    | BattingResult::ReachedOnError
                     | BattingResult::DoublePlay
             ) {
                 continue;

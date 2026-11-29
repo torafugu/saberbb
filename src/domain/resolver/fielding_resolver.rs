@@ -1226,6 +1226,9 @@ mod tests {
         let result = process_fielding(&mut rng, &fielders, &grounder).unwrap();
         assert_eq!(result.selection_path, FieldingSelectionPath::Covering);
         assert_eq!(result.primary_interception.error_type, Some(FieldError::Passed));
+        let ordinary = result.primary_interception.ordinary_ball().unwrap();
+        assert_eq!(ordinary.fielded_by, Position::SS);
+        assert!(ordinary.time_to_field < result.result().catch_time_sec);
         let selected = result.covering_interception.as_ref().unwrap();
         let diagnostics = result.diagnostics();
         assert_eq!(diagnostics.fielder_position, selected.fielder.position);

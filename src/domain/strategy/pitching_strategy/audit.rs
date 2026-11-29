@@ -101,6 +101,7 @@ impl Outcomes {
                 | BattingResult::Triple
                 | BattingResult::HomeRun
                 | BattingResult::FieldersChoice
+                | BattingResult::ReachedOnError
                 | BattingResult::Out
                 | BattingResult::DoublePlay
         ));

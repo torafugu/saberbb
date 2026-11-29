@@ -6,7 +6,7 @@ WITH ranges(cohort, first_id, last_id) AS (
  SELECT r.cohort, b.*,
    CASE WHEN ABS(decision_location_x)<=1 AND ABS(decision_location_y)<=1 THEN 1 ELSE 0 END AS in_zone,
    CASE WHEN decision_count_status IN ('C02','C12','C22','C32') THEN 1 ELSE 0 END AS two_strikes,
-   CASE WHEN result IN ('Strikeout','Walk','HitByPitch','Single','Double','Triple','HomeRun','Out','DoublePlay','FieldersChoice')
+   CASE WHEN result IN ('Strikeout','Walk','HitByPitch','Single','Double','Triple','HomeRun','Out','DoublePlay','FieldersChoice','ReachedOnError')
         THEN 1 ELSE 0 END AS terminal
  FROM ranges r JOIN player_game_batting b ON b.game_id BETWEEN r.first_id AND r.last_id
 )

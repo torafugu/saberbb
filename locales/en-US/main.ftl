@@ -55,6 +55,7 @@ exit = Exit
 fb = 1B
 fielder_position = Fielder Pos
 fielders_choice = Fielder's Choice
+reached_on_error = Reached on error
 finesse_pitcher = Finesse
 first = First
 first_baseman = First Baseman

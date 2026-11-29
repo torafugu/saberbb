@@ -178,6 +178,49 @@ mod tests {
     }
 
     #[test]
+    fn scored_misplays_replace_raw_diagnostics_and_keep_legacy_errors() {
+        let conn = fixture();
+        super::super::fielding_scoring::ensure_schema(&conn).unwrap();
+        conn.execute_batch(
+            r#"INSERT INTO player_info VALUES (1,1),(20,2),(21,2);
+               INSERT INTO player_game_entry VALUES
+                   (1,20,'SS',1,0),(1,21,'CF',1,0),(2,21,'CF',1,0);
+               INSERT INTO player_game_fielding VALUES
+                   (1,1,'Fumble','CF'),(1,2,'Fumble','CF'),(2,1,'Fumble','CF');
+               UPDATE player_game_batting SET result='ReachedOnError',
+                   fielding_misplays='[{"fielder_id":20,"position":"SS","kind":"Passed","error":{"runs_scored_on_error":1}}]'
+                   WHERE game_id=1 AND count_seq=1;
+               UPDATE player_game_batting SET fielding_misplays='[{"fielder_id":21,"position":"CF","kind":"Fumble","error":null}]'
+                   WHERE game_id=1 AND count_seq=2;
+               INSERT INTO count VALUES (1,3,1,'Top',0,1);
+               INSERT INTO player_game_batting VALUES
+                   (1,3,1,10,'Foul','[{"fielder_id":20,"position":"SS","kind":"Fumble","error":{"extended_at_bat":true}}]');"#,
+        )
+        .unwrap();
+        rebuild_in_transaction(&conn).unwrap();
+        let totals = conn.query_row(
+            "SELECT pa,ab,single,rbi FROM game_batting_stat_cache WHERE game_id=1 AND player_id=1",
+            [],
+            |row| Ok((row.get::<_, u32>(0)?, row.get::<_, u32>(1)?, row.get::<_, u32>(2)?, row.get::<_, u32>(3)?)),
+        ).unwrap();
+        assert_eq!(totals, (2, 2, 0, 0));
+        for (player, errors) in [(20, 2), (21, 1)] {
+            assert_eq!(conn.query_row(
+                "SELECT errors FROM batting_stat_totals WHERE player_id=?1",
+                [player],
+                |row| row.get::<_, u32>(0),
+            ).unwrap(), errors);
+        }
+        for (game, errors) in [(1, 2), (2, 1)] {
+            assert_eq!(conn.query_row(
+                "SELECT errors FROM game_team_stat_cache WHERE game_id=?1 AND team_id=2",
+                [game],
+                |row| row.get::<_, u32>(0),
+            ).unwrap(), errors);
+        }
+    }
+
+    #[test]
     fn rebuilt_batting_totals_use_saved_plays_and_defensive_lineups() {
         let conn = fixture();
         conn.execute_batch(

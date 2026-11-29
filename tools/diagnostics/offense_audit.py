@@ -10,7 +10,7 @@ import sqlite3
 
 from diagnostic_db import db_from_env
 
-AB_RESULTS = ('Single', 'Double', 'Triple', 'HomeRun', 'Strikeout', 'Out', 'FieldersChoice', 'DoublePlay')
+AB_RESULTS = ('Single', 'Double', 'Triple', 'HomeRun', 'Strikeout', 'Out', 'FieldersChoice', 'ReachedOnError', 'DoublePlay')
 PA_RESULTS = AB_RESULTS + ('Walk', 'HitByPitch')
 AB_SQL = ','.join("'" + value + "'" for value in AB_RESULTS)
 PA_SQL = ','.join("'" + value + "'" for value in PA_RESULTS)
@@ -148,10 +148,10 @@ def triple_cache_check(rows, table, season):
 
 EV_EDGES = (20, 30, 35, 40, 45, 50)
 VLA_EDGES = (-10, 0, 10, 20, 30, 40, 50)
-FAIR_RESULTS = ('Single', 'Double', 'Triple', 'HomeRun', 'Out', 'FieldersChoice', 'DoublePlay')
+FAIR_RESULTS = ('Single', 'Double', 'Triple', 'HomeRun', 'Out', 'FieldersChoice', 'ReachedOnError', 'DoublePlay')
 FAIR_SQL = ','.join(f"'{result}'" for result in FAIR_RESULTS)
 NON_HR_HITS = ('Single', 'Double', 'Triple')
-IN_PLAY_RESULTS = (*NON_HR_HITS, 'Out', 'FieldersChoice', 'DoublePlay')
+IN_PLAY_RESULTS = (*NON_HR_HITS, 'Out', 'FieldersChoice', 'ReachedOnError', 'DoublePlay')
 FAIR_TRAJECTORIES = ('InField', 'HomeRun', 'GroundRuleDouble')
 FAIR_TRAJECTORY_SQL = ','.join(f"'{value}'" for value in FAIR_TRAJECTORIES)
 COMPLETED_REGULAR_SQL = "g.game_type='Regular' AND g.actual_date!='1900-01-01'"
