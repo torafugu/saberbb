@@ -13,7 +13,7 @@ use crate::domain::shared::stats::SeasonPitchingStats;
 use crate::domain::strategy::pitcher_evaluation::PitcherAttributeWeights;
 use crate::domain::strategy::pitching_strategy::PitchAroundZeroTwoEdgeScale;
 use crate::domain::strategy::pitching_usage::PitchingStaff;
-use crate::domain::strategy::position_player_usage::PositionPlayers;
+use crate::domain::strategy::position_player_usage::{PositionPlayerPregame, PositionPlayers};
 use std::collections::BTreeMap;
 use crate::domain::strategy::batting_strategy::BattingStrategySettings;
 use crate::repositories::game_repository::GameRoundRepository;
@@ -146,6 +146,7 @@ impl<R: GameRoundRepository> GameService<R> {
             let loads = self.repo.load_pitcher_workload(&game_schedule)?;
             let season_stats = self.repo.load_pitcher_season_stats(&game_schedule)?;
             let position_fatigue = self.repo.load_position_player_fatigue(&game_schedule)?;
+            let batting_form = self.repo.load_recent_batting_form(&game_schedule)?;
             let median = medians[&game_schedule.season];
             let mut lineup_source = game_schedule.clone();
             apply_live_batting_abilities(&mut lineup_source, &lineup_speed);
@@ -154,26 +155,30 @@ impl<R: GameRoundRepository> GameService<R> {
                 Some(seed) => RealRng::from_seed(derived_seed(seed, game_schedule.id)),
                 None => RealRng::new(),
             };
-            let result = with_collision_power_trial(median, LIVE_COLLISION_POWER_RETAINED_FRACTION, || {
-                edge_scale.with(|| {
-                    simulate_staffed_game(
-                        game_schedule,
-                        Box::new(rng),
-                        &loads,
-                        &season_stats,
-                        Some(&position_fatigue),
-                        None,
-                        record_contact_states,
-                        Some(&lineup_source),
-                        execution_model,
-                        pitch_location_settings,
-                        execution_fatigue,
-                        pitch_border_1_2,
-                        third_base_pitch_risk_weight,
-                        catcher_blocking,
-                    )
-                })
-            })?;
+            let result =
+                with_collision_power_trial(median, LIVE_COLLISION_POWER_RETAINED_FRACTION, || {
+                    edge_scale.with(|| {
+                        simulate_staffed_game(
+                            game_schedule,
+                            Box::new(rng),
+                            &loads,
+                            &season_stats,
+                            Some(PositionPlayerPregame {
+                                fatigue: &position_fatigue,
+                                batting_form: Some(&batting_form),
+                            }),
+                            None,
+                            record_contact_states,
+                            Some(&lineup_source),
+                            execution_model,
+                            pitch_location_settings,
+                            execution_fatigue,
+                            pitch_border_1_2,
+                            third_base_pitch_risk_weight,
+                            catcher_blocking,
+                        )
+                    })
+                })?;
             if let Err(e) = self.repo.update_game_result(&result) {
                 eprintln!("{}:{}", t!("error", "function" => "save_game_result"), e);
                 return Err(e.into());
@@ -242,12 +247,38 @@ pub fn simulate_game_with_pitching_and_lineup_source(
     record_contact_states: bool,
     lineup_source: Option<&GameSchedule>,
 ) -> Result<GameResult> {
+    simulate_game_with_pregame(
+        schedule,
+        rng,
+        loads,
+        season_stats,
+        position_fatigue.map(|fatigue| PositionPlayerPregame {
+            fatigue,
+            batting_form: None,
+        }),
+        pitch_budget,
+        record_contact_states,
+        lineup_source,
+    )
+}
+
+/// Play a regular-policy game with frozen pregame condition and an optional control roster.
+pub fn simulate_game_with_pregame(
+    schedule: GameSchedule,
+    rng: Box<dyn RandomProvider>,
+    loads: &BTreeMap<i64, f64>,
+    season_stats: &SeasonPitchingStats,
+    pregame: Option<PositionPlayerPregame<'_>>,
+    pitch_budget: Option<u32>,
+    record_contact_states: bool,
+    lineup_source: Option<&GameSchedule>,
+) -> Result<GameResult> {
     simulate_staffed_game(
         schedule,
         rng,
         loads,
         season_stats,
-        position_fatigue,
+        pregame,
         pitch_budget,
         record_contact_states,
         lineup_source,
@@ -265,7 +296,7 @@ fn simulate_staffed_game(
     rng: Box<dyn RandomProvider>,
     loads: &BTreeMap<i64, f64>,
     season_stats: &SeasonPitchingStats,
-    position_fatigue: Option<&BTreeMap<i64, f64>>,
+    pregame: Option<PositionPlayerPregame<'_>>,
     pitch_budget: Option<u32>,
     record_contact_states: bool,
     lineup_source: Option<&GameSchedule>,
@@ -286,7 +317,7 @@ fn simulate_staffed_game(
         rng,
         lineup_source.unwrap_or(&schedule),
         [away.starter(), home.starter()],
-        position_fatigue,
+        pregame,
     )?;
     state.pitch_location_settings = pitch_location_settings;
     state.pitch_border_1_2 = pitch_border_1_2;
@@ -325,10 +356,10 @@ fn simulate_staffed_game(
                 pitch_budget,
                 record_contact_states,
                 Some([away, home]),
-                position_fatigue.map(|entering| {
+                pregame.map(|history| {
                     [&schedule.away_team, &schedule.home_team].map(|team| PositionPlayers {
                         team,
-                        entering,
+                        entering: history.fatigue,
                         pending: None,
                     })
                 }),
@@ -947,7 +978,10 @@ mod tests {
             Box::new(RealRng::from_seed(9)),
             &schedule,
             [Some(1), Some(101)],
-            Some(&tired_starters),
+            Some(PositionPlayerPregame {
+                fatigue: &tired_starters,
+                batting_form: None,
+            }),
         )
         .unwrap();
         assert_eq!(rested.away_lineup.catcher().unwrap().id, 12);
@@ -957,7 +991,10 @@ mod tests {
             Box::new(RealRng::from_seed(9)),
             &schedule,
             [Some(1), Some(101)],
-            Some(&loads),
+            Some(PositionPlayerPregame {
+                fatigue: &loads,
+                batting_form: None,
+            }),
         )
         .unwrap();
         let mut offense = PositionPlayers {

@@ -1,7 +1,8 @@
 //! Persistence for player personality and independently identified managers.
-use anyhow::{Result,ensure};
-use rusqlite::{Connection,OptionalExtension,params};
-use crate::domain::shared::batting_personnel::{BatterCharacter,Manager};
+use crate::domain::shared::batting_personnel::{BatterCharacter, Manager, ManagerBattingPolicy};
+use crate::domain::strategy::position_player_usage::ManagerLineupStrategy;
+use anyhow::{Result, ensure};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 fn exists(conn:&Connection,table:&str)->Result<bool> {
     Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",[table],|r|r.get(0))?)
@@ -19,50 +20,219 @@ pub fn save_character(conn:&Connection,player_id:i64,character:BatterCharacter)-
     let known:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM player_info WHERE id=?1)",[player_id],|r|r.get(0))?;ensure!(known,"unknown player ID");
     conn.execute("INSERT INTO player_batting_character(player_id,character_json) VALUES(?1,?2) ON CONFLICT(player_id) DO UPDATE SET character_json=excluded.character_json",params![player_id,serde_json::to_string(&character)?])?;Ok(())
 }
-pub fn load_team_manager(conn:&Connection,team_id:u16)->Result<Option<Manager>> {
-    let people=exists(conn,"manager")?;let assignments=exists(conn,"team_manager")?;
-    ensure!(people==assignments,"incomplete manager schema; apply batting personnel migration");
-    if !people {return Ok(None);}
-    let assigned:Option<i64>=conn.query_row("SELECT manager_id FROM team_manager WHERE team_id=?1",[team_id],|r|r.get(0)).optional()?;
-    let Some(id)=assigned else{return Ok(None);};
-    let (name,policy):(String,String)=conn.query_row("SELECT name,batting_policy FROM manager WHERE id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?)))?;
-    let manager=Manager {id,name,batting_policy:serde_json::from_value(serde_json::Value::String(policy))?};
-    manager.validate().map_err(anyhow::Error::msg)?;Ok(Some(manager))
+fn has_lineup_strategy(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('manager') WHERE name='lineup_strategy')",
+        [],
+        |row| row.get(0),
+    )
 }
-pub fn save_manager(conn:&mut Connection,manager:&Manager,team_id:Option<u16>)->Result<()> {
+
+pub(super) fn ensure_lineup_strategy(conn: &Connection) -> rusqlite::Result<()> {
+    if !has_lineup_strategy(conn)? {
+        conn.execute_batch("ALTER TABLE manager ADD COLUMN lineup_strategy TEXT")?;
+    }
+    Ok(())
+}
+
+pub fn load_team_manager(conn: &Connection, team_id: u16) -> Result<Option<Manager>> {
+    let people = exists(conn, "manager")?;
+    let assignments = exists(conn, "team_manager")?;
+    ensure!(
+        people == assignments,
+        "incomplete manager schema; apply batting personnel migration"
+    );
+    if !people {
+        return Ok(None);
+    }
+    let assigned: Option<i64> = conn
+        .query_row(
+            "SELECT manager_id FROM team_manager WHERE team_id=?1",
+            [team_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(id) = assigned else {
+        return Ok(None);
+    };
+    let strategy_column = if has_lineup_strategy(conn)? {
+        "lineup_strategy"
+    } else {
+        "NULL"
+    };
+    let (name, policy, strategy): (String, String, Option<String>) = conn.query_row(
+        &format!("SELECT name,batting_policy,{strategy_column} FROM manager WHERE id=?1"),
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    let strategies = ManagerLineupStrategy::ALL;
+    // Existing managers gain a stable style without tying it to their batting policy.
+    let lineup_strategy = match strategy {
+        Some(raw) => serde_json::from_value(serde_json::Value::String(raw))?,
+        None => strategies[id.saturating_sub(1).rem_euclid(strategies.len() as i64) as usize],
+    };
+    let manager = Manager {
+        id,
+        name,
+        batting_policy: serde_json::from_value(serde_json::Value::String(policy))?,
+        lineup_strategy,
+    };
     manager.validate().map_err(anyhow::Error::msg)?;
-    let tx=conn.transaction()?;
+    Ok(Some(manager))
+}
+pub fn save_manager(conn: &mut Connection, manager: &Manager, team_id: Option<u16>) -> Result<()> {
+    save_manager_settings(
+        conn,
+        manager.id,
+        &manager.name,
+        manager.batting_policy,
+        team_id,
+        Some(manager.lineup_strategy),
+    )
+}
+
+pub fn save_manager_settings(
+    conn: &mut Connection,
+    id: i64,
+    name: &str,
+    batting_policy: ManagerBattingPolicy,
+    team_id: Option<u16>,
+    lineup_strategy: Option<ManagerLineupStrategy>,
+) -> Result<()> {
+    Manager {
+        id,
+        name: name.to_owned(),
+        batting_policy,
+        lineup_strategy: lineup_strategy.unwrap_or_default(),
+    }
+    .validate()
+    .map_err(anyhow::Error::msg)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    ensure_lineup_strategy(&tx)?;
     if let Some(team)=team_id {
         let known:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM team WHERE id=?1)",[team],|r|r.get(0))?;ensure!(known,"unknown team ID");
     }
-    let policy=serde_json::to_value(manager.batting_policy)?.as_str().unwrap().to_owned();
-    tx.execute("INSERT INTO manager(id,name,batting_policy) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET name=excluded.name,batting_policy=excluded.batting_policy",params![manager.id,manager.name,policy])?;
-    if let Some(team)=team_id {
-        tx.execute("DELETE FROM team_manager WHERE manager_id=?1",[manager.id])?;
-        tx.execute("INSERT INTO team_manager(team_id,manager_id) VALUES(?1,?2) ON CONFLICT(team_id) DO UPDATE SET manager_id=excluded.manager_id",params![team,manager.id])?;
+    let policy = serde_json::to_value(batting_policy)?;
+    let strategy = lineup_strategy.map(serde_json::to_value).transpose()?;
+    tx.execute(
+        "INSERT INTO manager(id,name,batting_policy,lineup_strategy) VALUES(?1,?2,?3,?4)
+         ON CONFLICT(id) DO UPDATE SET name=excluded.name,batting_policy=excluded.batting_policy,
+            lineup_strategy=COALESCE(excluded.lineup_strategy,manager.lineup_strategy)",
+        params![
+            id,
+            name,
+            policy.as_str(),
+            strategy.as_ref().and_then(serde_json::Value::as_str)
+        ],
+    )?;
+    if let Some(team) = team_id {
+        tx.execute("DELETE FROM team_manager WHERE manager_id=?1", [id])?;
+        tx.execute("INSERT INTO team_manager(team_id,manager_id) VALUES(?1,?2) ON CONFLICT(team_id) DO UPDATE SET manager_id=excluded.manager_id",params![team,id])?;
     }
     tx.commit()?;Ok(())
 }
-pub fn migrate(conn:&Connection)->Result<()> {conn.execute_batch(include_str!("../../migrations/upgrades/add_batting_personnel.sql"))?;Ok(())}
+pub fn migrate(conn: &Connection) -> Result<()> {
+    conn.execute_batch(include_str!(
+        "../../migrations/upgrades/add_batting_personnel.sql"
+    ))?;
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    ensure_lineup_strategy(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::shared::batting_personnel::ManagerBattingPolicy;
+
+    #[test]
+    fn legacy_managers_have_stable_styles_and_explicit_settings_survive_updates() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE player_info(id INTEGER PRIMARY KEY);
+             CREATE TABLE team(id INTEGER PRIMARY KEY);
+             INSERT INTO team VALUES(1),(2);
+             CREATE TABLE manager(id INTEGER PRIMARY KEY,name TEXT NOT NULL,batting_policy TEXT NOT NULL);
+             CREATE TABLE team_manager(team_id INTEGER PRIMARY KEY,manager_id INTEGER UNIQUE);
+             INSERT INTO manager VALUES(2,'First','situational'),(3,'Second','situational');
+             INSERT INTO team_manager VALUES(1,2),(2,3);",
+        ).unwrap();
+        assert_eq!(
+            load_team_manager(&conn, 1)
+                .unwrap()
+                .unwrap()
+                .lineup_strategy,
+            ManagerLineupStrategy::BattingFirst
+        );
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+        assert_eq!(
+            load_team_manager(&conn, 2)
+                .unwrap()
+                .unwrap()
+                .lineup_strategy,
+            ManagerLineupStrategy::DefenseFirst
+        );
+
+        save_manager_settings(
+            &mut conn,
+            2,
+            "First",
+            ManagerBattingPolicy::Situational,
+            None,
+            Some(ManagerLineupStrategy::ConditionFirst),
+        )
+        .unwrap();
+        save_manager_settings(
+            &mut conn,
+            2,
+            "Updated",
+            ManagerBattingPolicy::SeekLineDrive,
+            None,
+            None,
+        )
+        .unwrap();
+        let manager = load_team_manager(&conn, 1).unwrap().unwrap();
+        assert_eq!(
+            manager.lineup_strategy,
+            ManagerLineupStrategy::ConditionFirst
+        );
+        assert_eq!(manager.batting_policy, ManagerBattingPolicy::SeekLineDrive);
+        assert_eq!(manager.name, "Updated");
+    }
+
     #[test]
     fn migration_persistence_transfer_and_rollback_preserve_people() {
         let mut conn=Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE player_info(id INTEGER PRIMARY KEY);INSERT INTO player_info VALUES(7);CREATE TABLE team(id INTEGER PRIMARY KEY);INSERT INTO team VALUES(1),(2);").unwrap();
-        assert_eq!(load_character(&conn,7).unwrap(),BatterCharacter::Balanced);assert!(load_team_manager(&conn,1).unwrap().is_none());
-        migrate(&conn).unwrap();save_character(&conn,7,BatterCharacter::Adaptive).unwrap();
-        let manager=Manager {id:50,name:"Independent manager".into(),batting_policy:ManagerBattingPolicy::Situational};
-        save_manager(&mut conn,&manager,Some(1)).unwrap();migrate(&conn).unwrap();
-        assert_eq!(load_character(&conn,7).unwrap(),BatterCharacter::Adaptive);assert_eq!(load_team_manager(&conn,1).unwrap(),Some(manager.clone()));
-        save_manager(&mut conn,&manager,Some(2)).unwrap();assert!(load_team_manager(&conn,1).unwrap().is_none());
-        assert_eq!(load_team_manager(&conn,2).unwrap(),Some(manager.clone()));
-        let bad=Manager {name:"Must not persist".into(),..manager.clone()};assert!(save_manager(&mut conn,&bad,Some(999)).is_err());
-        assert_eq!(load_team_manager(&conn,2).unwrap(),Some(manager));
-        assert!(save_character(&conn,99,BatterCharacter::Adaptive).is_err());
-        assert_eq!(conn.query_row("SELECT COUNT(*) FROM manager",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        assert_eq!(load_character(&conn, 7).unwrap(), BatterCharacter::Balanced);
+        assert!(load_team_manager(&conn, 1).unwrap().is_none());
+        migrate(&conn).unwrap();
+        save_character(&conn, 7, BatterCharacter::Adaptive).unwrap();
+        let manager = Manager {
+            id: 50,
+            name: "Independent manager".into(),
+            batting_policy: ManagerBattingPolicy::Situational,
+            lineup_strategy: ManagerLineupStrategy::DefenseFirst,
+        };
+        save_manager(&mut conn, &manager, Some(1)).unwrap();
+        migrate(&conn).unwrap();
+        assert_eq!(load_character(&conn, 7).unwrap(), BatterCharacter::Adaptive);
+        assert_eq!(load_team_manager(&conn, 1).unwrap(), Some(manager.clone()));
+        save_manager(&mut conn, &manager, Some(2)).unwrap();
+        assert!(load_team_manager(&conn, 1).unwrap().is_none());
+        assert_eq!(load_team_manager(&conn, 2).unwrap(), Some(manager.clone()));
+        let bad = Manager {
+            name: "Must not persist".into(),
+            ..manager.clone()
+        };
+        assert!(save_manager(&mut conn, &bad, Some(999)).is_err());
+        assert_eq!(load_team_manager(&conn, 2).unwrap(), Some(manager));
+        assert!(save_character(&conn, 99, BatterCharacter::Adaptive).is_err());
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM manager", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
     }
 }

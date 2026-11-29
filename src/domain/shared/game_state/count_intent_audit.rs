@@ -121,6 +121,7 @@ mod tests {
             id: 1,
             name: "Manager".into(),
             batting_policy: ManagerBattingPolicy::PutBallInPlay,
+            lineup_strategy: Default::default(),
         };
         assert_eq!(
             early_line_drive_probability(&trace(

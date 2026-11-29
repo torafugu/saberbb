@@ -1,12 +1,65 @@
 //! Replay the saved play log for batting and pitching statistics.
 use super::pitching_stat_cache::GamePitching;
 use crate::domain::resolver::running_resolver::loose_pitch_advances_runner;
-use crate::domain::shared::{ball::BallLocation, game::PitchResult, player::RL};
+use crate::domain::shared::{
+    ball::BallLocation,
+    game::{GameSchedule, GameType, PitchResult},
+    player::RL,
+};
 use anyhow::Result;
+use chrono::Days;
 use rusqlite::{Connection, params};
 use std::collections::BTreeMap;
 
 pub(super) const COUNTS: &str = "ab,single,double,triple,homerun,rbi,games,pa,runs,so,bb,hbp,sf,sb,cs,gidp,risp_hits,risp_ab,errors";
+
+pub(super) fn load_form_before_game(
+    conn: &Connection,
+    game: &GameSchedule,
+) -> rusqlite::Result<BTreeMap<i64, f64>> {
+    if matches!(game.game_type, GameType::Exhibition) {
+        return Ok(BTreeMap::new());
+    }
+    let window_start = game
+        .planned_date
+        .checked_sub_days(Days::new(14))
+        .unwrap_or(chrono::NaiveDate::MIN);
+    let mut query = conn.prepare_cached(
+        "SELECT b.player_id, SUM(b.ab),
+                SUM(b.single+b.double+b.triple+b.homerun),
+                SUM(b.bb+b.hbp), SUM(b.sf), SUM(b.single+2*b.double+3*b.triple+4*b.homerun)
+         FROM player_info p JOIN game_batting_stat_cache b ON b.player_id=p.id
+         JOIN game g ON g.id=b.game_id
+         WHERE p.team_id IN (?1,?2) AND g.season=?3 AND g.game_type<>'Exhibition'
+           AND g.actual_date>=?4 AND g.id<>?7 AND (g.actual_date,COALESCE(g.seq,0),g.id)<(?5,?6,?7)
+         GROUP BY b.player_id HAVING SUM(b.pa)>0",
+    )?;
+    let rows = query.query_map(
+        params![
+            game.away_team.id,
+            game.home_team.id,
+            game.season,
+            window_start,
+            game.planned_date,
+            game.seq,
+            game.id
+        ],
+        |row| {
+            let ab = row.get::<_, f64>(1)?;
+            let hits = row.get::<_, f64>(2)?;
+            let walks_and_hbp = row.get::<_, f64>(3)?;
+            let sf = row.get::<_, f64>(4)?;
+            let bases = row.get::<_, f64>(5)?;
+            let obp_denominator = ab + walks_and_hbp + sf;
+            // Shrink OBP and SLG separately so a walk-only sample leaves SLG neutral.
+            let obp = (hits + walks_and_hbp + 0.320 * 30.0) / (obp_denominator + 30.0);
+            let slg = (bases + 0.380 * 30.0) / (ab + 30.0);
+            let form = (obp + slg - 0.700).clamp(-0.400, 0.400);
+            Ok((row.get(0)?, form))
+        },
+    )?;
+    rows.collect()
+}
 
 #[derive(Default)]
 struct Line {

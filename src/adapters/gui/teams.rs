@@ -2,6 +2,7 @@ use super::locale::{tr,bilingual};
 use dioxus::prelude::*;
 use crate::application::viewing::{self, TableData};
 use crate::domain::shared::player::Player;
+use crate::domain::strategy::position_player_usage::ManagerLineupStrategy;
 use chrono::{Datelike, Local, Months, NaiveDate};
 use super::{blocking, tables::{DataTable, ErrorPanel}, game::GamePanel};
 
@@ -29,7 +30,11 @@ pub(super) fn Teams(team:u16, refresh:u32) -> Element {
                 Some(Err(e))=>rsx!{ErrorPanel {message:e.clone()}},
                 Some(Ok((players,manager)))=>rsx!{
                     div {class:"manager",
-                        if let Some(m)=manager {strong {{format!("{}: {}",tr("監督"),m.name)}} span {" / {m.batting_policy:?}"}}
+                        if let Some(m)=manager {
+                            strong {{format!("{}: {}",tr("監督"),m.name)}}
+                            span {" / {m.batting_policy:?}"}
+                            span {{format!(" / {}: {}", tr("先発起用"), lineup_strategy_label(m.lineup_strategy))}}
+                        }
                         else {{tr("監督未配置（管理画面の選手・監督作成で補充できます）")}}
                     }
                     div {class:"toolbar",
@@ -56,6 +61,15 @@ pub(super) fn Teams(team:u16, refresh:u32) -> Element {
             }
         }
     }
+}
+
+fn lineup_strategy_label(strategy: ManagerLineupStrategy) -> String {
+    tr(match strategy {
+        ManagerLineupStrategy::Balanced => "標準",
+        ManagerLineupStrategy::BattingFirst => "打撃重視",
+        ManagerLineupStrategy::DefenseFirst => "守備重視",
+        ManagerLineupStrategy::ConditionFirst => "コンディション重視",
+    })
 }
 fn position_matches(p:&Player, lane:&str)->bool {
     use crate::domain::shared::player::Position::*;

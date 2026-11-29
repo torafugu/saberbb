@@ -1,5 +1,6 @@
 use crate::domain::shared::batting_personnel::{Manager, ManagerBattingPolicy};
 use crate::domain::shared::player::FullName;
+use crate::domain::strategy::position_player_usage::ManagerLineupStrategy;
 use crate::repositories::db::{DbClient, SqlDb};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, TransactionBehavior, params};
@@ -8,7 +9,11 @@ pub trait ManagerRepository {
     fn unmanaged_team_ids(&self) -> Result<Vec<u16>>;
     fn random_name(&self, language: &str) -> Result<FullName>;
     fn create_and_assign(
-        &mut self, team_id: u16, name: &str, policy: ManagerBattingPolicy,
+        &mut self,
+        team_id: u16,
+        name: &str,
+        policy: ManagerBattingPolicy,
+        lineup_strategy: ManagerLineupStrategy,
     ) -> Result<Option<Manager>>;
 }
 
@@ -35,10 +40,14 @@ impl ManagerRepository for SqlManagerRepository {
     }
 
     fn create_and_assign(
-        &mut self, team_id: u16, name: &str, policy: ManagerBattingPolicy,
+        &mut self,
+        team_id: u16,
+        name: &str,
+        policy: ManagerBattingPolicy,
+        lineup_strategy: ManagerLineupStrategy,
     ) -> Result<Option<Manager>> {
         let mut conn = self.db_client.get_conn()?;
-        create_and_assign(&mut conn, team_id, name, policy)
+        create_and_assign(&mut conn, team_id, name, policy, lineup_strategy)
     }
 }
 
@@ -52,7 +61,11 @@ fn unmanaged_team_ids(conn: &Connection) -> Result<Vec<u16>> {
 }
 
 fn create_and_assign(
-    conn: &mut Connection, team_id: u16, name: &str, policy: ManagerBattingPolicy,
+    conn: &mut Connection,
+    team_id: u16,
+    name: &str,
+    policy: ManagerBattingPolicy,
+    lineup_strategy: ManagerLineupStrategy,
 ) -> Result<Option<Manager>> {
     ensure!(!name.trim().is_empty(), "manager name must not be empty");
     // Lock before checking the vacancy so another generator cannot replace it.
@@ -68,12 +81,19 @@ fn create_and_assign(
     if occupied {
         return Ok(None);
     }
+    super::batting_personnel_repository::ensure_lineup_strategy(&tx)?;
     let policy_text = serde_json::to_value(policy)?;
+    let strategy_text = serde_json::to_value(lineup_strategy)?;
     tx.execute(
-        "INSERT INTO manager(name,batting_policy) VALUES(?1,?2)",
-        params![name, policy_text.as_str().unwrap()],
+        "INSERT INTO manager(name,batting_policy,lineup_strategy) VALUES(?1,?2,?3)",
+        params![name, policy_text.as_str(), strategy_text.as_str()],
     )?;
-    let manager = Manager { id: tx.last_insert_rowid(), name: name.to_owned(), batting_policy: policy };
+    let manager = Manager {
+        id: tx.last_insert_rowid(),
+        name: name.to_owned(),
+        batting_policy: policy,
+        lineup_strategy,
+    };
     manager.validate().map_err(anyhow::Error::msg)?;
     tx.execute(
         "INSERT INTO team_manager(team_id,manager_id) VALUES(?1,?2)",
@@ -97,8 +117,14 @@ mod tests {
         fn random_name(&self, language: &str) -> Result<FullName> {
             Ok(crate::repositories::sql_helper::player_helper::random_name(&self.conn, language)?)
         }
-        fn create_and_assign(&mut self, team: u16, name: &str, policy: ManagerBattingPolicy) -> Result<Option<Manager>> {
-            create_and_assign(&mut self.conn, team, name, policy)
+        fn create_and_assign(
+            &mut self,
+            team: u16,
+            name: &str,
+            policy: ManagerBattingPolicy,
+            lineup_strategy: ManagerLineupStrategy,
+        ) -> Result<Option<Manager>> {
+            create_and_assign(&mut self.conn, team, name, policy, lineup_strategy)
         }
     }
 
@@ -125,9 +151,19 @@ mod tests {
     #[test]
     fn manager_generation_fills_all_vacancies_and_preserves_existing_people() {
         let mut conn = database();
-        let existing = Manager { id: 50, name: "Existing manager".into(), batting_policy: ManagerBattingPolicy::Situational };
+        let existing = Manager {
+            id: 50,
+            name: "Existing manager".into(),
+            batting_policy: ManagerBattingPolicy::Situational,
+            lineup_strategy: ManagerLineupStrategy::DefenseFirst,
+        };
         save_manager(&mut conn, &existing, Some(2)).unwrap();
-        let free = Manager { id: 60, name: "Unassigned manager".into(), batting_policy: ManagerBattingPolicy::SeekLineDrive };
+        let free = Manager {
+            id: 60,
+            name: "Unassigned manager".into(),
+            batting_policy: ManagerBattingPolicy::SeekLineDrive,
+            lineup_strategy: ManagerLineupStrategy::Balanced,
+        };
         save_manager(&mut conn, &free, None).unwrap();
         let mut service = ManagerService { repo: MemoryRepo { conn } };
         let mut rng = RealRng::from_seed(7);
@@ -161,14 +197,59 @@ mod tests {
     #[test]
     fn manager_assignment_rechecks_vacancies_and_rolls_back_failed_assignment() {
         let mut conn = database();
-        let existing = create_and_assign(&mut conn, 1, "First", ManagerBattingPolicy::LetBatterDecide).unwrap().unwrap();
-        assert!(create_and_assign(&mut conn, 1, "Replacement", ManagerBattingPolicy::SeekLineDrive).unwrap().is_none());
+        let existing = create_and_assign(
+            &mut conn,
+            1,
+            "First",
+            ManagerBattingPolicy::LetBatterDecide,
+            ManagerLineupStrategy::BattingFirst,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            create_and_assign(
+                &mut conn,
+                1,
+                "Replacement",
+                ManagerBattingPolicy::SeekLineDrive,
+                ManagerLineupStrategy::BattingFirst
+            )
+            .unwrap()
+            .is_none()
+        );
         assert_eq!(count(&conn), 1);
         assert_eq!(load_team_manager(&conn, 1).unwrap(), Some(existing));
-        assert!(create_and_assign(&mut conn, 999, "Unknown team", ManagerBattingPolicy::Situational).is_err());
-        assert!(create_and_assign(&mut conn, 2, " ", ManagerBattingPolicy::Situational).is_err());
+        assert!(
+            create_and_assign(
+                &mut conn,
+                999,
+                "Unknown team",
+                ManagerBattingPolicy::Situational,
+                ManagerLineupStrategy::BattingFirst
+            )
+            .is_err()
+        );
+        assert!(
+            create_and_assign(
+                &mut conn,
+                2,
+                " ",
+                ManagerBattingPolicy::Situational,
+                ManagerLineupStrategy::BattingFirst
+            )
+            .is_err()
+        );
         conn.execute_batch("CREATE TRIGGER reject_assignment BEFORE INSERT ON team_manager WHEN NEW.team_id=2 BEGIN SELECT RAISE(ABORT,'test rejection'); END;").unwrap();
-        assert!(create_and_assign(&mut conn, 2, "Must roll back", ManagerBattingPolicy::PutBallInPlay).is_err());
+        assert!(
+            create_and_assign(
+                &mut conn,
+                2,
+                "Must roll back",
+                ManagerBattingPolicy::PutBallInPlay,
+                ManagerLineupStrategy::BattingFirst
+            )
+            .is_err()
+        );
         assert_eq!(count(&conn), 1);
         assert!(load_team_manager(&conn, 2).unwrap().is_none());
     }
@@ -179,7 +260,14 @@ mod tests {
         let mut rng = crate::domain::random_provider::FixedRng::new(1.0);
         assert_eq!(service.generate_missing_managers("jp", &mut rng).unwrap(), 3);
         for team in [1, 2, 3] {
-            assert_eq!(load_team_manager(&service.repo.conn, team).unwrap().unwrap().batting_policy, ManagerBattingPolicy::Situational);
+            let manager = load_team_manager(&service.repo.conn, team)
+                .unwrap()
+                .unwrap();
+            assert_eq!(manager.batting_policy, ManagerBattingPolicy::Situational);
+            assert_eq!(
+                manager.lineup_strategy,
+                ManagerLineupStrategy::ConditionFirst
+            );
         }
     }
 

@@ -48,6 +48,12 @@ pub trait GameScheduleReader {
     ) -> Result<BTreeMap<i64, f64>, AppError> {
         Ok(Default::default())
     }
+    fn load_recent_batting_form(
+        &self,
+        _game: &GameSchedule,
+    ) -> Result<BTreeMap<i64, f64>, AppError> {
+        Ok(BTreeMap::new())
+    }
     fn load_pitcher_season_stats(&self, _game: &GameSchedule) -> Result<SeasonPitchingStats, AppError> {
         Ok(SeasonPitchingStats::default())
     }
@@ -145,6 +151,7 @@ pub struct SqlGameRepository {
 pub struct ReplayPregame {
     pub pitcher_loads: BTreeMap<i64, f64>,
     pub position_fatigue: BTreeMap<i64, f64>,
+    pub batting_form: BTreeMap<i64, f64>,
     pub pitching_stats: SeasonPitchingStats,
 }
 
@@ -163,13 +170,21 @@ impl SqlGameRepository {
             super::stat_cache::is_ready(conn)?,
             "saved pitching statistics need a current cache; build it with --rebuild-stats before rerunning the swing-attribute comparison"
         );
-        games.iter().map(|game| {
-            Ok(ReplayPregame {
-                pitcher_loads: super::pitcher_workload::load_before_game(conn, game)?,
-                position_fatigue: super::position_player_workload::load_before_game(conn, game)?,
-                pitching_stats: super::pitching_stat_cache::load_season_before_game(conn, game)?,
+        games
+            .iter()
+            .map(|game| {
+                Ok(ReplayPregame {
+                    pitcher_loads: super::pitcher_workload::load_before_game(conn, game)?,
+                    position_fatigue: super::position_player_workload::load_before_game(
+                        conn, game,
+                    )?,
+                    batting_form: super::batting_stat_cache::load_form_before_game(conn, game)?,
+                    pitching_stats: super::pitching_stat_cache::load_season_before_game(
+                        conn, game,
+                    )?,
+                })
             })
-        }).collect()
+            .collect()
     }
 
     pub fn new() -> Result<Self> {
@@ -366,6 +381,20 @@ impl GameScheduleReader for SqlGameRepository {
     ) -> Result<BTreeMap<i64, f64>, AppError> {
         let conn = self.db_client.get_conn()?;
         Ok(super::position_player_workload::load_before_game(
+            &conn, game,
+        )?)
+    }
+
+    fn load_recent_batting_form(
+        &self,
+        game: &GameSchedule,
+    ) -> Result<BTreeMap<i64, f64>, AppError> {
+        if matches!(game.game_type, GameType::Exhibition) {
+            return Ok(BTreeMap::new());
+        }
+        super::stat_cache::ensure_ready(&self.db_client).map_err(AppError::Internal)?;
+        let conn = self.db_client.get_conn()?;
+        Ok(super::batting_stat_cache::load_form_before_game(
             &conn, game,
         )?)
     }
@@ -1614,17 +1643,82 @@ mod tests {
     #[test]
     fn schedules_load_persistent_player_character_and_independent_manager() {
         use crate::domain::shared::batting_personnel::{BatterCharacter,Manager,ManagerBattingPolicy};
+        use crate::domain::strategy::position_player_usage::ManagerLineupStrategy;
         use crate::repositories::batting_personnel_repository as personnel;
-        let (repo,path)=setup_repo();seed_game_season(&repo,2026,1);seed_teams(&repo);seed_players(&repo);seed_player_skills(&repo);seed_game(&repo,1,2026,1,1,None);
-        let mut connection=conn(&repo);personnel::migrate(&connection).unwrap();
-        personnel::save_character(&connection,2,BatterCharacter::Adaptive).unwrap();
-        let manager=Manager {id:91,name:"Independent".into(),batting_policy:ManagerBattingPolicy::Situational};
-        personnel::save_manager(&mut connection,&manager,Some(1)).unwrap();drop(connection);
-        let schedules=repo.load_game_schedules_to_process().unwrap();
-        assert_eq!(schedules[0].away_team.manager,Some(manager));
-        assert_eq!(schedules[0].away_team.players.iter().find(|p|p.info.id==2).unwrap().batting_character,BatterCharacter::Adaptive);
-        assert!(schedules[0].home_team.manager.is_none());std::fs::remove_file(path).ok();
+        let (repo, path) = setup_repo();
+        seed_game_season(&repo, 2026, 1);
+        seed_teams(&repo);
+        seed_players(&repo);
+        seed_player_skills(&repo);
+        seed_game(&repo, 1, 2026, 1, 1, None);
+        let mut connection = conn(&repo);
+        personnel::migrate(&connection).unwrap();
+        personnel::save_character(&connection, 2, BatterCharacter::Adaptive).unwrap();
+        let manager = Manager {
+            id: 91,
+            name: "Independent".into(),
+            batting_policy: ManagerBattingPolicy::Situational,
+            lineup_strategy: ManagerLineupStrategy::ConditionFirst,
+        };
+        personnel::save_manager(&mut connection, &manager, Some(1)).unwrap();
+        drop(connection);
+        let schedules = repo.load_game_schedules_to_process().unwrap();
+        assert_eq!(schedules[0].away_team.manager, Some(manager));
+        assert_eq!(
+            schedules[0]
+                .away_team
+                .players
+                .iter()
+                .find(|p| p.info.id == 2)
+                .unwrap()
+                .batting_character,
+            BatterCharacter::Adaptive
+        );
+        assert!(schedules[0].home_team.manager.is_none());
+        std::fs::remove_file(path).ok();
     }
+
+    #[test]
+    fn batting_form_only_uses_eligible_results_before_the_current_game() {
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        connection.execute_batch(
+            "CREATE TABLE player_info(id INTEGER PRIMARY KEY,team_id INTEGER);
+             INSERT INTO player_info VALUES(2,1),(3,2),(4,3);
+             CREATE TABLE game(id INTEGER PRIMARY KEY,season INTEGER,seq INTEGER,actual_date TEXT,game_type TEXT);
+             INSERT INTO game VALUES
+                (1,2026,2,'2026-04-10','Regular'),
+                (2,2026,1,'2026-04-10','Regular'),
+                (3,2026,3,'2026-04-10','Regular'),
+                (4,2026,1,'2026-03-26','Regular'),
+                (5,2025,1,'2026-04-09','Regular'),
+                (6,2026,1,'2026-04-09','Exhibition'),
+                (7,2026,1,NULL,'Regular'),
+                (8,2026,1,'2026-03-27','Regular');
+             CREATE TABLE game_batting_stat_cache(game_id INTEGER,player_id INTEGER,pa INTEGER,ab INTEGER,
+                single INTEGER,double INTEGER,triple INTEGER,homerun INTEGER,bb INTEGER,hbp INTEGER,sf INTEGER);
+             INSERT INTO game_batting_stat_cache VALUES
+                (1,2,40,40,0,0,0,40,0,0,0),
+                (2,2,4,4,0,0,0,1,0,0,0),
+                (2,3,20,0,0,0,0,0,20,0,0),
+                (2,4,20,20,0,0,0,20,0,0,0),
+                (3,2,40,40,0,0,0,40,0,0,0),
+                (4,2,40,40,0,0,0,40,0,0,0),
+                (5,2,40,40,0,0,0,40,0,0,0),
+                (6,2,40,40,0,0,0,40,0,0,0),
+                (7,2,40,40,0,0,0,40,0,0,0),
+                (8,2,2,2,0,0,0,0,0,0,0);",
+        ).unwrap();
+        let mut game = crate::domain::test_support::game_schedule();
+        game.planned_date = NaiveDate::from_ymd_opt(2026, 4, 10).unwrap();
+        game.seq = 2;
+        let form =
+            crate::repositories::batting_stat_cache::load_form_before_game(&connection, &game)
+                .unwrap();
+        assert_eq!(form.len(), 2);
+        assert!((form[&2] - ((1.0 + 9.6 + 4.0 + 11.4) / 36.0 - 0.700)).abs() < 1e-12);
+        assert!((form[&3] - ((20.0 + 9.6) / 50.0 - 0.320)).abs() < 1e-12);
+    }
+
     #[test]
     fn season_roster_swing_powers_use_unique_regular_season_rosters() {
         let (repo, path) = setup_repo();

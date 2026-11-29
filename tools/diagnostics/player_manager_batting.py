@@ -30,9 +30,11 @@ def evaluate(batter_id, character, situation, manager):
     if manager is None:
         strategy,reason='let_batter_decide','no_manager'
     else:
-        if (set(manager)!={'id','name','batting_policy'} or type(manager['id']) is not int or manager['id']<=0
+        if (set(manager)-{'lineup_strategy'}!={'id','name','batting_policy'} or type(manager['id']) is not int or manager['id']<=0
             or not isinstance(manager['name'],str) or not manager['name'].strip()):
             raise ValueError('invalid_manager_identity')
+        if manager.get('lineup_strategy','balanced') not in ('balanced','batting_first','defense_first','condition_first'):
+            raise ValueError('invalid_manager_lineup_strategy')
         policy=manager['batting_policy']
         if policy in ('let_batter_decide','put_ball_in_play','seek_line_drive'):
             strategy,reason=policy,'standing_order'
@@ -42,6 +44,8 @@ def evaluate(batter_id, character, situation, manager):
             elif produce:strategy,reason='seek_line_drive','run_production'
             else:strategy,reason='let_batter_decide','batter_discretion'
         else:raise ValueError('invalid_manager_policy')
+    if manager is not None and manager.get('lineup_strategy')=='balanced':
+        manager={key:value for key,value in manager.items() if key!='lineup_strategy'}
     return dict(version=1,source='player_manager_batting_v1',batter_id=batter_id,character=character,
         tendencies=dict(contact_priority=contact,line_drive_priority=line,adaptability=adapt),situation=situation,
         preferences=preferences,manager=manager,instruction=dict(strategy=strategy,reason=reason),decision=decide(strategy,preference))

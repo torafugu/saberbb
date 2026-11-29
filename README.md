@@ -297,6 +297,30 @@ assignment are saved together, and concurrent assignments never replace an exist
 manager. Existing databases require the batting personnel migration:
 `migrations/upgrades/add_batting_personnel.sql`.
 
+### Opening lineup strategy
+
+Each generated manager receives a lineup strategy independently of the batting
+policy. It ranks eligible starters at their registered positions for season games.
+The balanced batting/fielding split is 70/30 for 1B, 3B, LF and RF, 60/40 for 2B,
+SS and CF, and 45/55 for catcher. DH is ranked on batting and condition.
+`batting_first` and `defense_first` move 15 percentage points toward the
+corresponding skill. `condition_first` keeps the balanced skill weights and
+puts more weight on fatigue and current batting form.
+
+Batting form uses the previous 14 days of completed games in the same season.
+On-base and slugging rates are each shrunk toward a neutral baseline to reduce
+the effect of small samples. Unmanaged teams use `balanced`. Existing managers
+without a saved strategy receive a stable style based on their manager ID.
+Set a specific strategy for a manager with the existing personnel command,
+using that manager's ID, name and batting policy:
+
+```sh
+cargo run --bin batting_personnel -- set-manager --id 1 --name "Manager Name" --policy situational --lineup-strategy condition_first
+```
+
+Omit `--team-id` to keep the manager's team assignment. Omitting
+`--lineup-strategy` also preserves the current strategy.
+
 ## Desktop GUI and management TUI
 
 Dioxus provides both results/statistics and management in one desktop app. The

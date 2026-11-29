@@ -585,20 +585,20 @@ impl GameState {
         mut rng: Box<dyn RandomProvider>,
         game_schedule: &GameSchedule,
         starters: [Option<i64>; 2],
-        fatigue: Option<&std::collections::BTreeMap<i64, f64>>,
+        pregame: Option<crate::domain::strategy::position_player_usage::PositionPlayerPregame<'_>>,
     ) -> Result<Self, GameError> {
         let away_lineup =
             game_schedule
                 .away_team
-                .select_lineup(rng.as_mut(), starters[0], fatigue)?;
+                .select_lineup(rng.as_mut(), starters[0], pregame)?;
         let home_lineup =
             game_schedule
                 .home_team
-                .select_lineup(rng.as_mut(), starters[1], fatigue)?;
+                .select_lineup(rng.as_mut(), starters[1], pregame)?;
 
         Ok(GameState {
             record_contact_states: false,
-            track_position_player_workload: fatigue.is_some(),
+            track_position_player_workload: pregame.is_some(),
             pitch_location_settings: PitchLocationSettings::default(),
             pitch_border_1_2: false,
             third_base_pitch_risk_weight: 0.0,
