@@ -64,6 +64,12 @@ WITH selected_games AS MATERIALIZED (
     UNION ALL
     SELECT game_id, count_seq, position, 'E', fielder_id FROM ({error_credits})
     UNION ALL
+    SELECT a.game_id, a.count_seq, a.position, 'A', a.fielder_id FROM ({receiving_assists}) a
+    WHERE NOT EXISTS (
+        SELECT 1 FROM out_credits c WHERE c.game_id = a.game_id AND c.count_seq = a.count_seq
+          AND c.position = a.position AND c.stat = 'A'
+    )
+    UNION ALL
     SELECT b.game_id, b.count_seq, 'C', 'PB', NULL
     FROM selected_games g
     JOIN player_game_batting b ON b.game_id = g.id

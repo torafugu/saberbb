@@ -10,6 +10,7 @@ use crate::domain::resolver::fielding_physics::{
 use crate::domain::resolver::fielding_timing::DefenseTimeCalculator;
 use crate::domain::shared::ball::{BattedBall, FieldedBall};
 use crate::domain::shared::game_state::{ActiveFielder, GameError};
+use crate::domain::shared::game_stats::FieldingCredit;
 use crate::domain::shared::player::{CatcherInfo, PitcherInfo, Position};
 use crate::domain::shared::stadium::Base;
 use crate::domain::util::{PolarPosition, calculate_polar_distance};
@@ -18,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt::Debug;
 use strum_macros::{AsRefStr, EnumString};
 
-fn find_fielder_by_position(
+pub(crate) fn find_fielder_by_position(
     fielders: &[ActiveFielder],
     position: Position,
 ) -> Result<&ActiveFielder, GameError> {
@@ -40,7 +41,6 @@ fn double_play_defense_play(
     let thrower =
         find_fielder_by_position(fielders, double_play_throw_target.thrower_fielder_position)?;
 
-    // TODO: case of final fielder failed to catch
     let final_fielder =
         find_fielder_by_position(fielders, double_play_throw_target.final_fielder_position)?;
 
@@ -63,7 +63,6 @@ fn double_play_defense_play(
     Ok(Some(double_play_defense_play_result))
 }
 
-// TODO: case of final fielder failed to catch
 fn infield_grounder_defense_play(
     ctx: &PlayContext,
     throw_target: &ThrowTarget,
@@ -101,13 +100,12 @@ fn infield_grounder_defense_play(
     let plan = [
         result
             .threw
-            .then(|| ThrowLeg::new(ctx.try_catch_fielder, origin, &target)),
+            .then(|| ThrowLeg::new(ctx.try_catch_fielder, final_player, origin, &target)),
         None,
     ];
     Ok((defense_play_result, plan))
 }
 
-// TODO: case of final fielder failed to catch
 fn outfield_hit_tagup_defense_play(
     ctx: &PlayContext,
     throw_target: &ThrowTarget,
@@ -151,12 +149,12 @@ fn outfield_hit_tagup_defense_play(
     let plan = if let Some(relay) = cutoff_fielder.filter(|_| uses_relay) {
         let cutoff = calculator.cutoff_position(origin, throw_target.base);
         [
-            Some(ThrowLeg::new(ctx.try_catch_fielder, origin, &cutoff)),
-            Some(ThrowLeg::new(relay, &cutoff, &target)),
+            Some(ThrowLeg::new(ctx.try_catch_fielder, relay, origin, &cutoff)),
+            Some(ThrowLeg::new(relay, final_player, &cutoff, &target)),
         ]
     } else {
         [
-            Some(ThrowLeg::new(ctx.try_catch_fielder, origin, &target)),
+            Some(ThrowLeg::new(ctx.try_catch_fielder, final_player, origin, &target)),
             None,
         ]
     };
@@ -167,16 +165,29 @@ pub(crate) type ThrowPlan = [Option<ThrowLeg>; 2];
 
 #[derive(Clone, Copy)]
 pub(crate) struct ThrowLeg {
-    pub fielder_id: i64,
-    pub position: Position,
+    pub thrower: FieldingCredit,
+    pub receiver: FieldingCredit,
+    pub receiver_catching: f64,
     pub distance_m: f64,
 }
 
 impl ThrowLeg {
-    pub(crate) fn new(fielder: &ActiveFielder, from: &PolarPosition, to: &PolarPosition) -> Self {
+    pub(crate) fn new(
+        thrower: &ActiveFielder,
+        receiver: &ActiveFielder,
+        from: &PolarPosition,
+        to: &PolarPosition,
+    ) -> Self {
         Self {
-            fielder_id: fielder.id,
-            position: fielder.position,
+            thrower: FieldingCredit {
+                fielder_id: thrower.id,
+                position: thrower.position,
+            },
+            receiver: FieldingCredit {
+                fielder_id: receiver.id,
+                position: receiver.position,
+            },
+            receiver_catching: receiver.info.catching,
             distance_m: calculate_polar_distance(from, to),
         }
     }

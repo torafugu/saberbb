@@ -11,7 +11,7 @@ use crate::domain::resolver::running_resolver::{
 };
 use crate::domain::shared::game::BattingResult;
 use crate::domain::shared::game_stats::{
-    ErrantThrowDetails, ErrorAdvance, FieldingErrorEffect, FieldingMisplay,
+    ErrorAdvance, FieldingCredit, FieldingErrorEffect, FieldingMisplay, ThrowMisplayDetails,
 };
 use crate::domain::shared::player::{Position, RL};
 use crate::domain::shared::stadium::Base;
@@ -71,27 +71,49 @@ impl PlayOutcome {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct ErrantThrow {
+pub(super) struct ThrowMisplay {
     leg: ThrowLeg,
+    kind: FieldError,
+    previous_thrower: Option<FieldingCredit>,
     pub delay_sec: f64,
 }
 
-impl ErrantThrow {
+impl ThrowMisplay {
     pub(super) fn sample(
         legs: impl IntoIterator<Item = ThrowLeg>,
         rng: &mut dyn RandomProvider,
     ) -> Option<Self> {
-        legs.into_iter().find_map(|leg| {
+        let mut previous_thrower = None;
+        for leg in legs {
             // Distance drives the initial model independently of arm strength.
             let distance = leg.distance_m.clamp(0.0, 100.0);
-            let probability = 0.002 + 0.00015 * distance;
+            let throwing = 0.002 + 0.00015 * distance;
             let draw = rng.random();
-            (draw < probability).then(|| Self {
-                leg,
+            let (kind, delay_sec) = if draw < throwing {
                 // Recovery includes collecting the loose ball and completing the play.
-                delay_sec: 0.7 + (0.8 + distance * 0.02) * (1.0 - draw / probability),
-            })
-        })
+                let delay = 0.7 + (0.8 + distance * 0.02) * (1.0 - draw / throwing);
+                (FieldError::Throwing, delay)
+            } else {
+                // Reuse the remaining interval to sample reception after an accurate throw.
+                let receiving = 0.001 + 0.06 * (1.0 - leg.receiver_catching.clamp(0.0, 1.0));
+                let draw = (draw - throwing) / (1.0 - throwing);
+                if draw >= receiving {
+                    previous_thrower = Some(leg.thrower);
+                    continue;
+                }
+                (
+                    FieldError::Receiving,
+                    0.45 + 1.35 * (1.0 - draw / receiving),
+                )
+            };
+            return Some(Self {
+                leg,
+                kind,
+                delay_sec,
+                previous_thrower,
+            });
+        }
+        None
     }
 
     pub(super) fn score(
@@ -101,22 +123,46 @@ impl ErrantThrow {
         ordinary: PlayOutcome,
         actual: PlayOutcome,
         target: Base,
-        extra_bases_only: bool,
+        after_first_out: bool,
     ) -> FieldingMisplay {
-        let rule = if extra_bases_only {
+        let receiving = self.kind == FieldError::Receiving;
+        let rule = if receiving {
+            ErrorRule::Fielding
+        } else if after_first_out {
             ErrorRule::ExtraBasesOnly(target)
         } else {
             ErrorRule::Throw
         };
+        let charged_to = if receiving {
+            self.leg.receiver
+        } else {
+            self.leg.thrower
+        };
+        let mut error = error_effect_for_rule(before, outs_before, ordinary, actual, rule);
+        if receiving
+            && let Some(effect) = &mut error
+            && !effect.missed_outs.is_empty()
+        {
+            if let Some(previous) = self.previous_thrower
+                && previous.fielder_id != self.leg.thrower.fielder_id
+                && previous.fielder_id != charged_to.fielder_id
+            {
+                effect.assists.push(previous);
+            }
+            effect.assists.push(self.leg.thrower);
+            effect.prevented_double_play =
+                after_first_out && ordinary.batting_result == BattingResult::DoublePlay;
+        }
         FieldingMisplay {
-            fielder_id: self.leg.fielder_id,
-            position: self.leg.position,
-            kind: FieldError::Throwing,
-            error: error_effect_for_rule(before, outs_before, ordinary, actual, rule),
-            throw: Some(ErrantThrowDetails {
+            fielder_id: charged_to.fielder_id,
+            position: charged_to.position,
+            kind: self.kind,
+            error,
+            throw: Some(ThrowMisplayDetails {
                 distance_m: self.leg.distance_m,
                 recovery_delay_sec: self.delay_sec,
                 target_base: target,
+                thrower: receiving.then_some(self.leg.thrower),
             }),
         }
     }
@@ -478,22 +524,66 @@ mod tests {
 
     #[test]
     fn a_relay_error_is_charged_to_the_leg_that_missed() {
+        let right = FieldingCredit {
+            fielder_id: 5,
+            position: Position::RF,
+        };
+        let short = FieldingCredit {
+            fielder_id: 6,
+            position: Position::SS,
+        };
+        let catcher = FieldingCredit {
+            fielder_id: 7,
+            position: Position::C,
+        };
         let legs = [
             ThrowLeg {
-                fielder_id: 5,
-                position: Position::RF,
+                thrower: right,
+                receiver: short,
+                receiver_catching: 1.0,
                 distance_m: 15.0,
             },
             ThrowLeg {
-                fielder_id: 6,
-                position: Position::SS,
+                thrower: short,
+                receiver: catcher,
+                receiver_catching: 1.0,
                 distance_m: 40.0,
             },
         ];
-        let miss = ErrantThrow::sample(legs, &mut FixedRng::new(0.006)).unwrap();
-        assert_eq!(miss.leg.fielder_id, 6);
+        let miss = ThrowMisplay::sample(legs, &mut FixedRng::new(0.006)).unwrap();
+        assert_eq!(miss.kind, FieldError::Throwing);
+        assert_eq!(miss.leg.thrower, short);
         assert!(miss.delay_sec > 0.0);
-        assert!(ErrantThrow::sample([], &mut FixedRng::new(0.0)).is_none());
+        assert!(ThrowMisplay::sample([], &mut FixedRng::new(0.0)).is_none());
+
+        let lead = runner(1);
+        let before = RunnersOnBase {
+            runner_3rd: Some(lead),
+            ..Default::default()
+        };
+        let clean = PlayOutcome {
+            batting_result: BattingResult::Out,
+            runners: RunnersUnsaved::default(),
+            runs: 0,
+            outs: [Some(lead.id), None],
+            force_out: false,
+        };
+        let safe = PlayOutcome {
+            runs: 1,
+            outs: [None, None],
+            ..clean
+        };
+        for (draw, receiver, assists) in [
+            (0.0045, short, vec![right]),
+            (0.0085, catcher, vec![right, short]),
+        ] {
+            let drop = ThrowMisplay::sample(legs, &mut FixedRng::new(draw)).unwrap();
+            let misplay = drop.score(&before, 1, clean, safe, Base::Home, false);
+            assert_eq!(misplay.kind, FieldError::Receiving);
+            assert_eq!(misplay.fielder_id, receiver.fielder_id);
+            assert_eq!(misplay.throw.unwrap().thrower, assists.last().copied());
+            assert_eq!(misplay.error.unwrap().assists, assists);
+        }
     }
 
     #[test]
@@ -512,12 +602,21 @@ mod tests {
             outs: [Some(lead.id), Some(batter.id)],
             force_out: true,
         };
-        let miss = ErrantThrow {
+        let miss = ThrowMisplay {
             leg: ThrowLeg {
-                fielder_id: 6,
-                position: Position::SS,
+                thrower: FieldingCredit {
+                    fielder_id: 6,
+                    position: Position::SS,
+                },
+                receiver: FieldingCredit {
+                    fielder_id: 7,
+                    position: Position::FB,
+                },
+                receiver_catching: 1.0,
                 distance_m: 27.4,
             },
+            kind: FieldError::Throwing,
+            previous_thrower: None,
             delay_sec: 2.0,
         };
         let at_first = PlayOutcome {
@@ -547,6 +646,22 @@ mod tests {
             .unwrap();
         assert!(effect.missed_outs.is_empty());
         assert_eq!(effect.additional_advances[0].actual_base, Base::Second);
+
+        let drop = ThrowMisplay {
+            kind: FieldError::Receiving,
+            ..miss
+        };
+        let misplay = drop.score(&before, 1, clean, at_first, Base::First, true);
+        assert_eq!(misplay.fielder_id, miss.leg.receiver.fielder_id);
+        let effect = misplay.error.unwrap();
+        assert_eq!(effect.missed_outs, [batter.id]);
+        assert_eq!(effect.assists, [miss.leg.thrower]);
+        assert!(effect.prevented_double_play);
+        assert!(
+            drop.score(&before, 1, clean, clean, Base::First, true)
+                .error
+                .is_none()
+        );
     }
 
     #[test]

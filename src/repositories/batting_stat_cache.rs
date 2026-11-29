@@ -117,10 +117,14 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
     } else {
         "NULL"
     };
-    let tag_up_snapshot = if has_batting_column(conn, "fielding_misplays")? {
-        "b.fielding_misplays IS NOT NULL"
+    let (tag_up_snapshot, prevented_double_play) = if has_batting_column(conn, "fielding_misplays")? {
+        (
+            "b.fielding_misplays IS NOT NULL",
+            "EXISTS (SELECT 1 FROM json_each(b.fielding_misplays) m
+                     WHERE json_extract(m.value, '$.error.prevented_double_play') = 1)",
+        )
     } else {
-        "0"
+        ("0", "0")
     };
     let mut plays = conn.prepare_cached(&format!(
         "WITH counts AS MATERIALIZED (
@@ -144,7 +148,7 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
                 first.target_runner_id,first.ruling,p.actual_location_x,p.actual_location_y,
                 COALESCE(p.pitcher_id,b.pitcher_id),c.out,
                 errors.count_seq IS NOT NULL, {blocked}, {passed}, COALESCE(errors.runs, 0),
-                {tag_up_snapshot}
+                {tag_up_snapshot}, {prevented_double_play}
          FROM pitch k
          LEFT JOIN counts c ON c.seq=k.seq
          LEFT JOIN errors ON errors.count_seq=k.seq
@@ -200,6 +204,8 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
         let event = event.as_deref().unwrap_or_default();
         let before = bases;
         let runs_scored_on_error: u32 = row.get(25)?;
+        let prevented_double_play: bool = row.get(27)?;
+        let grounded_into_double_play = result == "DoublePlay" || prevented_double_play;
         let sacrifice_fly = result == "Out" && event == "TagUp" && points > runs_scored_on_error;
         let wild_ball_four = result == "Walk"
             && row.get::<_, Option<bool>>(23)? != Some(true)
@@ -289,7 +295,9 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
                     ));
             if let Some(pitcher) = pitcher {
                 let replaced_runner =
-                    if result == "FieldersChoice" && ruling.as_deref() == Some("Out") {
+                    if result == "FieldersChoice" && prevented_double_play {
+                        row.get(16)?
+                    } else if result == "FieldersChoice" && ruling.as_deref() == Some("Out") {
                         target
                     } else {
                         None
@@ -315,12 +323,12 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
             line.bb += u32::from(result == "Walk");
             line.hbp += u32::from(result == "HitByPitch");
             line.sf += u32::from(sacrifice_fly);
-            line.gidp += u32::from(result == "DoublePlay");
+            line.gidp += u32::from(grounded_into_double_play);
             if at_bat && (before[1].is_some() || before[2].is_some()) {
                 line.risp_ab += 1;
                 line.risp_hits += u32::from(hit);
             }
-            if result != "DoublePlay"
+            if !grounded_into_double_play
                 && result != "WildPitch"
                 && (!wild_ball_four || before.iter().all(Option::is_some))
             {

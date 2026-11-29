@@ -16,7 +16,7 @@ use crate::domain::resolver::fielding_physics::{
 };
 use crate::domain::resolver::fielding_resolver::{
     DefensePlayResult, PlayContext, PlayType, ThrowLeg, ThrowPlan, evaluate_base_stealing,
-    evaluate_defense_play_from, evaluate_double_play, process_fielding,
+    evaluate_defense_play_from, evaluate_double_play, find_fielder_by_position, process_fielding,
 };
 use crate::domain::resolver::fielding_timing::DefenseTimeCalculator;
 use crate::domain::resolver::pitching_resolver::{
@@ -54,7 +54,7 @@ pub use contact_first_ev_audit::{
 mod count_intent_audit;
 pub use count_intent_audit::{CountIntentSwing, with_count_intent_audit};
 mod fielding_scoring;
-use fielding_scoring::{ErrantThrow, PlayOutcome};
+use fielding_scoring::{PlayOutcome, ThrowMisplay};
 mod intent_aim_audit;
 pub use intent_aim_audit::{
     IntentAimOffsets, IntentAimPlay, IntentAimSwing, LineDriveAttackTimingTrial,
@@ -568,7 +568,7 @@ pub struct GameState {
 struct DoublePlayAttempt {
     ordinary: DoublePlayRunnerAdvanceResult,
     actual: DoublePlayRunnerAdvanceResult,
-    stray: Option<ErrantThrow>,
+    stray: Option<ThrowMisplay>,
 }
 
 impl GameState {
@@ -939,7 +939,7 @@ impl GameState {
             let ordinary = before.after_tagup(&defense_play_result)?;
             let mut runner_advance_result = ordinary;
             if let Some(stray) =
-                ErrantThrow::sample(throws.into_iter().flatten(), self.rng.as_mut())
+                ThrowMisplay::sample(throws.into_iter().flatten(), self.rng.as_mut())
             {
                 defense_play_result.defense_time += stray.delay_sec;
                 runner_advance_result = before.after_tagup(&defense_play_result)?;
@@ -1232,20 +1232,21 @@ impl GameState {
                 runner_advance_result,
                 batting_side,
             )?;
-            let thrower = ctx
-                .fielders
-                .iter()
-                .find(|f| f.position == double_play_defense_play_result.thrower_fielder_position);
-            let legs = thrower.map(|f| {
-                ThrowLeg::new(
-                    f,
-                    &defense_play_result.throw_target_base.polar_position(),
-                    &double_play_defense_play_result
-                        .throw_target_base
-                        .polar_position(),
-                )
-            });
-            let stray = ErrantThrow::sample(legs, self.rng.as_mut());
+            let thrower = find_fielder_by_position(
+                ctx.fielders,
+                double_play_defense_play_result.thrower_fielder_position,
+            )?;
+            let receiver = find_fielder_by_position(
+                ctx.fielders,
+                double_play_defense_play_result.final_fielder_position,
+            )?;
+            let leg = ThrowLeg::new(
+                thrower,
+                receiver,
+                &defense_play_result.throw_target_base.polar_position(),
+                &double_play_defense_play_result.throw_target_base.polar_position(),
+            );
+            let stray = ThrowMisplay::sample([leg], self.rng.as_mut());
             let mut actual = ordinary.clone();
             if let Some(stray) = stray {
                 double_play_defense_play_result.defense_time += stray.delay_sec;
@@ -2020,6 +2021,7 @@ impl GameState {
             throws = [
                 Some(ThrowLeg::new(
                     fielder,
+                    find_fielder_by_position(ctx.fielders, defense.final_fielder_position)?,
                     &fielded_ball.catch_position,
                     &Base::First.polar_position(),
                 )),
@@ -2028,7 +2030,7 @@ impl GameState {
             defense_play_result = defense;
             ordinary_first = advance;
         }
-        let stray = ErrantThrow::sample(throws.into_iter().flatten(), self.rng.as_mut());
+        let stray = ThrowMisplay::sample(throws.into_iter().flatten(), self.rng.as_mut());
         let mut runner_advance_result = ordinary_first;
         if let Some(stray) = stray {
             defense_play_result.defense_time += stray.delay_sec;
@@ -2143,7 +2145,7 @@ impl GameState {
             replay_rng.as_deref(),
             ordinary,
         );
-        let throwing_misplay = if let Some(stray) = stray {
+        let throw_misplay = if let Some(stray) = stray {
             Some(stray.score(
                 ctx.runners,
                 outs_before,
@@ -2171,9 +2173,10 @@ impl GameState {
         } else {
             graded_ordinary
         };
-        if let Some(misplay) = throwing_misplay {
+        if let Some(misplay) = throw_misplay {
             if graded_ordinary == ordinary.batting_result
                 && let Some(effect) = &misplay.error
+                && !effect.prevented_double_play
             {
                 batting_result = fielding_scoring::score_batting_result(
                     ordinary.batting_result,
