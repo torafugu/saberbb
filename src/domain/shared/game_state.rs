@@ -919,6 +919,7 @@ impl GameState {
         info!("Defense Play Result: {:#?}", defense_play_result);
 
         let mut point = 0;
+        let mut tag_up_throw = None;
 
         if ctx.fielded_ball.fielded_by.is_outfielder() && self.inning_state.allows_tagup() {
             info!("Fly catch out, Tag-up.");
@@ -948,6 +949,7 @@ impl GameState {
 
             if runner_advance_result.ruling == Ruling::Out {
                 self.inning_state.add_out();
+                tag_up_throw = Some(&defense_play_result);
             } else {
                 point += runner_advance_result.runs_scored;
             }
@@ -962,6 +964,7 @@ impl GameState {
             ctx.fielded_ball.time_to_field,
             PlayType::CatchPlay,
             catch_diagnostics,
+            tag_up_throw,
         );
 
         self.game_result.add_player_batting(
@@ -981,12 +984,13 @@ impl GameState {
     }
 
     // TODO: stolen base should cover hit-and-run case
-    fn try_steal_base(&mut self) -> Result<Ruling, GameError> {
+    fn try_steal_base(&mut self, fielders: &[ActiveFielder]) -> Result<Ruling, GameError> {
         let pitcher = self.current_pitcher()?.pitcher.clone();
         let active_catcher = self.current_catcher()?;
         let catcher = active_catcher.catcher;
         let steal_defense_play_result =
             evaluate_base_stealing(Base::Second, &pitcher, &catcher, self.rng.as_mut());
+        let covering_position = steal_defense_play_result.final_fielder_position;
 
         info!(
             "Steal Defense Play Result: {:#?}",
@@ -1019,6 +1023,15 @@ impl GameState {
 
         let ruling = steal_runner_advance_result.ruling;
         if ruling == Ruling::Out {
+            if let Some(covering_fielder) =
+                fielders.iter().find(|f| f.position == covering_position)
+            {
+                self.game_result.add_player_fielding_from_caught_stealing(
+                    self.count_seq,
+                    active_catcher.id,
+                    covering_fielder,
+                );
+            }
             self.inning_state.add_out();
             self.add_count(0);
         };
@@ -1898,7 +1911,7 @@ impl GameState {
         let mut runners_after_steal = None;
 
         if self.inning_state.can_steal_base(&mut *self.rng) {
-            let steal_result = self.try_steal_base()?;
+            let steal_result = self.try_steal_base(&fielders)?;
 
             running_seq += 1;
 

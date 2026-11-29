@@ -1,0 +1,197 @@
+use crate::domain::shared::player::Position;
+use rusqlite::{Connection, named_params};
+
+#[derive(Debug)]
+pub(crate) struct FieldingStats {
+    pub first_name: String,
+    pub last_name: String,
+    pub team: String,
+    pub games: u32,
+    pub putouts: u32,
+    pub assists: u32,
+    pub errors: u32,
+    pub double_plays: u32,
+    pub passed_balls: u32,
+}
+
+pub(super) fn load(
+    conn: &Connection,
+    season: u16,
+    league: u16,
+    team: u16,
+    position: Option<Position>,
+) -> rusqlite::Result<Vec<FieldingStats>> {
+    // Older saves can predate fielding diagnostics or catcher blocking.
+    let has_column = |table: &str, column: &str| {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+            [table, column],
+            |row| row.get::<_, bool>(0),
+        )
+    };
+    let error_position = if has_column("player_game_fielding", "interception_fielder_position")? {
+        "COALESCE(f.interception_fielder_position, f.catch_fielder_position)"
+    } else {
+        "f.catch_fielder_position"
+    };
+    let has_error = if has_column("player_game_fielding", "error_type")? {
+        "f.error_type NOT IN ('', 'None')"
+    } else {
+        "0"
+    };
+    let has_passed_ball = if has_column("player_game_batting", "catcher_passed_ball")? {
+        "b.catcher_passed_ball = 1"
+    } else {
+        "0"
+    };
+    let sql = include_str!("../../sql/fielding_statistics.sql")
+        .replace("{error_position}", error_position)
+        .replace("{has_error}", has_error)
+        .replace("{has_passed_ball}", has_passed_ball);
+    conn.prepare(&sql)?
+        .query_map(
+            named_params! {
+                ":season": season,
+                ":league": league,
+                ":team": team,
+                ":position": position,
+            },
+            |row| {
+                Ok(FieldingStats {
+                    first_name: row.get(1)?,
+                    last_name: row.get(2)?,
+                    team: row.get(3)?,
+                    games: row.get(4)?,
+                    putouts: row.get(5)?,
+                    assists: row.get(6)?,
+                    errors: row.get(7)?,
+                    double_plays: row.get(8)?,
+                    passed_balls: row.get(9)?,
+                })
+            },
+        )?
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fielding_credits_follow_the_play_and_the_active_defense() {
+        let conn = Connection::open_in_memory().unwrap();
+        for ddl in [
+            include_str!("../../migrations/ddl/team_table.sql"),
+            include_str!("../../migrations/ddl/game_table.sql"),
+            include_str!("../../migrations/ddl/count_table.sql"),
+            include_str!("../../migrations/ddl/player_info_table.sql"),
+            include_str!("../../migrations/ddl/player_game_entry_table.sql"),
+            include_str!("../../migrations/ddl/player_game_fielding_table.sql"),
+            include_str!("../../migrations/ddl/player_game_running_table.sql"),
+        ] {
+            conn.execute_batch(ddl).unwrap();
+        }
+        conn.execute_batch(
+            "CREATE TABLE player_game_batting (game_id, count_seq, result, catcher_passed_ball);
+             INSERT INTO team VALUES (1,1,'Away'),(2,2,'Home');
+             INSERT INTO game (id,season,planned_date,actual_date,away_team_id,home_team_id,game_type)
+             VALUES (1,2026,'2026-04-01','2026-04-01',1,2,'Regular'),
+                    (2,2027,'2027-04-01','2027-04-01',1,2,'Regular'),
+                    (3,2026,'2026-04-02','1900-01-01',1,2,'Regular');
+             INSERT INTO player_info VALUES
+                 (1,1,'Away','Catcher',20,1), (10,2,'Starting','Catcher',20,10),
+                 (11,2,'Relief','Catcher',20,11), (12,2,'Short','Stop',20,12),
+                 (13,2,'Second','Base',20,13), (14,2,'First','Base',20,14),
+                 (15,2,'Center','Field',20,15), (16,2,'Unused','Defender',20,16),
+                 (17,2,'Designated','Hitter',20,17);
+             INSERT INTO player_game_entry VALUES
+                 (1,1,0,'C',1,1), (1,1,3,'C',1,10), (1,4,0,'C',1,11),
+                 (1,1,8,'SS',2,12), (1,9,0,'LF',2,12), (1,1,0,'SB',3,13),
+                 (1,1,0,'FB',4,14), (1,1,0,'CF',5,15), (1,11,0,'RF',6,16),
+                 (1,1,0,'DH',7,17), (2,1,0,'SS',2,12), (3,1,0,'SS',2,12);
+             WITH RECURSIVE seq(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM seq WHERE n<10)
+             INSERT INTO count SELECT 1,1,'Top',n,0,0,0,0 FROM seq;
+             INSERT INTO count VALUES (1,1,'Bottom',11,0,0,0,0),
+                                      (2,1,'Top',1,0,0,0,0),(3,1,'Top',1,0,0,0,0);
+             INSERT INTO player_game_batting VALUES
+                 (1,1,'Strikeout',NULL),(1,3,'WildPitch',1),
+                 (1,4,'Strikeout',NULL),(1,8,'Walk',1),(1,11,'Strikeout',NULL),
+                 (1,6,'DoublePlay',NULL);
+             INSERT INTO player_game_fielding
+                (game_id,count_seq,seq,catch_fielder_id,catch_fielder_position,final_fielder_id,
+                 final_fielder_position,time_to_field,play_type,interception_fielder_position,error_type)
+             VALUES (1,2,0,10,'C',12,'SS',0,'TouchPlay',NULL,NULL),
+                    (1,5,1,14,'SS',14,'FB',1,'ForcePlay','SS','Fumble'),
+                    (1,6,1,13,'SS',13,'SB',1,'ForcePlay','SS',NULL),
+                    (1,6,2,13,'SB',14,'FB',0,'ForcePlay',NULL,NULL),
+                    (1,7,1,15,'CF',11,'C',1,'CatchPlay','CF',NULL),
+                    (1,9,1,12,'LF',NULL,NULL,1,'CatchPlay','LF',NULL);
+             INSERT INTO player_game_running
+                (game_id,count_seq,seq,defense_time,runner_time,throw_target_base,event,play_type,ruling,runs_scored)
+             VALUES (1,2,1,1,2,'Second','BaseSteal','TouchPlay','Out',0),
+                    (1,5,1,2,1,'First','GrounderPlay','ForcePlay','Safe',0),
+                    (1,6,1,2,1,'Second','BaseSteal','TouchPlay','Safe',0),
+                    (1,6,2,1,2,'Second','GrounderPlay','ForcePlay','Out',0),
+                    (1,6,3,1,2,'First','DoublePlay','TouchPlay','Out',0),
+                    (1,7,1,1,2,'Home','TagUp','TouchPlay','Out',0),
+                    (1,10,1,1,2,'Second','BaseSteal','TouchPlay','Out',0);",
+        )
+        .unwrap();
+
+        let rows = |season, league, team, position| {
+            load(&conn, season, league, team, position)
+                .unwrap()
+                .into_iter()
+                .map(|s| {
+                    (
+                        s.first_name,
+                        [
+                            s.games,
+                            s.putouts,
+                            s.assists,
+                            s.errors,
+                            s.double_plays,
+                            s.passed_balls,
+                        ],
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let row = |name: &str, stats| (name.to_owned(), stats);
+        assert_eq!(
+            rows(2026, 2, 2, None),
+            [
+                row("Starting", [1, 1, 1, 0, 0, 1]),
+                row("Relief", [1, 2, 1, 0, 1, 1]),
+                row("Short", [1, 2, 1, 1, 1, 0]),
+                row("Second", [1, 1, 1, 0, 1, 0]),
+                row("First", [1, 1, 0, 0, 1, 0]),
+                row("Center", [1, 1, 1, 0, 1, 0]),
+            ],
+        );
+        assert_eq!(
+            rows(0, 2, 2, Some(Position::SS)),
+            [row("Short", [2, 1, 1, 1, 1, 0])]
+        );
+        assert_eq!(rows(2027, 0, 0, None), [row("Short", [1, 0, 0, 0, 0, 0])]);
+        assert_eq!(
+            rows(2026, 1, 0, Some(Position::C)),
+            [row("Away", [1, 1, 0, 0, 0, 0])]
+        );
+        assert!(rows(2026, 2, 1, None).is_empty());
+
+        conn.execute_batch(
+            "ALTER TABLE player_game_batting DROP COLUMN catcher_passed_ball;
+             ALTER TABLE player_game_fielding DROP COLUMN interception_fielder_position;
+             ALTER TABLE player_game_fielding DROP COLUMN error_type;",
+        )
+        .unwrap();
+        assert_eq!(
+            rows(2026, 0, 2, Some(Position::C)),
+            [
+                row("Starting", [1, 1, 1, 0, 0, 0]),
+                row("Relief", [1, 2, 1, 0, 1, 0])
+            ],
+        );
+    }
+}

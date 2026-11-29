@@ -51,7 +51,7 @@ pub(super) fn DataTable(
                 }
             }
             div { class: "table-scroll",
-                table { class:match data.title.as_str() {"順位表"=>"standings-table","打撃成績"=>"batting-table","投手成績"=>"pitching-table",_=>""},
+                table { class:match data.title.as_str() {"順位表"=>"standings-table","打撃成績"=>"batting-table","投手成績"=>"pitching-table","守備成績"=>"fielding-table",_=>""},
                     thead { tr {
                         for (i, column) in data.columns.iter().enumerate() {
                             th { aria_sort: if sort().is_some_and(|(c,_)|c==i) { if sort().unwrap().1 { "descending" } else { "ascending" } } else { "none" },
