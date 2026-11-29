@@ -35,6 +35,9 @@ pub fn translate(source:&str,language:Language)->String {
         "上のフィルターからチームを選択してください。選手の能力・球種とチーム日程を表示します。"=>"Select a team above to view player abilities, pitch repertoires and the team schedule.",
         "選手・監督"=>"Players & manager", "チーム日程"=>"Team schedule", "選手を読み込み中…"=>"Loading players…",
 
+        "先発起用"=>"Opening lineup", "標準"=>"Balanced", "打撃重視"=>"Batting first",
+        "守備重視"=>"Defense first", "コンディション重視"=>"Condition first",
+
         "ポジション"=>"Position", "全選手"=>"All players", "投手"=>"Pitcher", "捕手"=>"Catcher", "内野・DH"=>"Infield & DH", "外野"=>"Outfield",
         "選手"=>"Player", "背番号"=>"Number", "年齢"=>"Age", "守備位置"=>"Position", "打撃傾向"=>"Batting character",
         "打撃能力"=>"Batting abilities", "走塁能力"=>"Running abilities", "守備・投球能力"=>"Defense & pitching", "パラメータ"=>"Parameter", "値"=>"Value",

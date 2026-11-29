@@ -277,13 +277,29 @@ mod tests {
         use crate::domain::shared::batting_personnel::{BatterCharacter,Manager,ManagerBattingPolicy};
         let path=folder();let mut run=RunRecorder::start(path.clone(),2026110602,1,0,2000,"test.db".into(),"en-US".into()).unwrap();
         run.set_batting_profile("player-context-v1").unwrap();
-        let mut schedule=crate::domain::test_support::game_schedule();schedule.max_inning=1;
-        for p in &mut schedule.away_team.players {p.batting_character=BatterCharacter::Adaptive;}
-        for p in &mut schedule.home_team.players {p.batting_character=BatterCharacter::LineDriveOriented;}
-        schedule.away_team.manager=Some(Manager {id:91,name:"Away manager".into(),batting_policy:ManagerBattingPolicy::Situational});
-        schedule.home_team.manager=Some(Manager {id:92,name:"Home manager".into(),batting_policy:ManagerBattingPolicy::PutBallInPlay});
-        let case=run.begin(&schedule).unwrap();let result=simulate_case(&case).unwrap();
-        let mut seen=0;
+        let mut schedule = crate::domain::test_support::game_schedule();
+        schedule.max_inning = 1;
+        for p in &mut schedule.away_team.players {
+            p.batting_character = BatterCharacter::Adaptive;
+        }
+        for p in &mut schedule.home_team.players {
+            p.batting_character = BatterCharacter::LineDriveOriented;
+        }
+        schedule.away_team.manager = Some(Manager {
+            id: 91,
+            name: "Away manager".into(),
+            batting_policy: ManagerBattingPolicy::Situational,
+            lineup_strategy: Default::default(),
+        });
+        schedule.home_team.manager = Some(Manager {
+            id: 92,
+            name: "Home manager".into(),
+            batting_policy: ManagerBattingPolicy::PutBallInPlay,
+            lineup_strategy: Default::default(),
+        });
+        let case = run.begin(&schedule).unwrap();
+        let result = simulate_case(&case).unwrap();
+        let mut seen = 0;
         for r in &result.player_contact_states {
             if let Some(state)=&r.state {
                 let trace=state.batting_selection.as_ref().unwrap();let top=state.intent_batter.as_ref().unwrap().is_top;

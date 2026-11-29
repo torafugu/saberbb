@@ -8,6 +8,82 @@ use crate::domain::util::sigmoid;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+#[value(rename_all = "snake_case")]
+pub enum ManagerLineupStrategy {
+    #[default]
+    Balanced,
+    BattingFirst,
+    DefenseFirst,
+    ConditionFirst,
+}
+
+impl ManagerLineupStrategy {
+    pub const ALL: [Self; 4] = [
+        Self::Balanced,
+        Self::BattingFirst,
+        Self::DefenseFirst,
+        Self::ConditionFirst,
+    ];
+
+    pub fn is_balanced(&self) -> bool {
+        *self == Self::Balanced
+    }
+
+    fn defensive_weight(self, position: Position) -> f64 {
+        let baseline = match position {
+            Position::FB | Position::TB | Position::LF | Position::RF => 0.30,
+            Position::C => 0.55,
+            Position::DH => return 0.0,
+            _ => 0.40,
+        };
+        baseline
+            + match self {
+                Self::BattingFirst => -0.15,
+                Self::DefenseFirst => 0.15,
+                Self::Balanced | Self::ConditionFirst => 0.0,
+            }
+    }
+}
+
+/// History available before the opening lineup is selected.
+#[derive(Clone, Copy)]
+pub struct PositionPlayerPregame<'a> {
+    pub fatigue: &'a BTreeMap<i64, f64>,
+    pub batting_form: Option<&'a BTreeMap<i64, f64>>,
+}
+
+impl PositionPlayerPregame<'_> {
+    pub(crate) fn score(
+        self,
+        strategy: ManagerLineupStrategy,
+        player: &Player,
+        position: Position,
+    ) -> f64 {
+        let fatigue = self
+            .fatigue
+            .get(&player.info.id)
+            .copied()
+            .unwrap_or_default();
+        let form = self
+            .batting_form
+            .and_then(|form| form.get(&player.info.id))
+            .copied()
+            .unwrap_or_default();
+        let (fatigue_scale, form_weight) = match strategy {
+            ManagerLineupStrategy::ConditionFirst => (1.6, 0.25),
+            _ => (1.0, 0.05),
+        };
+        score(
+            player,
+            position,
+            strategy.defensive_weight(position),
+            fatigue * fatigue_scale,
+        ) + form_weight * form
+    }
+}
+
 /// Load accumulated during one game, on the same scale as pregame fatigue.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct PositionPlayerWorkload {
@@ -26,7 +102,13 @@ impl PositionPlayerWorkload {
     }
 }
 
-pub(crate) fn lineup_score(player: &Player, position: Position, fatigue: f64) -> f64 {
+/// Midgame replacements use the existing fatigue and ability thresholds.
+fn replacement_score(player: &Player, position: Position, fatigue: f64) -> f64 {
+    let defensive_weight = if position == Position::C { 0.55 } else { 0.40 };
+    score(player, position, defensive_weight, fatigue)
+}
+
+fn score(player: &Player, position: Position, defensive_weight: f64, fatigue: f64) -> f64 {
     let bat = batting_score(player);
     if position == Position::DH {
         return bat - 0.25 * fatigue;
@@ -40,7 +122,6 @@ pub(crate) fn lineup_score(player: &Player, position: Position, fatigue: f64) ->
         + sigmoid((field.throw_speed - 35.0) / 5.0)
         + sigmoid((0.65 - field.prep_time) / 0.15))
         / 5.0;
-    let defensive_weight = if position == Position::C { 0.55 } else { 0.40 };
     (1.0 - defensive_weight) * bat + defensive_weight * defense - 0.45 * fatigue
 }
 
@@ -95,8 +176,12 @@ impl<'a> PositionPlayers<'a> {
             .filter(|p| position == Position::DH || p.defense_skills.position == position)
             .filter(|p| self.fatigue(p.info.id, game) < 0.65)
             .max_by(|a, b| {
-                lineup_score(a, position, self.fatigue(a.info.id, game))
-                    .total_cmp(&lineup_score(b, position, self.fatigue(b.info.id, game)))
+                replacement_score(a, position, self.fatigue(a.info.id, game))
+                    .total_cmp(&replacement_score(
+                        b,
+                        position,
+                        self.fatigue(b.info.id, game),
+                    ))
                     .then_with(|| b.info.id.cmp(&a.info.id))
             })
     }
@@ -118,8 +203,8 @@ impl<'a> PositionPlayers<'a> {
                 let outgoing = self.team.players.iter().find(|p| p.info.id == active.id)?;
                 let replacement = self.best_replacement(game, position, active.id)?;
                 let incoming_fatigue = self.fatigue(replacement.info.id, game);
-                let gain = lineup_score(replacement, position, incoming_fatigue)
-                    - lineup_score(outgoing, position, fatigue);
+                let gain = replacement_score(replacement, position, incoming_fatigue)
+                    - replacement_score(outgoing, position, fatigue);
                 (incoming_fatigue + 0.20 < fatigue && gain > 0.04).then_some((
                     active.id,
                     replacement,

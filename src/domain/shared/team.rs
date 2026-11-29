@@ -6,10 +6,12 @@ use crate::domain::shared::game_state::{
 };
 use crate::domain::shared::player::Player;
 use crate::domain::shared::stadium::MOUND_DISTANCE;
-use crate::domain::strategy::position_player_usage::lineup_score;
+use crate::domain::strategy::position_player_usage::{
+    ManagerLineupStrategy, PositionPlayerPregame,
+};
 use crate::domain::util::PolarPosition;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 use validator::Validate;
 
@@ -51,9 +53,15 @@ impl Team {
         &self,
         rng: &mut dyn RandomProvider,
         starter: Option<i64>,
-        fatigue: Option<&BTreeMap<i64, f64>>,
+        pregame: Option<PositionPlayerPregame<'_>>,
     ) -> Result<Lineup, GameError> {
         let mut players = Vec::new();
+        let strategy = self
+            .manager
+            .as_ref()
+            .map_or(ManagerLineupStrategy::default(), |manager| {
+                manager.lineup_strategy
+            });
 
         let mut position_map = self.init_position_hashmap();
 
@@ -83,7 +91,7 @@ impl Team {
                     .ok_or_else(|| {
                         GameError::Lineup(format!("Starting pitcher {id} is not on the roster"))
                     })?,
-                None => select_player(&vec, position, fatigue, rng),
+                None => select_player(&vec, position, strategy, pregame, rng),
             };
             selected_player_ids.push(selected.info.id);
 
@@ -102,7 +110,7 @@ impl Team {
             .filter(|player| player.defense_skills.position != Position::P)
             .filter(|player| player.offense_skills.batter.is_some())
             .collect::<Vec<_>>();
-        let dh_candidates = if fatigue.is_some() || dedicated_dh_candidates.is_empty() {
+        let dh_candidates = if pregame.is_some() || dedicated_dh_candidates.is_empty() {
             bench_batter_candidates
         } else {
             dedicated_dh_candidates
@@ -111,7 +119,7 @@ impl Team {
         if dh_candidates.is_empty() {
             return Err(GameError::NoPlayerFor(Position::DH.to_string()));
         }
-        let dh = select_player(&dh_candidates, Position::DH, fatigue, rng);
+        let dh = select_player(&dh_candidates, Position::DH, strategy, pregame, rng);
         players.push(player_in_role(dh, Position::DH, None)?);
 
         // Batting order continues to use swing speed.
@@ -141,17 +149,12 @@ impl Team {
 fn select_player<'a>(
     candidates: &[&'a Player],
     role: Position,
-    fatigue: Option<&BTreeMap<i64, f64>>,
+    strategy: ManagerLineupStrategy,
+    pregame: Option<PositionPlayerPregame<'_>>,
     rng: &mut dyn RandomProvider,
 ) -> &'a Player {
-    if let Some(loads) = fatigue.filter(|_| role != Position::P) {
-        let score = |player: &Player| {
-            lineup_score(
-                player,
-                role,
-                loads.get(&player.info.id).copied().unwrap_or_default(),
-            )
-        };
+    if let Some(pregame) = pregame.filter(|_| role != Position::P) {
+        let score = |player: &Player| pregame.score(strategy, player, role);
         return candidates
             .iter()
             .copied()
@@ -359,7 +362,9 @@ impl Lineup {
 mod tests {
     use super::*;
     use crate::domain::random_provider::FixedRng;
+    use crate::domain::shared::batting_personnel::Manager;
     use crate::domain::test_support::player;
+    use std::collections::BTreeMap;
 
     fn team_with_positions(positions: Vec<Position>) -> Team {
         Team {
@@ -372,6 +377,77 @@ mod tests {
                 .map(|(index, position)| player(index as i64 + 1, position, None))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn opening_lineup_uses_the_manager_and_position_to_rank_candidates() {
+        use ManagerLineupStrategy::*;
+        let mut team = team_with_positions(Position::ALL.to_vec());
+        for (id, position) in [(20, Position::TB), (21, Position::SS)] {
+            let mut hitter = player(id, position, None);
+            hitter.offense_skills.batter.as_mut().unwrap().swing_power += 1.08;
+            team.players.push(hitter);
+            let defender = team
+                .players
+                .iter_mut()
+                .find(|p| p.defense_skills.position == position)
+                .unwrap();
+            for field in [
+                &mut defender.defense_skills.corner_infielder,
+                &mut defender.defense_skills.middle_infielder,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                field.throw_speed += 4.5;
+                field.prep_time -= 0.30;
+                field.running_speed += 0.20;
+            }
+        }
+        let starter = |team: &Team, position, fatigue, batting_form| {
+            team.select_lineup(
+                &mut FixedRng::new(0.0),
+                None,
+                Some(PositionPlayerPregame {
+                    fatigue,
+                    batting_form,
+                }),
+            )
+            .unwrap()
+            .players
+            .into_iter()
+            .find(|p| p.fielding_position == Some(position))
+            .unwrap()
+            .id
+        };
+        let rested = BTreeMap::new();
+        assert_eq!(starter(&team, Position::TB, &rested, None), 20);
+        assert_ne!(starter(&team, Position::SS, &rested, None), 21);
+
+        for (lineup_strategy, position, hitter, prefer_hitter) in [
+            (BattingFirst, Position::SS, 21, true),
+            (DefenseFirst, Position::TB, 20, false),
+        ] {
+            team.manager = Some(Manager {
+                id: 1,
+                name: "Manager".into(),
+                batting_policy: Default::default(),
+                lineup_strategy,
+            });
+            assert_eq!(
+                starter(&team, position, &rested, None) == hitter,
+                prefer_hitter
+            );
+        }
+
+        let form = BTreeMap::from([(20, -0.30)]);
+        team.manager.as_mut().unwrap().lineup_strategy = Balanced;
+        assert_eq!(starter(&team, Position::TB, &rested, None), 20);
+        let tired = BTreeMap::from([(20, 0.015)]);
+        assert_eq!(starter(&team, Position::TB, &tired, None), 20);
+        team.manager.as_mut().unwrap().lineup_strategy = ConditionFirst;
+        assert_ne!(starter(&team, Position::TB, &rested, Some(&form)), 20);
+        assert_ne!(starter(&team, Position::TB, &tired, None), 20);
     }
 
     #[test]

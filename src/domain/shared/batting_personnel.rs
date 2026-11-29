@@ -1,5 +1,6 @@
 //! Persistent people and pre-pitch decision inputs. Coefficients are diagnostic hypotheses.
 use serde::{Serialize,Deserialize};
+use crate::domain::strategy::position_player_usage::ManagerLineupStrategy;
 use crate::domain::strategy::batting_strategy::{BattingStrategy,BattedBallIntent,BattingPreferences,BattingIntentDecision,decide_batting_intent};
 
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
@@ -43,7 +44,13 @@ pub fn generate_preferences(character:BatterCharacter,situation:BattingSituation
 pub enum ManagerBattingPolicy { #[default] LetBatterDecide,PutBallInPlay,SeekLineDrive,Situational }
 #[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Manager { pub id:i64,pub name:String,pub batting_policy:ManagerBattingPolicy }
+pub struct Manager {
+    pub id: i64,
+    pub name: String,
+    pub batting_policy: ManagerBattingPolicy,
+    #[serde(default, skip_serializing_if = "ManagerLineupStrategy::is_balanced")]
+    pub lineup_strategy: ManagerLineupStrategy,
+}
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(rename_all="snake_case")]
 pub enum ManagerInstructionReason { NoManager,StandingOrder,BatterDiscretion,TwoStrikeProtection,RunnerAdvancement,RunProduction }
@@ -93,7 +100,12 @@ mod tests {
         assert_eq!(generate_preferences(BatterCharacter::Adaptive,protect).unwrap().preferred_intent,BattedBallIntent::ContactFirst);
         let both=generate_preferences(BatterCharacter::Adaptive,BattingSituation {strikes:2,runners:[false,false,true],..s}).unwrap();
         assert!((both.contact_weight-5.0/7.0).abs()<1e-12);
-        let manager=Manager {id:42,name:"Coach".into(),batting_policy:ManagerBattingPolicy::PutBallInPlay};
+        let manager = Manager {
+            id: 42,
+            name: "Coach".into(),
+            batting_policy: ManagerBattingPolicy::PutBallInPlay,
+            lineup_strategy: ManagerLineupStrategy::Balanced,
+        };
         let trace=select_batting_intent(7,BatterCharacter::LineDriveOriented,hitter,Some(&manager)).unwrap();
         assert_eq!(trace.preferences.preferred_intent,BattedBallIntent::LineDrive);assert_eq!(trace.decision.selected_intent,BattedBallIntent::ContactFirst);
         assert_eq!(trace.manager.as_ref().unwrap().id,42);
@@ -102,7 +114,12 @@ mod tests {
     }
     #[test]
     fn independent_manager_changes_instruction_with_situation() {
-        let manager=Manager {id:9,name:"Manager".into(),batting_policy:ManagerBattingPolicy::Situational};
+        let manager = Manager {
+            id: 9,
+            name: "Manager".into(),
+            batting_policy: ManagerBattingPolicy::Situational,
+            lineup_strategy: ManagerLineupStrategy::Balanced,
+        };
         let s=situation();assert_eq!(manager.instruction(s).unwrap().strategy,BattingStrategy::LetBatterDecide);
         assert_eq!(manager.instruction(BattingSituation {strikes:2,..s}).unwrap().reason,ManagerInstructionReason::TwoStrikeProtection);
         assert_eq!(manager.instruction(BattingSituation {runners:[false,false,true],..s}).unwrap().reason,ManagerInstructionReason::RunnerAdvancement);

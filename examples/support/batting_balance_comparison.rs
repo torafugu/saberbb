@@ -23,12 +23,13 @@ use saberbb::{
     domain::{
         game_service::{
             GAME_BATTING_EYE_REDUCTION, GAME_SWING_SPEED_BONUS_MS, roster_swing_power_median,
-            simulate_game_with_pitching_and_lineup_source,
+            simulate_game_with_pregame,
         },
         resolver::batting_resolver::{
             FAST_SWING_ERROR_FULL_MS, FAST_SWING_ERROR_START_MS, SwingContactType,
             with_collision_power_trial, with_fast_swing_error_trial,
         },
+        strategy::position_player_usage::PositionPlayerPregame,
     },
     repositories::game_repository::SqlGameRepository,
 };
@@ -981,12 +982,15 @@ pub(super) fn run(conn: &Connection, args: &Args, games: &[GameSchedule]) -> Res
                 let run = || {
                     let rng = Box::new(RealRng::from_seed(derived_seed(seed, original.id)));
                     if let Some(history) = pregame.get(index) {
-                        return simulate_game_with_pitching_and_lineup_source(
+                        return simulate_game_with_pregame(
                             game,
                             rng,
                             &history.pitcher_loads,
                             &history.pitching_stats,
-                            Some(&history.position_fatigue),
+                            Some(PositionPlayerPregame {
+                                fatigue: &history.position_fatigue,
+                                batting_form: Some(&history.batting_form),
+                            }),
                             Some(args.max_pitches),
                             false,
                             lineup_source.as_ref(),
