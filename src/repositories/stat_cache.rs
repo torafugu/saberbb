@@ -9,7 +9,7 @@ use std::sync::Mutex;
 // Serialize cold backfills across repositories so switching tabs cannot start
 // another writer that times out while the first backfill is still running.
 static CACHE_BUILD: Mutex<()> = Mutex::new(());
-const CACHE_VERSION: u32 = 7;
+const CACHE_VERSION: u32 = 8;
 
 pub fn ensure_schema(conn:&Connection)->Result<()> {
     // Version 5 counted each touched half-inning as a full inning. Replace only derived tables.
@@ -241,6 +241,32 @@ mod tests {
             |row| Ok((row.get::<_, u32>(0)?, row.get::<_, u32>(1)?, row.get::<_, u32>(2)?, row.get::<_, u32>(3)?)),
         ).unwrap();
         assert_eq!(batting, (1, 1, 1, 0));
+    }
+
+    #[test]
+    fn rebuilding_gidp_counts_both_recorded_outs_and_preserves_older_unlogged_results() {
+        let conn = fixture();
+        conn.execute_batch(
+            "INSERT INTO count VALUES (1,3,1,'Top',0,1),(1,4,1,'Top',0,3),(2,3,1,'Top',0,2);
+             INSERT INTO player_game_batting VALUES
+                 (1,3,2,10,'DoublePlay'),(1,4,3,10,'DoublePlay'),(2,3,4,10,'DoublePlay');
+             INSERT INTO player_game_running VALUES
+                 (1,3,1,'GrounderPlay','Safe',20,2,20,NULL),
+                 (1,3,2,'DoublePlay','Out',2,NULL,20,NULL),
+                 (1,4,1,'GrounderPlay','Out',20,3,NULL,NULL),
+                 (1,4,2,'DoublePlay','Out',3,NULL,NULL,NULL);
+             UPDATE stat_cache_state SET version=7,ready=1;",
+        )
+        .unwrap();
+        assert!(!is_ready(&conn).unwrap());
+        rebuild_in_transaction(&conn).unwrap();
+        let mut query = conn.prepare("SELECT player_id,gidp FROM batting_stat_totals WHERE player_id>=2 ORDER BY player_id").unwrap();
+        let totals = query
+            .query_map([], |row| Ok((row.get::<_, u32>(0)?, row.get::<_, u32>(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(totals, [(2, 0), (3, 1), (4, 1)]);
     }
 
     #[test]

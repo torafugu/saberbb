@@ -33,7 +33,6 @@ pub(crate) fn find_fielder_by_position(
 }
 
 // CONSTRAINT: Thrower must throw to another base in case double play
-// CONSTRAINT: PlayType is always FourcePlay in case double play
 fn double_play_defense_play(
     fielders: &[ActiveFielder],
     double_play_throw_target: &MultiPlayThrowTarget,
@@ -467,6 +466,7 @@ pub struct DoublePlayDefensePlayResult {
     pub thrower_fielder_position: Position,
     pub final_fielder_id: i64,
     pub final_fielder_position: Position,
+    /// Time for the relay alone, starting after the first play.
     pub defense_time: f64,
 }
 

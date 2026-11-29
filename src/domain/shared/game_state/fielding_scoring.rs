@@ -1,4 +1,4 @@
-use super::{ActiveFielder, GameError, GameState, Ruling};
+use super::{ActiveFielder, GameError, GameState, MAX_OUT, Ruling};
 use crate::domain::random_provider::{FixedRng, RandomProvider};
 use crate::domain::resolver::fielding_physics::{
     CatchType, FieldError, FieldPlayPlayResult, FielderInterception, FieldingSelectionPath,
@@ -43,8 +43,34 @@ impl PlayOutcome {
             runs: first.runs_scored + second.map_or(0, |play| play.runs_scored),
             outs: [first_out, second_out],
             force_out: (first_out.is_some() && first.play_type == PlayType::ForcePlay)
-                || second_out.is_some(),
+                || (second_out.is_some()
+                    && second.is_some_and(|play| play.play_type == PlayType::ForcePlay)),
         }
+    }
+
+    pub(super) fn ground_ball(
+        first: &RunnerAdvanceResult,
+        second: Option<&DoublePlayRunnerAdvanceResult>,
+        outs_before: u8,
+        runners: &RunnersOnBase,
+    ) -> Result<Self, GameError> {
+        let mut outcome = Self::in_play(first, second);
+        if outs_before + 1 == MAX_OUT
+            && outcome.outs[0].is_some()
+            && first.play_type == PlayType::ForcePlay
+        {
+            outcome.runs = 0;
+        }
+        if let Some(second) = second
+            && outs_before + 2 == MAX_OUT
+            && outcome.outs.iter().all(Option::is_some)
+            && outcome.runs > 0
+            && (second.play_type == PlayType::ForcePlay
+                || runners.total_runner_time(Base::Third, Base::Home)? >= second.defense_time)
+        {
+            outcome.runs = 0;
+        }
+        Ok(outcome)
     }
 
     fn destinations(&self, before: &RunnersOnBase) -> [Option<usize>; 4] {
@@ -349,6 +375,7 @@ fn error_effect_for_rule(
     let actual_destinations = actual.destinations(before);
     let ordinary_runs = if !matches!(rule, ErrorRule::ExtraBasesOnly(_))
         && outs_before as usize + ordinary_outs >= 3
+        && ordinary.batting_result != BattingResult::DoublePlay
     {
         0
     } else {

@@ -239,6 +239,13 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
         let recorded_bases = [row.get(6)?, row.get(7)?, row.get(8)?];
         let target: Option<i64> = row.get(9)?;
         let ruling: Option<String> = row.get(10)?;
+        let first_ruling: Option<String> = row.get(17)?;
+        let first_retired = if first_ruling.as_deref() == Some("Out") {
+            row.get::<_, Option<i64>>(16)?
+        } else {
+            None
+        };
+        let retired = (ruling.as_deref() == Some("Out")).then_some(target).flatten();
 
         if let Some(stealer) = row.get::<_, Option<i64>>(11)? {
             let line = lines.entry(stealer).or_default();
@@ -258,7 +265,12 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
         let before = bases;
         let runs_scored_on_error: u32 = row.get(25)?;
         let prevented_double_play: bool = row.get(27)?;
-        let grounded_into_double_play = result == "DoublePlay" || prevented_double_play;
+        // The first ruling is joined only for a recorded ground-ball relay.
+        // Fall back to the batting result for older records without both legs.
+        let grounded_into_double_play = first_ruling.as_deref().map_or(
+            result == "DoublePlay",
+            |first| first == "Out" && ruling.as_deref() == Some("Out"),
+        ) || prevented_double_play;
         let sacrifice_fly = result == "Out" && event == "TagUp" && points > runs_scored_on_error;
         let wild_ball_four = result == "Walk"
             && row.get::<_, Option<bool>>(23)? != Some(true)
@@ -299,14 +311,6 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
                 ];
             }
             (_, "GrounderPlay" | "DoublePlay") => {
-                let retired = (ruling.as_deref() == Some("Out"))
-                    .then_some(target)
-                    .flatten();
-                let first_retired = if row.get::<_, Option<String>>(17)?.as_deref() == Some("Out") {
-                    row.get::<_, Option<i64>>(16)?
-                } else {
-                    None
-                };
                 scorers.extend(before.into_iter().rev().flatten().filter(|id| {
                     !recorded_bases.contains(&Some(*id))
                         && Some(*id) != retired
@@ -347,14 +351,11 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
                         "Strikeout" | "Out" | "FieldersChoice" | "ReachedOnError" | "DoublePlay"
                     ));
             if let Some(pitcher) = pitcher {
-                let replaced_runner =
-                    if result == "FieldersChoice" && prevented_double_play {
-                        row.get(16)?
-                    } else if result == "FieldersChoice" && ruling.as_deref() == Some("Out") {
-                        target
-                    } else {
-                        None
-                    };
+                let replaced_runner = if result == "FieldersChoice" {
+                    first_retired.or(retired)
+                } else {
+                    None
+                };
                 pitching.record_batter(
                     pitcher,
                     batter,

@@ -1203,7 +1203,6 @@ impl GameState {
     fn try_double_play(
         &mut self,
         ctx: &PlayContext,
-        running_seq: u8,
         defense_play_result: &DefensePlayResult,
         runner_advance_result: &RunnerAdvanceResult,
         batting_side: RL,
@@ -1217,6 +1216,13 @@ impl GameState {
         );
 
         if let Some(mut double_play_defense_play_result) = double_play_defense_play_result {
+            if runner_advance_result
+                .unsaved_runners
+                .runner_id_on(double_play_defense_play_result.throw_target_base)
+                .is_none()
+            {
+                return Ok(None);
+            }
             if self.track_position_player_workload
                 && double_play_defense_play_result.thrower_fielder_position != Position::P
             {
@@ -1226,11 +1232,6 @@ impl GameState {
                     .or_default()
                     .fielding += 0.012;
             }
-            self.game_result.add_player_fielding_from_double_play(
-                self.count_seq,
-                &double_play_defense_play_result,
-            );
-
             info!("{:#?}", double_play_defense_play_result);
 
             let runners = &self.inning_state.runners;
@@ -1251,19 +1252,16 @@ impl GameState {
                 thrower,
                 receiver,
                 &defense_play_result.throw_target_base.polar_position(),
-                &double_play_defense_play_result.throw_target_base.polar_position(),
+                &double_play_defense_play_result
+                    .throw_target_base
+                    .polar_position(),
             );
             let misplay = DefenseMisplay::sample(
                 [Some(leg), None],
                 ordinary.ruling,
-                PlayType::ForcePlay,
+                ordinary.play_type,
                 leg.receiver,
-                // The second leg's clock starts after the first play. The runner's
-                // clock starts at contact.
-                ordinary.target_runner.map(|_| {
-                    ordinary.runner_time
-                        - (runner_advance_result.defense_time + ordinary.defense_time)
-                }),
+                ordinary.target_runner.map(|_| -ordinary.time_difference),
                 self.rng.as_mut(),
             );
             let mut actual = ordinary.clone();
@@ -1280,7 +1278,7 @@ impl GameState {
                     actual.runs_scored = runners.advance_on_loose_throw(
                         &mut actual.unsaved_runners,
                         ordinary.unsaved_runners,
-                        defense_play_result.defense_time + double_play_defense_play_result.defense_time,
+                        actual.defense_time,
                         0.0,
                         batting_side,
                     )?;
@@ -1288,10 +1286,10 @@ impl GameState {
             }
             info!("{:#?}", actual);
 
-            self.game_result.add_player_running_from_double_play(
+            self.game_result.add_player_fielding_from_double_play(
                 self.count_seq,
-                running_seq,
-                &actual,
+                &double_play_defense_play_result,
+                actual.play_type,
             );
 
             Ok(Some(DoublePlayAttempt {
@@ -2140,24 +2138,15 @@ impl GameState {
             &defense_play_result,
             catch_diagnostics,
         );
-        self.game_result.add_player_running(
-            self.count_seq,
-            running_seq,
-            RunningEvent::GrounderPlay,
-            &runner_advance_result,
-        );
-        running_seq += 1;
-
+        let can_attempt_double_play = ctx.fielded_ball.fielded_by.is_infielder()
+            && self.inning_state.can_double_play()
+            && first_misplay.is_none();
         if runner_advance_result.ruling == Ruling::Out {
             self.inning_state.add_out();
         }
-        let second_play = if ctx.fielded_ball.fielded_by.is_infielder()
-            && self.inning_state.can_double_play()
-            && first_misplay.is_none()
-        {
+        let second_play = if can_attempt_double_play {
             self.try_double_play(
                 &ctx,
-                running_seq,
                 &defense_play_result,
                 &runner_advance_result,
                 batting_side,
@@ -2168,14 +2157,39 @@ impl GameState {
         if second_play.is_none() {
             record_single_fielding();
         };
-        let ordinary = PlayOutcome::in_play(
+        let ordinary = PlayOutcome::ground_ball(
             &ordinary_first,
             second_play.as_ref().map(|play| &play.ordinary),
-        );
-        let actual = PlayOutcome::in_play(
+            outs_before,
+            ctx.runners,
+        )?;
+        let actual = PlayOutcome::ground_ball(
             &runner_advance_result,
             second_play.as_ref().map(|play| &play.actual),
+            outs_before,
+            ctx.runners,
+        )?;
+        // A third-out ruling can erase a run initially recorded on the first leg.
+        runner_advance_result.runs_scored = actual.runs
+            - second_play
+                .as_ref()
+                .map_or(0, |play| play.actual.runs_scored);
+        self.game_result.add_player_running(
+            self.count_seq,
+            running_seq,
+            RunningEvent::GrounderPlay,
+            &runner_advance_result,
         );
+        if let Some(play) = &second_play {
+            self.game_result.add_player_running_from_double_play(
+                self.count_seq,
+                running_seq + 1,
+                &play.actual,
+            );
+            if play.actual.ruling == Ruling::Out {
+                self.inning_state.add_out();
+            }
+        }
         let (graded_ordinary, mut misplays) = self.score_fielding_misplays(
             &field_play_result,
             &ctx,
@@ -2235,9 +2249,6 @@ impl GameState {
             actual.runners,
         )?;
         self.game_result.player_battings.last_mut().unwrap().fielding_misplays = misplays;
-        if second_play.is_some_and(|play| play.actual.ruling == Ruling::Out) {
-            self.inning_state.add_out();
-        }
         Ok(())
     }
 
@@ -2417,6 +2428,59 @@ impl InningState {
 mod tests {
     use super::*;
     use crate::domain::test_support::{active_runner as runner, game_state};
+
+    #[test]
+    fn grounder_double_play_can_end_the_inning_and_cancel_a_run() {
+        for (outs_before, expected_outs, expected_runs, second_leg) in
+            [(0, 2, 1, true), (1, 3, 0, true), (2, 3, 0, false)]
+        {
+            let mut game = game_state();
+            game.advance_half_inning().unwrap();
+            game.inning_state.out = outs_before;
+            let mut lead = runner(20);
+            lead.skills.speed = 6.0;
+            game.inning_state.runners.runner_1st = Some(lead);
+            game.inning_state.runners.runner_3rd = Some(runner(30));
+            let mut batter = runner(2);
+            batter.skills.speed = 5.0;
+            game.prepare_plate_appearance(batter);
+            let ball = BattedBall::new(
+                47.3,
+                0.75,
+                37.7,
+                -13.6,
+                1.18,
+                Some(PolarPosition::new(22.3, -13.6)),
+                Some(0.50),
+                None,
+                None,
+                OutboundResult::InField,
+            );
+            let metrics = PlayerGameBattingMetrics::from_contact(&SwingContactResult::default());
+            game.resolve_ball_fielded(101, 2, RL::Left, metrics, ball)
+                .unwrap();
+            assert_eq!(
+                game.inning.counts[0].out, expected_outs,
+                "{:?}",
+                game.game_result.player_runnings
+            );
+            assert_eq!(game.inning.counts[0].point, expected_runs);
+            assert_eq!(
+                game.game_result.player_runnings.len(),
+                if second_leg { 2 } else { 1 }
+            );
+            assert_eq!(
+                game.game_result.player_battings[0].result == BattingResult::DoublePlay,
+                second_leg,
+            );
+            if second_leg {
+                let plays = &game.game_result.player_runnings;
+                assert_eq!(plays[0].runs_scored, expected_runs);
+                assert_eq!(plays[1].throw_target_base, Base::First);
+                assert_eq!(plays[1].ruling, Ruling::Out);
+            }
+        }
+    }
 
     fn resolve_batted_ball_for_trial(ball: BattedBall, rng: Box<dyn RandomProvider>) -> GameState {
         let mut game = game_state();
