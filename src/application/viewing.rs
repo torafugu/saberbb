@@ -166,7 +166,7 @@ pub(crate) fn fielding_statistics(
 ) -> Result<TableData> {
     let show_passed_balls = position == Some(Position::C);
     let mut columns = vec![
-        "選手名", "チーム", "守備率", "試合", "刺殺", "補殺", "失策", "併殺",
+        "選手名", "守備位置", "チーム", "守備率", "試合", "刺殺", "補殺", "失策", "併殺",
     ];
     if show_passed_balls {
         columns.push("捕逸");
@@ -183,8 +183,15 @@ pub(crate) fn fielding_statistics(
             } else {
                 decimal_rate(f64::from(clean_plays) / f64::from(chances))
             };
+            let positions = stats
+                .positions
+                .iter()
+                .map(Position::to_string)
+                .collect::<Vec<_>>()
+                .join(" / ");
             let mut row = vec![
                 I18nManager::global().full_name(&stats.first_name, &stats.last_name),
+                positions,
                 stats.team,
                 fielding_percentage,
                 stats.games.to_string(),

@@ -20,7 +20,8 @@ WITH selected_games AS MATERIALIZED (
     JOIN count c ON c.game_id = g.id
     GROUP BY c.game_id, c.inning_seq, c.inning_tb
 ), appearances AS (
-    SELECT e.player_id, e.team_id, COUNT(DISTINCT e.game_id) AS games
+    SELECT e.player_id, e.team_id, COUNT(DISTINCT e.game_id) AS games,
+           GROUP_CONCAT(DISTINCT e.position) AS positions
     FROM defensive_halves h
     JOIN fielders e ON e.game_id = h.game_id AND e.team_id = h.team_id
     WHERE e.start_count_seq <= h.last_count
@@ -86,7 +87,7 @@ WITH selected_games AS MATERIALIZED (
 )
 SELECT a.player_id, p.first_name, p.last_name, t.name, a.games,
        COALESCE(s.putouts, 0), COALESCE(s.assists, 0), COALESCE(s.errors, 0),
-       COALESCE(s.double_plays, 0), COALESCE(s.passed_balls, 0)
+       COALESCE(s.double_plays, 0), COALESCE(s.passed_balls, 0), a.positions
 FROM appearances a
 JOIN player_info p ON p.id = a.player_id
 JOIN team t ON t.id = a.team_id
