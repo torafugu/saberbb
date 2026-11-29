@@ -1,14 +1,18 @@
 use super::{ActiveFielder, GameError, GameState, Ruling};
 use crate::domain::random_provider::{FixedRng, RandomProvider};
 use crate::domain::resolver::fielding_physics::{
-    CatchType, FieldPlayPlayResult, FielderInterception, FieldingSelectionPath,
+    CatchType, FieldError, FieldPlayPlayResult, FielderInterception, FieldingSelectionPath,
 };
-use crate::domain::resolver::fielding_resolver::{PlayContext, PlayType, evaluate_defense_play};
+use crate::domain::resolver::fielding_resolver::{
+    PlayContext, PlayType, ThrowLeg, evaluate_defense_play,
+};
 use crate::domain::resolver::running_resolver::{
     DoublePlayRunnerAdvanceResult, RunnerAdvanceResult, RunnersOnBase, RunnersUnsaved,
 };
 use crate::domain::shared::game::BattingResult;
-use crate::domain::shared::game_stats::{ErrorAdvance, FieldingErrorEffect, FieldingMisplay};
+use crate::domain::shared::game_stats::{
+    ErrantThrowDetails, ErrorAdvance, FieldingErrorEffect, FieldingMisplay,
+};
 use crate::domain::shared::player::{Position, RL};
 use crate::domain::shared::stadium::Base;
 
@@ -18,7 +22,7 @@ const BASES: [Base; 4] = [Base::First, Base::Second, Base::Third, Base::Home];
 pub(super) struct PlayOutcome {
     pub batting_result: BattingResult,
     pub runners: RunnersUnsaved,
-    runs: u8,
+    pub runs: u8,
     outs: [Option<i64>; 2],
     force_out: bool,
 }
@@ -35,7 +39,7 @@ impl PlayOutcome {
         Self {
             batting_result: second.map_or(first.batting_result, |play| play.batting_result),
             runners: second.map_or(first.unsaved_runners, |play| play.unsaved_runners),
-            runs: first.runs_scored,
+            runs: first.runs_scored + second.map_or(0, |play| play.runs_scored),
             outs: [first_out, second_out],
             force_out: (first_out.is_some() && first.play_type == PlayType::ForcePlay)
                 || second_out.is_some(),
@@ -66,6 +70,58 @@ impl PlayOutcome {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ErrantThrow {
+    leg: ThrowLeg,
+    pub delay_sec: f64,
+}
+
+impl ErrantThrow {
+    pub(super) fn sample(
+        legs: impl IntoIterator<Item = ThrowLeg>,
+        rng: &mut dyn RandomProvider,
+    ) -> Option<Self> {
+        legs.into_iter().find_map(|leg| {
+            // Distance drives the initial model independently of arm strength.
+            let distance = leg.distance_m.clamp(0.0, 100.0);
+            let probability = 0.002 + 0.00015 * distance;
+            let draw = rng.random();
+            (draw < probability).then(|| Self {
+                leg,
+                // Recovery includes collecting the loose ball and completing the play.
+                delay_sec: 0.7 + (0.8 + distance * 0.02) * (1.0 - draw / probability),
+            })
+        })
+    }
+
+    pub(super) fn score(
+        self,
+        before: &RunnersOnBase,
+        outs_before: u8,
+        ordinary: PlayOutcome,
+        actual: PlayOutcome,
+        target: Base,
+        extra_bases_only: bool,
+    ) -> FieldingMisplay {
+        let rule = if extra_bases_only {
+            ErrorRule::ExtraBasesOnly(target)
+        } else {
+            ErrorRule::Throw
+        };
+        FieldingMisplay {
+            fielder_id: self.leg.fielder_id,
+            position: self.leg.position,
+            kind: FieldError::Throwing,
+            error: error_effect_for_rule(before, outs_before, ordinary, actual, rule),
+            throw: Some(ErrantThrowDetails {
+                distance_m: self.leg.distance_m,
+                recovery_delay_sec: self.delay_sec,
+                target_base: target,
+            }),
+        }
+    }
+}
+
 fn retired_runner(ruling: Ruling, runner: Option<i64>) -> Option<i64> {
     (ruling == Ruling::Out).then_some(runner).flatten()
 }
@@ -86,17 +142,36 @@ fn error_effect(
     ordinary: PlayOutcome,
     actual: PlayOutcome,
 ) -> Option<FieldingErrorEffect> {
+    error_effect_for_rule(before, outs_before, ordinary, actual, ErrorRule::Fielding)
+}
+
+#[derive(Clone, Copy)]
+enum ErrorRule {
+    Fielding,
+    Throw,
+    ExtraBasesOnly(Base),
+}
+
+fn error_effect_for_rule(
+    before: &RunnersOnBase,
+    outs_before: u8,
+    ordinary: PlayOutcome,
+    actual: PlayOutcome,
+    rule: ErrorRule,
+) -> Option<FieldingErrorEffect> {
     let actual_outs = actual.outs.iter().flatten().count();
     let ordinary_outs = ordinary.outs.iter().flatten().count();
     // A fumble recovered in time for a force at any base does not earn an error.
-    if actual.force_out && actual_outs >= ordinary_outs {
+    if matches!(rule, ErrorRule::Fielding) && actual.force_out && actual_outs >= ordinary_outs {
         return None;
     }
     let actual_inning_ended = outs_before as usize + actual_outs >= 3;
     let ids = runner_ids(before);
     let ordinary_destinations = ordinary.destinations(before);
     let actual_destinations = actual.destinations(before);
-    let ordinary_runs = if outs_before as usize + ordinary_outs >= 3 {
+    let ordinary_runs = if !matches!(rule, ErrorRule::ExtraBasesOnly(_))
+        && outs_before as usize + ordinary_outs >= 3
+    {
         0
     } else {
         ordinary.runs
@@ -112,11 +187,20 @@ fn error_effect(
         if actual_inning_ended && BASES[actual_base] != Base::Home {
             continue;
         }
-        if ordinary.outs.contains(&Some(runner_id)) {
+        let ordinary_base = if let (true, ErrorRule::ExtraBasesOnly(target)) =
+            (ordinary.outs.contains(&Some(runner_id)), rule)
+        {
+            BASES.iter().position(|base| *base == target)
+        } else {
+            ordinary_destinations[index]
+        };
+        if ordinary.outs.contains(&Some(runner_id)) && !matches!(rule, ErrorRule::ExtraBasesOnly(_))
+        {
             effect.missed_outs.push(runner_id);
-        } else if let Some(ordinary_base) = ordinary_destinations[index]
+        } else if let Some(ordinary_base) = ordinary_base
             && ordinary_base < actual_base
-            && outs_before as usize + ordinary_outs < 3
+            && (outs_before as usize + ordinary_outs < 3
+                || matches!(rule, ErrorRule::ExtraBasesOnly(_)))
         {
             effect.additional_advances.push(ErrorAdvance {
                 runner_id,
@@ -140,7 +224,7 @@ fn hit_bases(result: BattingResult) -> u8 {
     }
 }
 
-fn score_batting_result(
+pub(super) fn score_batting_result(
     ordinary: BattingResult,
     actual: BattingResult,
     missed_out: bool,
@@ -168,6 +252,7 @@ pub(super) fn dropped_foul(fielding: &FieldPlayPlayResult<'_>) -> Option<Vec<Fie
         fielder_id: attempt.fielder.id,
         position: attempt.fielder.position,
         kind,
+        throw: None,
         error: Some(FieldingErrorEffect {
             extended_at_bat: true,
             ..Default::default()
@@ -230,7 +315,7 @@ impl GameState {
         if ball.fielded_by == Position::RF && diagnostics.catch_type == CatchType::BounceCatch {
             diagnostics.right_field_first_base = super::right_field_first_snapshot(fielders, &ball);
         }
-        let (_, result) =
+        let (_, result, _) =
             Self::resolve_ball_in_play(rng.as_mut(), before, &ctx, batting_side, diagnostics)?;
         let result =
             Self::right_field_first_outcome(&ctx, batting_side, diagnostics, &result, outs_before)?
@@ -298,6 +383,7 @@ impl GameState {
                 position: attempt.fielder.position,
                 kind,
                 error,
+                throw: None,
             });
         }
         misplays.reverse();
@@ -388,6 +474,79 @@ mod tests {
             BattingResult::Single,
         );
         assert!(error_effect(&before, 0, safe_at_first, safe_at_first).is_none());
+    }
+
+    #[test]
+    fn a_relay_error_is_charged_to_the_leg_that_missed() {
+        let legs = [
+            ThrowLeg {
+                fielder_id: 5,
+                position: Position::RF,
+                distance_m: 15.0,
+            },
+            ThrowLeg {
+                fielder_id: 6,
+                position: Position::SS,
+                distance_m: 40.0,
+            },
+        ];
+        let miss = ErrantThrow::sample(legs, &mut FixedRng::new(0.006)).unwrap();
+        assert_eq!(miss.leg.fielder_id, 6);
+        assert!(miss.delay_sec > 0.0);
+        assert!(ErrantThrow::sample([], &mut FixedRng::new(0.0)).is_none());
+    }
+
+    #[test]
+    fn missing_the_last_double_play_out_only_charges_an_extra_base() {
+        let batter = runner(1);
+        let lead = runner(2);
+        let before = RunnersOnBase {
+            batter_runner: Some(batter),
+            runner_1st: Some(lead),
+            ..Default::default()
+        };
+        let clean = PlayOutcome {
+            batting_result: BattingResult::DoublePlay,
+            runners: RunnersUnsaved::default(),
+            runs: 0,
+            outs: [Some(lead.id), Some(batter.id)],
+            force_out: true,
+        };
+        let miss = ErrantThrow {
+            leg: ThrowLeg {
+                fielder_id: 6,
+                position: Position::SS,
+                distance_m: 27.4,
+            },
+            delay_sec: 2.0,
+        };
+        let at_first = PlayOutcome {
+            batting_result: BattingResult::Out,
+            runners: RunnersUnsaved {
+                runner_1st: Some(batter),
+                ..Default::default()
+            },
+            outs: [Some(lead.id), None],
+            ..clean
+        };
+        assert!(
+            miss.score(&before, 1, clean, at_first, Base::First, true)
+                .error
+                .is_none()
+        );
+        let at_second = PlayOutcome {
+            runners: RunnersUnsaved {
+                runner_2nd: Some(batter),
+                ..Default::default()
+            },
+            ..at_first
+        };
+        let effect = miss
+            .score(&before, 1, clean, at_second, Base::First, true)
+            .error
+            .unwrap();
+        assert!(effect.missed_outs.is_empty());
+        assert_eq!(effect.additional_advances[0].actual_base, Base::Second);
     }
 
     #[test]
