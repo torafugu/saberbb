@@ -188,9 +188,21 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     }
     h.click("nav-4").await?;
     let fielding = h.html();
-    for label in ["選手名", "チーム", "守備率", "試合", "刺殺", "補殺", "失策", "併殺"] {
-        anyhow::ensure!(fielding.contains(&format!(">{label}</button>")), "missing fielding column: {label}");
+    for (index, label) in [
+        "選手名", "守備位置", "チーム", "守備率", "試合", "刺殺", "補殺", "失策", "併殺",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        anyhow::ensure!(
+            fielding.contains(&format!("id=\"sort-{index}\">{label}</button>")),
+            "misplaced or missing fielding column: {label}",
+        );
     }
+    anyhow::ensure!(
+        fielding.contains("aria-sort=\"descending\"><button id=\"sort-3\">守備率</button>"),
+        "fielding should initially sort by fielding percentage",
+    );
     anyhow::ensure!(!fielding.contains(">捕逸</button>"), "passed balls appeared with all positions selected");
     let fielding_count = |h: &Harness, season, league, team, position| -> anyhow::Result<()> {
         let expected = viewing::fielding_statistics(season, league, team, position)?;
@@ -209,7 +221,9 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     fielding_count(&h, 0, league, team, None)?;
     h.input("fielding-position-filter", "change", "C").await?;
     fielding_count(&h, 0, league, team, Some(crate::domain::shared::player::Position::C))?;
-    anyhow::ensure!(h.html().contains(">捕逸</button>"), "catcher passed balls column is missing");
+    let catchers = h.html();
+    anyhow::ensure!(catchers.contains(">捕逸</button>"), "catcher passed balls column is missing");
+    anyhow::ensure!(catchers.contains("<td title=\"捕\">捕</td>"), "catcher position cell is missing");
     h.save(output, "fielding-catchers")?;
     h.input("fielding-position-filter", "change", "SS").await?;
     fielding_count(&h, 0, league, team, Some(crate::domain::shared::player::Position::SS))?;

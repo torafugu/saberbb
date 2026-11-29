@@ -5,6 +5,7 @@ use rusqlite::{Connection, named_params};
 pub(crate) struct FieldingStats {
     pub first_name: String,
     pub last_name: String,
+    pub positions: Vec<Position>,
     pub team: String,
     pub games: u32,
     pub putouts: u32,
@@ -57,9 +58,19 @@ pub(super) fn load(
                 ":position": position,
             },
             |row| {
+                let position_codes: String = row.get("positions")?;
+                let positions = Position::ALL
+                    .into_iter()
+                    .filter(|position| {
+                        position_codes
+                            .split(',')
+                            .any(|code| code == position.as_ref())
+                    })
+                    .collect();
                 Ok(FieldingStats {
                     first_name: row.get(1)?,
                     last_name: row.get(2)?,
+                    positions,
                     team: row.get(3)?,
                     games: row.get(4)?,
                     putouts: row.get(5)?,
@@ -179,6 +190,19 @@ mod tests {
             [row("Away", [1, 1, 0, 0, 0, 0])]
         );
         assert!(rows(2026, 2, 1, None).is_empty());
+
+        for (season, filter, expected) in [
+            (0, None, vec![Position::SS, Position::LF]),
+            (2027, None, vec![Position::SS]),
+            (2026, Some(Position::LF), vec![Position::LF]),
+        ] {
+            let shortstop = load(&conn, season, 2, 2, filter)
+                .unwrap()
+                .into_iter()
+                .find(|stats| stats.first_name == "Short")
+                .unwrap();
+            assert_eq!(shortstop.positions, expected);
+        }
 
         conn.execute_batch(
             "ALTER TABLE player_game_batting DROP COLUMN catcher_passed_ball;
