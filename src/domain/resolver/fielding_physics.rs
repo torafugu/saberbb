@@ -1,5 +1,5 @@
 use crate::domain::random_provider::RandomProvider;
-use crate::domain::shared::ball::{BattedBall, FieldedBall};
+use crate::domain::shared::ball::{BattedBall, FieldedBall, OutboundResult};
 use crate::domain::shared::game_state::ActiveFielder;
 use crate::domain::util::PolarPosition;
 
@@ -11,6 +11,42 @@ const AIR_PROBE_STEP_SEC: f64 = 0.01;
 // Numerical tolerance only: do not treat the same event time, represented a few
 // ULPs earlier, as a direct fly. This is far smaller than the 10 ms search step.
 const AIR_EVENT_EPS_SEC: f64 = 1e-9;
+const GROUNDER_PREPARATION_SEC: f64 = 0.30;
+
+fn is_infield_ground_ball(ball: &BattedBall, fielder: &ActiveFielder, time_sec: f64) -> bool {
+    let position = fielder.position;
+    (position.is_corner_infielder() || position.is_middle_infielder())
+        && ball.outbound_result == OutboundResult::InField
+        && !ball.is_foul()
+        && ball
+            .first_bounce_time
+            .is_some_and(|bounce| (0.0..=time_sec).contains(&bounce))
+}
+
+fn infield_ground_ball_misplay_probability(
+    ball: &BattedBall,
+    fielder: &ActiveFielder,
+    time_sec: f64,
+    waiting_time_sec: f64,
+) -> Option<f64> {
+    if !is_infield_ground_ball(ball, fielder, time_sec) {
+        return None;
+    }
+
+    // A small execution risk remains at full skill. Keep the skill term continuous
+    // through the 0.99–1.00 range used by generated fielders.
+    let skill_risk = 0.004 + 3.0 * (1.0 - fielder.info.catching.clamp(0.0, 1.0));
+    let difficulty = if time_sec < ball.total_time {
+        let rushed = 1.0 - (waiting_time_sec / GROUNDER_PREPARATION_SEC).clamp(0.0, 1.0);
+        // Launch speed is a proxy for pace while the reconstructed ball is moving.
+        let hard_hit = ((ball.launch_speed - 15.0) / 30.0).clamp(0.0, 1.0);
+        1.0 + 1.4 * rushed + 0.9 * hard_hit
+    } else {
+        // Once the ball stops there is no incoming pace or arrival deadline.
+        1.0
+    };
+    Some((skill_risk * difficulty).clamp(0.0, 0.25))
+}
 
 fn direct_flight_end_time(ball: &BattedBall) -> f64 {
     let total = ball.total_time.max(0.0);
@@ -264,6 +300,21 @@ impl<'a> FielderInterception<'a> {
     // Helper to check whether the play recorded an error
     pub fn is_error(&self) -> bool {
         self.error_type.is_some()
+    }
+
+    pub(crate) fn selection_time_sec(&self) -> f64 {
+        if let Some((ordinary_time, false)) = self.ordinary_control
+            && self.error_type == Some(FieldError::Fumble)
+            && is_infield_ground_ball(
+                self.ball,
+                self.fielder,
+                self.pickup.map_or(ordinary_time, |pickup| pickup.pickup_time_sec),
+            )
+        {
+            // The initial touch stops the ground ball before the fielder secures it.
+            return ordinary_time;
+        }
+        self.catch_time_sec
     }
 
     pub fn ball(&self) -> FieldedBall {
@@ -579,10 +630,13 @@ fn search_fielder_interception<'a>(
                     diagnostics.risk_ok_samples += 1;
                 }
 
-                // Fielding error judgment (varies with how little waiting time there is)
-                let difficulty = if waiting_time < 0.2 { 3.0 } else { 1.0 };
-                let base_error_rate = (1.0 - fielder.info.catching).clamp(0.01, 0.50);
-                let error_probability = base_error_rate * difficulty * 0.10;
+                let error_probability =
+                    infield_ground_ball_misplay_probability(ball, fielder, t, waiting_time)
+                        .unwrap_or_else(|| {
+                            let difficulty = if waiting_time < 0.2 { 3.0 } else { 1.0 };
+                            let base_error_rate = (1.0 - fielder.info.catching).clamp(0.01, 0.50);
+                            base_error_rate * difficulty * 0.10
+                        });
                 let rng_value = rng.random();
                 diagnostics.fielding_error_draw = Some(rng_value);
 
@@ -791,9 +845,17 @@ pub(crate) fn pickup_handling(
     moving_cushion: bool,
     draw: f64,
 ) -> (f64, Option<FieldError>) {
-    let base_delay = if moving_cushion { 0.65 } else { 0.40 };
     let difficulty = if moving_cushion { 2.5 } else { 1.0 };
     let error_probability = (1.0 - catching).clamp(0.01, 0.40) * difficulty * 0.08;
+    pickup_handling_with_probability(moving_cushion, draw, error_probability)
+}
+
+fn pickup_handling_with_probability(
+    moving_cushion: bool,
+    draw: f64,
+    error_probability: f64,
+) -> (f64, Option<FieldError>) {
+    let base_delay = if moving_cushion { 0.65 } else { 0.40 };
     if draw < error_probability {
         (base_delay + 1.5 + (draw * 10.0) % 1.0, Some(FieldError::Fumble))
     } else {
@@ -837,11 +899,15 @@ pub(crate) fn evaluate_final_pickup_after<'a>(
     });
     if let Some(point) = reachable {
         let t = point.time_sec;
+        let waiting_time = (t - point.fielder_arrival_sec).max(0.0);
         let rng_value = rng.random();
         let moving_cushion =
             early.is_none() && ball.fence_impact_time.is_some() && t < ball.total_time;
         let (final_delay, error_type) =
-            pickup_handling(fielder.info.catching, moving_cushion, rng_value);
+            infield_ground_ball_misplay_probability(ball, fielder, t, waiting_time).map_or_else(
+                || pickup_handling(fielder.info.catching, moving_cushion, rng_value),
+                |probability| pickup_handling_with_probability(moving_cushion, rng_value, probability),
+            );
         let ordinary_control = error_type.map(|_| {
             let (ordinary_delay, _) = pickup_handling(fielder.info.catching, moving_cushion, 1.0);
             (t + ordinary_delay, false)
@@ -854,7 +920,7 @@ pub(crate) fn evaluate_final_pickup_after<'a>(
             catch_distance_m: point.position.distance,
             catch_spray_angle_deg: point.position.angle,
             catch_z_m: 0.0,
-            waiting_time_sec: (t - point.fielder_arrival_sec).max(0.0),
+            waiting_time_sec: waiting_time,
             ball: ball,
             ordinary_control,
             pickup: Some(PickupTimingDiagnostics {
@@ -943,6 +1009,59 @@ mod candidate_diagnostics_tests {
         fielder.info.prep_time = 0.15;
         fielder.info.reach_height = 100.0;
         fielder
+    }
+
+    #[test]
+    fn rushed_and_hard_hit_grounders_raise_infield_misplay_probability() {
+        let mut fielder = nearby_fielder();
+        fielder.position = Position::TB;
+        fielder.info.catching = 0.995;
+        let mut ball = short_fly();
+        ball.launch_speed = 15.0;
+        let routine = infield_ground_ball_misplay_probability(&ball, &fielder, 0.4, 0.3).unwrap();
+        let rushed = infield_ground_ball_misplay_probability(&ball, &fielder, 0.4, 0.0).unwrap();
+        ball.launch_speed = 45.0;
+        let hard = infield_ground_ball_misplay_probability(&ball, &fielder, 0.4, 0.3).unwrap();
+        let stopped = infield_ground_ball_misplay_probability(&ball, &fielder, 0.5, 0.0).unwrap();
+        assert!(rushed > routine);
+        assert!(hard > routine);
+        assert_eq!(stopped, routine);
+    }
+
+    #[test]
+    fn infield_ground_ball_misplays_distinguish_high_skill_fielders() {
+        let mut ball = short_fly();
+        ball.launch_speed = 40.0;
+        let mut fielder = nearby_fielder();
+        fielder.position = Position::SS;
+        for (catching, interception_error, pickup_error) in [
+            (0.997, None, None),
+            (0.993, Some(FieldError::Passed), Some(FieldError::Fumble)),
+        ] {
+            fielder.info.catching = catching;
+            let (interception, _) = evaluate_fielder_interception_with_margin(
+                &mut FixedRng::new(0.04),
+                &ball,
+                &fielder,
+                1.0,
+            );
+            assert_eq!(interception.unwrap().error_type, interception_error);
+            let pickup =
+                evaluate_final_pickup_after(&mut FixedRng::new(0.02), &ball, &fielder, 0.5);
+            assert_eq!(pickup.error_type, pickup_error);
+        }
+    }
+
+    #[test]
+    fn infield_ground_ball_calibration_applies_after_the_first_fair_bounce() {
+        let mut ball = short_fly();
+        let mut fielder = nearby_fielder();
+        assert!(infield_ground_ball_misplay_probability(&ball, &fielder, 0.4, 0.0).is_none());
+        fielder.position = Position::TB;
+        assert!(infield_ground_ball_misplay_probability(&ball, &fielder, 0.2, 0.0).is_none());
+        assert!(infield_ground_ball_misplay_probability(&ball, &fielder, 0.4, 0.0).is_some());
+        ball.outbound_result = OutboundResult::Foul;
+        assert!(infield_ground_ball_misplay_probability(&ball, &fielder, 0.4, 0.0).is_none());
     }
 
     #[test]

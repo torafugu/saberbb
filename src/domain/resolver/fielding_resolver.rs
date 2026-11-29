@@ -623,10 +623,9 @@ pub fn process_fielding<'a>(
         candidate_diagnostics.push(candidate);
     }
 
-    // If someone can catch it mid-flight, settle on the earliest fielder and return immediately!
+    // Resolve the earliest interception before evaluating pickups.
     if !interceptions.is_empty() {
-        // Sort by arrival time (earliest first)
-        interceptions.sort_by(|a, b| a.catch_time_sec.total_cmp(&b.catch_time_sec));
+        interceptions.sort_by(|a, b| a.selection_time_sec().total_cmp(&b.selection_time_sec()));
         let primary = interceptions
             .into_iter()
             .next()
@@ -642,12 +641,12 @@ pub fn process_fielding<'a>(
             ));
         }
 
-        // Use the teammate who can complete the recovery first.
+        // Evaluate teammates only after the ball has passed the initial fielder.
         let covering = fielders
             .iter()
             .filter(|fielder| !std::ptr::eq(*fielder, primary.fielder))
             .map(|f| evaluate_final_pickup_after(rng, ball, f, primary.catch_time_sec))
-            .min_by(|a, b| a.catch_time_sec.total_cmp(&b.catch_time_sec))
+            .min_by(|a, b| a.selection_time_sec().total_cmp(&b.selection_time_sec()))
             // Single-fielder scenarios have no backup player.
             .unwrap_or_else(|| {
                 evaluate_final_pickup_after(rng, ball, primary.fielder, primary.catch_time_sec)
@@ -661,18 +660,14 @@ pub fn process_fielding<'a>(
         ));
     }
 
-    // 3. Extra-base hit / ball got by (no one caught it mid-flight)
-    // Calculate final processing time limited to outfielders!
-    // -------------------------------------------------------------------------
+    // No one intercepted the ball, so choose the earliest pickup.
     let mut final_pickups: Vec<FielderInterception> = fielders
         .iter()
         .map(|f| evaluate_final_pickup(rng, ball, f))
         .collect();
 
-    // Select the outfielder who can reach the final point and pick up the ball the fastest
-    final_pickups.sort_by(|a, b| a.catch_time_sec.total_cmp(&b.catch_time_sec));
+    final_pickups.sort_by(|a, b| a.selection_time_sec().total_cmp(&b.selection_time_sec()));
 
-    // Return an error if there is no outfielder data
     let covering = final_pickups
         .into_iter()
         .next()
@@ -1164,9 +1159,9 @@ mod tests {
             fielder(Position::CF, 70.0, 0.0),
         ];
         let grounder = ball(TrajectoryType::Grounder, 40.0, 0.0, 1.0, 90.0, 5.0);
-        let mut rng = fixed_rng();
+        let mut rng = FixedRng::new(0.5);
 
-        let result = process_fielding(&mut *rng, &fielders, &grounder).unwrap();
+        let result = process_fielding(&mut rng, &fielders, &grounder).unwrap();
 
         assert_eq!(result.primary_interception.fielder.position, Position::SB);
         assert_eq!(
@@ -1223,9 +1218,9 @@ mod tests {
             fielder(Position::CF, 80.0, 0.0),
         ];
         let grounder = ball(TrajectoryType::Grounder, 90.0, 0.0, 3.0, 95.0, 5.0);
-        let mut rng = fixed_rng();
+        let mut rng = FixedRng::new(0.5);
 
-        let result = process_fielding(&mut *rng, &fielders, &grounder).unwrap();
+        let result = process_fielding(&mut rng, &fielders, &grounder).unwrap();
 
         assert_eq!(result.primary_interception.fielder.position, Position::SS);
         assert_eq!(
@@ -1284,6 +1279,24 @@ mod tests {
         assert!(!selected.lane_eligible);
         assert!(selected.search.is_none());
         assert_eq!(selected.selected_path, Some(FieldingSelectionPath::FinalPickup));
+    }
+
+    #[test]
+    fn first_infielder_keeps_the_pickup_when_he_fumbles_a_stopped_grounder() {
+        let mut first = fielder(Position::SS, 41.0, 0.0);
+        first.info.catching = 0.98;
+        let mut backup = fielder(Position::SB, 44.0, 0.0);
+        backup.info.catching = 1.0;
+        let fielders = [first, backup];
+        let grounder = ball(TrajectoryType::Grounder, 40.0, 0.0, 0.25, 40.0, 0.0);
+        let mut rng = FixedRng::new(0.05);
+        let result = process_fielding(&mut rng, &fielders, &grounder).unwrap();
+        let alternate = evaluate_final_pickup(&mut rng, &grounder, &fielders[1]);
+
+        assert_eq!(result.selection_path, FieldingSelectionPath::FinalPickup);
+        assert_eq!(result.primary_interception.fielder.position, Position::SS);
+        assert_eq!(result.primary_interception.error_type, Some(FieldError::Fumble));
+        assert!(alternate.catch_time_sec < result.primary_interception.catch_time_sec);
     }
 
     #[test]
