@@ -67,6 +67,17 @@ impl DefenseTimeCalculator {
         distance / fielder.info.running_speed
     }
 
+    /// A cover assignment starts moving at contact, independently of the ball handler.
+    pub(super) fn cover_arrival_time(&self, fielder: &ActiveFielder, base: Base) -> f64 {
+        let travel =
+            self.run_to_base_time(fielder, &fielder.polar_position, &base.polar_position());
+        if travel > 0.0 {
+            fielder.info.reaction.max(0.0) + travel
+        } else {
+            0.0
+        }
+    }
+
     pub fn direct_play_time(
         &self,
         thrower: &ActiveFielder,
@@ -92,8 +103,34 @@ impl DefenseTimeCalculator {
         is_force_play: bool,
         final_fielder_position: Position,
     ) -> DefenseTimeResult {
+        self.infield_play_time_with_cover(
+            thrower,
+            ball_pos,
+            target_base,
+            is_force_play,
+            final_fielder_position,
+            0.0,
+        )
+    }
+
+    pub(super) fn infield_play_time_with_cover(
+        &self,
+        thrower: &ActiveFielder,
+        ball_pos: &PolarPosition,
+        target_base: Base,
+        is_force_play: bool,
+        final_fielder_position: Position,
+        receiver_ready_after_pickup: f64,
+    ) -> DefenseTimeResult {
         let base_pos = target_base.polar_position();
-        let throw_time = self.direct_play_time(thrower, ball_pos, target_base, !is_force_play);
+        let throw_time = self
+            .direct_throw_time(thrower, ball_pos, &base_pos)
+            .max(receiver_ready_after_pickup)
+            + if is_force_play {
+                0.0
+            } else {
+                self.touch_penalty_time
+            };
 
         let must_carry_ball = final_fielder_position == thrower.position;
         if is_force_play || must_carry_ball {

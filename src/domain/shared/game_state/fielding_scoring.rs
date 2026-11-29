@@ -521,8 +521,14 @@ impl GameState {
         if ball.fielded_by == Position::RF && diagnostics.catch_type == CatchType::BounceCatch {
             diagnostics.right_field_first_base = super::right_field_first_snapshot(fielders, &ball);
         }
-        let (_, result, _) =
-            Self::resolve_ball_in_play(rng.as_mut(), before, &ctx, batting_side, diagnostics)?;
+        let (_, result, _) = Self::resolve_ball_in_play(
+            rng.as_mut(),
+            before,
+            &ctx,
+            batting_side,
+            outs_before,
+            diagnostics,
+        )?;
         let result =
             Self::right_field_first_outcome(&ctx, batting_side, diagnostics, &result, outs_before)?
                 .map_or(result, |(_, result)| result);
