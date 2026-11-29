@@ -184,6 +184,7 @@ pub(crate) struct ThrowLeg {
     pub receiver: FieldingCredit,
     pub receiver_catching: f64,
     pub distance_m: f64,
+    pub thrower_prep_sec: f64,
 }
 
 impl ThrowLeg {
@@ -204,6 +205,7 @@ impl ThrowLeg {
             },
             receiver_catching: receiver.info.catching,
             distance_m: calculate_polar_distance(from, to),
+            thrower_prep_sec: thrower.info.prep_time,
         }
     }
 }

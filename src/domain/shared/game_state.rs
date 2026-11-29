@@ -943,6 +943,9 @@ impl GameState {
                 ordinary.ruling,
                 defense_play_result.play_type,
                 defense_play_result.putout_fielder(),
+                ordinary
+                    .target_runner
+                    .map(|_| ordinary.runner_time - ordinary.defense_time),
                 self.rng.as_mut(),
             ) {
                 defense_play_result.defense_time += misplay.delay_sec();
@@ -1255,6 +1258,12 @@ impl GameState {
                 ordinary.ruling,
                 PlayType::ForcePlay,
                 leg.receiver,
+                // The second leg's clock starts after the first play. The runner's
+                // clock starts at contact.
+                ordinary.target_runner.map(|_| {
+                    ordinary.runner_time
+                        - (runner_advance_result.defense_time + ordinary.defense_time)
+                }),
                 self.rng.as_mut(),
             );
             let mut actual = ordinary.clone();
@@ -2047,6 +2056,9 @@ impl GameState {
             ordinary_first.ruling,
             defense_play_result.play_type,
             defense_play_result.putout_fielder(),
+            ordinary_first
+                .target_runner
+                .map(|_| ordinary_first.runner_time - ordinary_first.defense_time),
             self.rng.as_mut(),
         );
         let mut runner_advance_result = ordinary_first;

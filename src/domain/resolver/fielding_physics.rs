@@ -1,6 +1,8 @@
 use crate::domain::random_provider::RandomProvider;
-use crate::domain::shared::ball::{BattedBall, FieldedBall, OutboundResult};
+use crate::domain::shared::ball::{BattedBall, FieldedBall, OutboundResult, TrajectoryType};
+use crate::domain::shared::flight_drag;
 use crate::domain::shared::game_state::ActiveFielder;
+use crate::domain::shared::player::Position;
 use crate::domain::util::PolarPosition;
 
 use serde::{Deserialize, Serialize};
@@ -46,6 +48,33 @@ fn infield_ground_ball_misplay_probability(
         1.0
     };
     Some((skill_risk * difficulty).clamp(0.0, 0.25))
+}
+
+fn third_base_liner_misplay_risk(
+    ball: &BattedBall,
+    fielder: &ActiveFielder,
+    distance_m: f64,
+    time_sec: f64,
+    waiting_time_sec: f64,
+) -> f64 {
+    if fielder.position != Position::TB
+        || time_sec >= 1.35
+        || ball.outbound_result != OutboundResult::InField
+        || ball.is_foul()
+        || ball.trajectory() != TrajectoryType::Liner
+    {
+        return 0.0;
+    }
+
+    // Quadratic drag gives v(s) = v(0) * exp(-k*s) along a straight flight.
+    // Use the reconstructed distance and the live drag model for this short-flight estimate.
+    let drag = flight_drag::drag_per_m(flight_drag::current_model(), ball.spin_rate.max(0.0));
+    let arrival_speed = ball.launch_speed * (-drag * distance_m).exp();
+    let pace = ((arrival_speed - 25.0) / 17.0).clamp(0.0, 1.0);
+    let short_flight = ((1.35 - time_sec) / 0.65).clamp(0.0, 1.0);
+    let rushed = 1.0 - (waiting_time_sec / 0.30).clamp(0.0, 1.0);
+    let skill_risk = 0.025 + 6.0 * (1.0 - fielder.info.catching.clamp(0.0, 1.0));
+    skill_risk * pace * short_flight * (0.5 + 0.5 * rushed)
 }
 
 fn direct_flight_end_time(ball: &BattedBall) -> f64 {
@@ -635,7 +664,12 @@ fn search_fielder_interception<'a>(
                         .unwrap_or_else(|| {
                             let difficulty = if waiting_time < 0.2 { 3.0 } else { 1.0 };
                             let base_error_rate = (1.0 - fielder.info.catching).clamp(0.01, 0.50);
-                            base_error_rate * difficulty * 0.10
+                            let liner_risk = if is_direct {
+                                third_base_liner_misplay_risk(ball, fielder, b_r, t, waiting_time)
+                            } else {
+                                0.0
+                            };
+                            (base_error_rate * difficulty * 0.10 + liner_risk).clamp(0.0, 0.25)
                         });
                 let rng_value = rng.random();
                 diagnostics.fielding_error_draw = Some(rng_value);
@@ -1062,6 +1096,47 @@ mod candidate_diagnostics_tests {
         assert!(infield_ground_ball_misplay_probability(&ball, &fielder, 0.4, 0.0).is_some());
         ball.outbound_result = OutboundResult::Foul;
         assert!(infield_ground_ball_misplay_probability(&ball, &fielder, 0.4, 0.0).is_none());
+    }
+
+    #[test]
+    fn fast_line_drives_pressure_a_close_third_baseman_before_the_bounce() {
+        let mut ball = BattedBall {
+            launch_speed: 48.0,
+            launch_angle: 15.0,
+            first_bounce_time: Some(0.75),
+            first_bounce_position: Some(PolarPosition::new(30.0, 0.0)),
+            total_time: 1.0,
+            final_position: PolarPosition::new(38.0, 0.0),
+            max_height: 2.0,
+            ..BattedBall::default()
+        };
+        let mut fielder = nearby_fielder();
+        fielder.position = Position::TB;
+        fielder.info.catching = 0.995;
+
+        let close = third_base_liner_misplay_risk(&ball, &fielder, 25.0, 0.65, 0.08);
+        assert!(close > third_base_liner_misplay_risk(&ball, &fielder, 37.0, 0.65, 0.08));
+        assert!(close > third_base_liner_misplay_risk(&ball, &fielder, 25.0, 0.65, 0.25));
+        assert_eq!(
+            third_base_liner_misplay_risk(&ball, &fielder, 45.0, 1.35, 0.08),
+            0.0
+        );
+
+        let fast =
+            evaluate_fielder_interception(&mut FixedRng::new(0.02), &ball, &fielder).unwrap();
+        assert_eq!(fast.catch_type, CatchType::DirectFly);
+        assert_eq!(fast.error_type, Some(FieldError::Passed));
+
+        fielder.position = Position::SS;
+        let shortstop =
+            evaluate_fielder_interception(&mut FixedRng::new(0.02), &ball, &fielder).unwrap();
+        assert_eq!(shortstop.error_type, None);
+
+        fielder.position = Position::TB;
+        ball.launch_speed = 23.0;
+        let slow =
+            evaluate_fielder_interception(&mut FixedRng::new(0.02), &ball, &fielder).unwrap();
+        assert_eq!(slow.error_type, None);
     }
 
     #[test]
