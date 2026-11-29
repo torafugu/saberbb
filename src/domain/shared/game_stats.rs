@@ -310,6 +310,14 @@ pub struct FieldingMisplay {
     pub error: Option<FieldingErrorEffect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub throw: Option<ThrowMisplayDetails>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub touch: Option<TouchMisplayDetails>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct TouchMisplayDetails {
+    pub retry_delay_sec: f64,
+    pub target_base: Base,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]

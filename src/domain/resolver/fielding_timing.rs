@@ -16,7 +16,6 @@ pub struct DefenseTimeResult {
     pub threw: bool,
 }
 
-// TODO: case of final fielder failed to catch
 #[derive(Debug, Clone, Copy)]
 pub struct DefenseTimeCalculator {
     ball_flight_speed_continue_distance: f64,
@@ -96,10 +95,14 @@ impl DefenseTimeCalculator {
         let base_pos = target_base.polar_position();
         let throw_time = self.direct_play_time(thrower, ball_pos, target_base, !is_force_play);
 
-        if is_force_play {
-            let run_time = self.run_to_base_time(thrower, ball_pos, &base_pos);
+        let must_carry_ball = final_fielder_position == thrower.position;
+        if is_force_play || must_carry_ball {
+            let mut run_time = self.run_to_base_time(thrower, ball_pos, &base_pos);
+            if !is_force_play {
+                run_time += self.touch_penalty_time;
+            }
 
-            if run_time < throw_time {
+            if must_carry_ball || run_time < throw_time {
                 return DefenseTimeResult {
                     defense_time: run_time,
                     final_fielder_position: thrower.position,

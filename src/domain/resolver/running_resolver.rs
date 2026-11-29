@@ -898,12 +898,25 @@ impl RunnersOnBase {
         defense_play_result: &DefensePlayResult,
         batting_side: RL,
     ) -> Result<RunnerAdvanceResult, GameError> {
-        // Planning and judging must use the same acceleration-aware arrival clock.
+        self.after_outfield_hit_with_plan_time(
+            defense_play_result,
+            batting_side,
+            defense_play_result.defense_time,
+        )
+    }
+
+    pub(crate) fn after_outfield_hit_with_plan_time(
+        &self,
+        defense_play_result: &DefensePlayResult,
+        batting_side: RL,
+        running_plan_time: f64,
+    ) -> Result<RunnerAdvanceResult, GameError> {
+        // A touch retry happens after the runners have committed to their paths.
         let batter_to_second_time = self.batter_runner_time_to(Base::Second, true, batting_side)?;
         let batter_to_third_time = self.batter_runner_time_to(Base::Third, true, batting_side)?;
 
         let running_plan = RunningPlan::set(
-            defense_play_result.defense_time,
+            running_plan_time,
             batter_to_second_time,
             batter_to_third_time,
         );
