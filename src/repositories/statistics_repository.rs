@@ -1,4 +1,5 @@
-use crate::domain::shared::stats::Standing;
+use super::fielding_statistics::{self, FieldingStats};
+use crate::domain::shared::{player::Position, stats::Standing};
 use crate::domain::shared::stats::{BattingStats, PitchingStats};
 use crate::error::AppError;
 use crate::repositories::db::{DbClient, SqlDb};
@@ -37,6 +38,17 @@ pub struct SqlStatRepository {
     db_client: DbClient,
 }
 impl SqlStatRepository {
+    pub(crate) fn load_fielding_stats(
+        &self,
+        season: u16,
+        league: u16,
+        team: u16,
+        position: Option<Position>,
+    ) -> Result<Vec<FieldingStats>, AppError> {
+        let conn = self.db_client.db.get_conn()?;
+        Ok(fielding_statistics::load(&conn, season, league, team, position)?)
+    }
+
     pub fn new() -> Result<Self> {
         let db_client = DbClient { db: SqlDb::new()? };
         Ok(Self { db_client })

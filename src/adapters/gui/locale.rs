@@ -17,6 +17,7 @@ pub fn translate(source:&str,language:Language)->String {
     let translated=match source {
         "表"=>"Top", "裏"=>"Bottom", "件"=>"rows", "一塁"=>"First base", "二塁"=>"Second base", "三塁"=>"Third base", "監督"=>"Manager",
         "試合結果"=>"Games", "順位表"=>"Standings", "打撃成績"=>"Batting", "投手成績"=>"Pitching", "チーム・選手"=>"Teams & players",
+        "守備成績"=>"Fielding", "全守備位置"=>"All fielding positions", "守備成績を読み込み中…"=>"Loading fielding statistics…",
         "再読み込み"=>"Refresh", "↻ 再読み込み"=>"↻ Refresh", "リーグ"=>"League", "チーム"=>"Team", "全リーグ"=>"All leagues", "全チーム"=>"All teams",
         "規定打席以上のみ"=>"Qualified batters only", "規定投球回以上のみ"=>"Qualified pitchers only",
         "規定に達した選手はいません。"=>"No players meet the qualification minimum.",
@@ -64,6 +65,7 @@ pub fn translate(source:&str,language:Language)->String {
         "表示できるデータがありません。管理画面で作成・進行できます。"=>"No data available. Create characters, schedule or process games from Management.",
         "監督未配置（管理画面の選手・監督作成で補充できます）"=>"No manager assigned. Generate players & managers in Management to fill vacancies.",
         "順位"=>"Rank", "残試合"=>"Remaining", "得点"=>"Runs", "失点"=>"Runs allowed", "盗塁"=>"SB", "打率"=>"AVG", "防御率"=>"ERA", "失策"=>"Errors",
+        "守備率"=>"FPCT", "刺殺"=>"PO", "補殺"=>"A", "併殺"=>"DP", "捕逸"=>"PB",
         "選手名"=>"Player", "打席"=>"PA", "打数"=>"AB", "安打"=>"H", "二塁打"=>"2B", "三塁打"=>"3B",
         "塁打"=>"TB", "打点"=>"RBI", "三振"=>"SO", "四球"=>"BB", "死球"=>"HBP", "犠打"=>"SH", "犠飛"=>"SF",
         "盗塁死"=>"CS", "併殺打"=>"GIDP", "出塁率"=>"OBP", "長打率"=>"SLG", "ＯＰＳ"=>"OPS", "得点圏打率"=>"AVG w/ RISP",

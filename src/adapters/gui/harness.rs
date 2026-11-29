@@ -36,7 +36,7 @@ impl Harness {
     /// The language switch renders on the Management screen only, so switch from
     /// there and return to the tab that must be checked.
     async fn language(&mut self,code:&str,tab:&str)->anyhow::Result<()> {
-        self.click("nav-5").await?;
+        self.click("nav-6").await?;
         self.click(&format!("language-{code}")).await?;
         anyhow::ensure!(!self.html().contains("class=\"loading\""),"management screen did not load");
         self.click(tab).await
@@ -186,15 +186,45 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
             "{id} did not restore the career totals",
         );
     }
+    h.click("nav-4").await?;
+    let fielding = h.html();
+    for label in ["選手名", "チーム", "守備率", "試合", "刺殺", "補殺", "失策", "併殺"] {
+        anyhow::ensure!(fielding.contains(&format!(">{label}</button>")), "missing fielding column: {label}");
+    }
+    anyhow::ensure!(!fielding.contains(">捕逸</button>"), "passed balls appeared with all positions selected");
+    let fielding_count = |h: &Harness, season, league, team, position| -> anyhow::Result<()> {
+        let expected = viewing::fielding_statistics(season, league, team, position)?;
+        anyhow::ensure!(
+            h.html().contains(&format!("<span>{} 件</span>", expected.rows.len())),
+            "fielding filters returned a different row count",
+        );
+        Ok(())
+    };
+    fielding_count(&h, stats_season, 0, 0, None)?;
+    h.input("fielding-season-filter", "change", "0").await?;
+    let league = catalog.teams[0].league;
+    h.input("league-filter", "change", &league.to_string()).await?;
+    fielding_count(&h, 0, league, 0, None)?;
+    h.input("team-filter", "change", &team.to_string()).await?;
+    fielding_count(&h, 0, league, team, None)?;
+    h.input("fielding-position-filter", "change", "C").await?;
+    fielding_count(&h, 0, league, team, Some(crate::domain::shared::player::Position::C))?;
+    anyhow::ensure!(h.html().contains(">捕逸</button>"), "catcher passed balls column is missing");
+    h.save(output, "fielding-catchers")?;
+    h.input("fielding-position-filter", "change", "SS").await?;
+    fielding_count(&h, 0, league, team, Some(crate::domain::shared::player::Position::SS))?;
+    anyhow::ensure!(!h.html().contains(">捕逸</button>"), "passed balls appeared for shortstops");
+    h.save(output, "fielding")?;
+    h.input("league-filter", "change", "0").await?;
+    h.input("team-filter", "change", &team.to_string()).await?;
     h.click("nav-3").await?;
-    h.input("team-filter","change",&team.to_string()).await?;
     h.click("nav-1").await?;
     anyhow::ensure!(!h.html().contains("id=\"team-filter\"") && !h.html().contains("id=\"table-search\""),"standings must omit team selection and search");
     for t in &catalog.teams {anyhow::ensure!(h.html().contains(&t.name),"hidden team filter restricted standings: {}",t.name);}
     h.save(output,"standings")?;
     h.click("nav-3").await?;
     anyhow::ensure!(h.html().contains("id=\"team-filter\"") && h.html().contains("id=\"table-search\""),"other statistics must retain their controls");
-    h.click("nav-4").await?;
+    h.click("nav-5").await?;
     anyhow::ensure!(!h.html().contains("同じローカルDBから表示") && !h.html().contains("Using the same local database"),"teams screen must omit the local-database note");
     let player=h.ids.keys().filter(|k|k.starts_with("roster-")).min().cloned().ok_or_else(||anyhow::anyhow!("team roster missing"))?;
     h.click(&player).await?;
@@ -221,7 +251,7 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     anyhow::ensure!(h.html().contains(&ja),"switching back must restore family-first names");
     anyhow::ensure!(crate::config::load_app_config()?.language=="ja-JP","Japanese preference was not persisted");
     std::fs::write(output.join("index.html"),std::fs::read(output.join("games.html"))?)?;
-    println!("GUI event checks passed: game selection, next/previous pitch, box scores, standings, batting, pitching, search, team filter, roster, player details, monthly schedule.");
+    println!("GUI event checks passed: game selection, next/previous pitch, box scores, standings, batting, pitching, fielding, search, team filter, roster, player details, monthly schedule.");
     Ok(())
 }
 
@@ -237,7 +267,7 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(count("player_info")? == 0 && count("game")? == 0, "management harness requires a fresh test database");
     let mut h=Harness {dom:VirtualDom::new(super::App),ids:HashMap::new()};
     let edits=h.dom.rebuild_to_vec();h.apply(edits);h.settle().await;
-    h.click("nav-5").await?;
+    h.click("nav-6").await?;
     h.save(output,"management")?;
     h.click("language-en-US").await?;
     h.save(output,"management-english")?;
@@ -268,14 +298,14 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     h.save(output,"management-running")?;
     h.event("nav-0","click",EventData::Mouse(SerializedMouseData::default()))?;
     h.settle().await;
-    h.click("nav-5").await?;
+    h.click("nav-6").await?;
     h.save(output,"management-process-result")?;
     h.click("nav-0").await?;
     let round:i64=db.get_conn()?.query_row("SELECT current_round_seq FROM game_season",[],|r|r.get(0))?;
     anyhow::ensure!(round==2,"expected exactly one completed round, current_round_seq={round}; inspect management-process-result.html");
     anyhow::ensure!(count("player_game_batting")? > 0 && count("player_game_contact_state")? == 0,"normal GUI processing recorded contact diagnostics or saved no games");
     anyhow::ensure!(h.html().contains("game-card"),"completed games did not appear after automatic refresh");
-    h.click("nav-5").await?;
+    h.click("nav-6").await?;
     anyhow::ensure!(h.html().contains("完了しました"),"task result did not survive navigation");
     h.click("manage-analyze-run").await?;
     anyhow::ensure!(count("player_game_contact_state")? > 0,"analysis processing did not record diagnostics");

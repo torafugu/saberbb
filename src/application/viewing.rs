@@ -2,6 +2,7 @@
 use crate::{app_context, repositories::{game_repository::{GameDetailReader, GamePlayerReader, GameScheduleReader, ProcessedGameReader},
     schedule_repository::ScheduleRepository, statistics_repository::{StatRepository, latest_completed_regular_season}, db::SqlDb}};
 use crate::domain::shared::{stats::PitchingStats, game::{GameDetail, GameHeader, TeamGameScheduleView}, game_cursor::{GameCursor, ScoreBoard}, player::Player};
+use crate::{I18nManager, domain::shared::player::Position};
 use anyhow::Result;
 use chrono::NaiveDate;
 use std::collections::HashMap;
@@ -156,6 +157,50 @@ const PITCHING_COLUMNS: &[&str] = &[
     "被本塁打", "奪三振", "奪三振率", "与四球", "与死球", "暴投", "ボーク",
     "失点", "自責点", "被打率", "Ｋ／ＢＢ", "ＱＳ率", "ＷＨＩＰ",
 ];
+
+pub(crate) fn fielding_statistics(
+    season: u16,
+    league: u16,
+    team: u16,
+    position: Option<Position>,
+) -> Result<TableData> {
+    let show_passed_balls = position == Some(Position::C);
+    let mut columns = vec![
+        "選手名", "チーム", "守備率", "試合", "刺殺", "補殺", "失策", "併殺",
+    ];
+    if show_passed_balls {
+        columns.push("捕逸");
+    }
+    let rows = app_context()
+        .statistics_repository
+        .load_fielding_stats(season, league, team, position)?
+        .into_iter()
+        .map(|stats| {
+            let clean_plays = stats.putouts + stats.assists;
+            let chances = clean_plays + stats.errors;
+            let fielding_percentage = if chances == 0 {
+                "—".into()
+            } else {
+                decimal_rate(f64::from(clean_plays) / f64::from(chances))
+            };
+            let mut row = vec![
+                I18nManager::global().full_name(&stats.first_name, &stats.last_name),
+                stats.team,
+                fielding_percentage,
+                stats.games.to_string(),
+                stats.putouts.to_string(),
+                stats.assists.to_string(),
+                stats.errors.to_string(),
+                stats.double_plays.to_string(),
+            ];
+            if show_passed_balls {
+                row.push(stats.passed_balls.to_string());
+            }
+            row
+        })
+        .collect();
+    Ok(TableData::new("守備成績", &columns, rows))
+}
 
 fn pitching_row(s: &PitchingStats, team: &str) -> Vec<String> {
     let ratio = |n: u32, d: u32, scale: f64| (d > 0).then(|| f64::from(n) * scale / f64::from(d));

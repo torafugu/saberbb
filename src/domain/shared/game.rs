@@ -1,4 +1,4 @@
-use super::game_state::ActivePlayer;
+use super::game_state::{ActiveFielder, ActivePlayer};
 use super::game_stats::{
     PlayerGameBatting, PlayerGameBattingMetrics, PlayerGameBattingView, PlayerGameEntry,
     PlayerGameEntryView, PlayerGameFielding, PlayerGameFieldingCandidate, PlayerGameHomeRunView,
@@ -336,6 +336,7 @@ impl GameResult {
         time_to_field: f64,
         play_type: PlayType,
         catch_diagnostics: FieldingCatchDiagnostics,
+        tag_up_throw: Option<&DefensePlayResult>,
     ) {
         let player_fielding = PlayerGameFielding {
             count_seq: count_seq,
@@ -343,15 +344,37 @@ impl GameResult {
             catch_diagnostics: Some(catch_diagnostics),
             catch_fielder_id: fielder_id,
             catch_fielder_position: fielder_position,
-            cutoff_fielder_id: None,
-            cutoff_fielder_position: None,
-            final_fielder_id: None,
-            final_fielder_position: None,
+            cutoff_fielder_id: tag_up_throw.and_then(|play| play.cutoff_fielder_id),
+            cutoff_fielder_position: tag_up_throw.and_then(|play| play.cutoff_fielder_position),
+            final_fielder_id: tag_up_throw.map(|play| play.final_fielder_id),
+            final_fielder_position: tag_up_throw.map(|play| play.final_fielder_position),
             time_to_field: time_to_field,
             play_type: play_type,
         };
 
         self.player_fieldings.push(player_fielding);
+    }
+
+    pub(crate) fn add_player_fielding_from_caught_stealing(
+        &mut self,
+        count_seq: u16,
+        catcher_id: i64,
+        covering_fielder: &ActiveFielder,
+    ) {
+        self.player_fieldings.push(PlayerGameFielding {
+            count_seq,
+            // A steal precedes any batted-ball fielding legs on the same count.
+            seq: 0,
+            catch_diagnostics: None,
+            catch_fielder_id: catcher_id,
+            catch_fielder_position: Position::C,
+            cutoff_fielder_id: None,
+            cutoff_fielder_position: None,
+            final_fielder_id: Some(covering_fielder.id),
+            final_fielder_position: Some(covering_fielder.position),
+            time_to_field: 0.0,
+            play_type: PlayType::TouchPlay,
+        });
     }
 
     pub fn add_player_running_from_double_play(

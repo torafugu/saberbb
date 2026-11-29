@@ -1,4 +1,5 @@
 pub mod db;
+mod fielding_statistics;
 pub mod game_repository;
 pub mod player_repository;
 pub mod schedule_repository;

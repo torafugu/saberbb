@@ -1,6 +1,7 @@
 use super::locale::tr;
 use dioxus::prelude::*;
 use crate::application::viewing::{self, Catalog};
+use crate::domain::shared::player::Position;
 use super::{blocking, tables::{DataTable, ErrorPanel}, game::Games, teams::Teams};
 
 #[component]
@@ -32,21 +33,25 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
     let mut games_season = use_signal(|| catalog.seasons.first().copied().unwrap_or(0));
     let mut games_query = use_signal(String::new);
     let mut games_page = use_signal(|| 0usize);
-    // Standings, Batting and Pitching each remember their own season and start on the
+    // Each statistics screen remembers its season and starts on the
     // latest processed season, matching the Games list. 0 keeps the career total.
     let stats_default_season = catalog.seasons.last().copied().unwrap_or(0);
     let standings_season = use_signal(|| stats_default_season);
     let batting_season = use_signal(|| stats_default_season);
     let pitching_season = use_signal(|| stats_default_season);
+    let fielding_season = use_signal(|| stats_default_season);
+    let mut fielding_position = use_signal(|| None::<Position>);
     let season_filter = match view() {
         1 => Some((standings_season, "standings-season-filter")),
         2 => Some((batting_season, "batting-season-filter")),
         3 => Some((pitching_season, "pitching-season-filter")),
+        4 => Some((fielding_season, "fielding-season-filter")),
         _ => None,
     };
     let stats_season = match view() {
         2 => batting_season(),
         3 => pitching_season(),
+        4 => fielding_season(),
         _ => standings_season(),
     };
     let qualified_batters = use_signal(|| false);
@@ -61,7 +66,7 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
     let stats_team=if view()==1 {0} else {team()};
     let controller=use_context::<super::management::Controller>();
     let busy=controller.state.read().busy;
-    let headings = [{tr("試合結果")}, {tr("順位表")}, {tr("打撃成績")}, {tr("投手成績")}, {tr("チーム・選手")}, {tr("管理")}];
+    let headings = [{tr("試合結果")}, {tr("順位表")}, {tr("打撃成績")}, {tr("投手成績")}, {tr("守備成績")}, {tr("チーム・選手")}, {tr("管理")}];
     rsx! {
         aside { class:"sidebar",
             div { class:"brand", span { class:"brand-mark","S" } div { strong {"SABERBB"} small {"BASEBALL LAB"} } }
@@ -75,11 +80,11 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
         main {
             header { class:"topbar", div { p {class:"eyebrow","SEASON ARCHIVE / LIVE DATABASE"} h1 {"{headings[view() as usize]}"} }
                 // The language switch is only offered on the Management screen.
-                if view()==5 { super::locale::LanguageSwitch {disabled:busy} }
+                if view()==6 { super::locale::LanguageSwitch {disabled:busy} }
                 button {id:format!("refresh"),class:"refresh",disabled:busy,onclick:move |_|onrefresh.call(()),{tr("↻ 再読み込み")}} }
-            if busy { button {class:"job-banner",onclick:move |_|view.set(5),{tr("管理処理を実行中… 進捗を見る")}} }
-            if view()!=5 {
-            div { class:"filters",
+            if busy { button {class:"job-banner",onclick:move |_|view.set(6),{tr("管理処理を実行中… 進捗を見る")}} }
+            if view()!=6 {
+            div { class: if view() == 4 { "filters fielding-filters" } else { "filters" },
                 if view()==0 { label { {tr("シーズン")} select { id:format!("season-filter"), value:games_season().to_string(), onchange:move |e|{games_season.set(e.value().parse().unwrap_or(0));games_page.set(0);},
                     if catalog.seasons.is_empty() { option {value:"0",{tr("完了試合なし")}} }
                     for year in &catalog.seasons { option {value:year.to_string(),selected:games_season()==*year,"{year}"} }
@@ -96,6 +101,19 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
                     option {value:"0",{tr("全チーム")}}
                     for t in catalog.teams.iter().filter(|t|league()==0 || t.league==league()) { option {value:t.id.to_string(),"{t.name}"} }
                 } }
+                }
+                if view()==4 {
+                    label { {tr("守備位置")}
+                        select {
+                            id: format!("fielding-position-filter"),
+                            value: fielding_position().map(|p| p.as_ref().to_owned()).unwrap_or_default(),
+                            onchange: move |event| fielding_position.set(event.value().parse().ok()),
+                            option { value: "", selected: fielding_position().is_none(), {tr("全守備位置")} }
+                            for position in Position::ALL.into_iter().filter(|p| p.is_infielder() || p.is_outfielder()) {
+                                option { value: position.as_ref(), selected: fielding_position() == Some(position), {position.long().to_string()} }
+                            }
+                        }
+                    }
                 }
                 if view()==0 {
                     input { id:format!("game-search"), class:"game-search", r#type:"search", "aria-label":tr("試合を検索"), placeholder:tr("日付・チームを検索…"), value:games_query,
@@ -117,12 +135,12 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
                     season:games_season(), query:games_query(), page:games_page(),
                     onpage:move |next|games_page.set(next),
                 } },
-                1..=3 => rsx!{ Statistics {
-                    key: "stats-{view()}-{league()}-{stats_team}-{stats_season}-{qualified_only}-{locale:?}",
+                1..=4 => rsx!{ Statistics {
+                    key: "stats-{view()}-{league()}-{stats_team}-{stats_season}-{qualified_only}-{locale:?}-{fielding_position():?}",
                     kind: view(), catalog: catalog.clone(), league: league(), team: stats_team,
-                    season: stats_season, qualified_only, refresh
+                    season: stats_season, qualified_only, refresh, position: fielding_position()
                 } },
-                4 => rsx!{ Teams {key:"team-{team()}",team:team(),refresh} },
+                5 => rsx!{ Teams {key:"team-{team()}",team:team(),refresh} },
                 _ => rsx!{ super::management::Management {} },
             }
         }
@@ -138,29 +156,28 @@ fn Statistics(
     season: u16,
     qualified_only: bool,
     refresh: u32,
+    position: Option<Position>,
 ) -> Element {
     let data = use_resource(use_reactive(
-        (&kind, &league, &team, &season, &qualified_only, &refresh, &catalog),
-        |(kind, league, team, season, qualified_only, _refresh, catalog)| async move {
-            blocking(move || {
-                if kind == 1 {
-                    viewing::season_standings(season, league, &catalog)
-                } else {
-                    viewing::statistics_with_filter(kind, league, team, &catalog, qualified_only, season)
-                }
+        (&kind, &league, &team, &season, &qualified_only, &refresh, &catalog, &position),
+        |(kind, league, team, season, qualified_only, _refresh, catalog, position)| async move {
+            blocking(move || match kind {
+                1 => viewing::season_standings(season, league, &catalog),
+                4 => viewing::fielding_statistics(season, league, team, position),
+                _ => viewing::statistics_with_filter(kind, league, team, &catalog, qualified_only, season),
             })
             .await
         },
     ));
     rsx! { match data.read().as_ref() {
-        None=>rsx!{p {class:"loading",{tr("成績を読み込み中…（初回のみ集計します）")}}},
+        None=>rsx!{p {class:"loading",{tr(if kind == 4 {"守備成績を読み込み中…"} else {"成績を読み込み中…（初回のみ集計します）"})}}},
         Some(Err(e))=>rsx!{ErrorPanel {message:e.clone()}},
         Some(Ok(table))=>rsx!{
             DataTable {
                 data: table.clone(),
                 searchable: kind!=1,
                 paginated: kind!=1,
-                initial_sort: match kind {1=>None,2=>Some((5,true)),_=>Some((3,true))},
+                initial_sort: match kind {1=>None,2=>Some((5,true)),4=>Some((2,true)),_=>Some((3,true))},
                 empty_message: (qualified_only && table.rows.is_empty()).then_some("規定に達した選手はいません。"),
             }
         },
