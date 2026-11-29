@@ -811,7 +811,11 @@ pub(crate) fn evaluate_final_pickup_after<'a>(
     fielder: &'a ActiveFielder,
     passed_at_sec: f64,
 ) -> FielderInterception<'a> {
-    let start_time = ball.fence_impact_time.or(ball.first_bounce_time).unwrap_or(0.0);
+    let start_time = ball
+        .fence_impact_time
+        .or(ball.first_bounce_time)
+        .unwrap_or(0.0)
+        .max(passed_at_sec);
     let max_search_time = ball.total_time + 10.0;
     let early = if PRE_FENCE_PICKUP_TRIAL.get() && fielder.position.is_outfielder() {
         pre_fence_pickup(ball, fielder, passed_at_sec)
@@ -824,7 +828,7 @@ pub(crate) fn evaluate_final_pickup_after<'a>(
             fielder,
             start_time,
             |t| t <= max_search_time,
-            f64::NEG_INFINITY,
+            passed_at_sec,
         )
     });
     if let Some(point) = reachable {
@@ -881,7 +885,7 @@ pub(crate) fn evaluate_final_pickup_after<'a>(
     let required_arrival = fielder.info.prep_time + movement / fielder.info.running_speed;
     // Exhausting the bounded search does not make a distant fielder arrive early.
     // Preserve the existing fallback handling delay, but start it only after arrival.
-    let pickup_time = ball.total_time.max(required_arrival);
+    let pickup_time = ball.total_time.max(required_arrival).max(passed_at_sec);
     FielderInterception {
         fielder: fielder,
         catch_type: CatchType::FinalPickup,
@@ -935,6 +939,27 @@ mod candidate_diagnostics_tests {
         fielder.info.prep_time = 0.15;
         fielder.info.reach_height = 100.0;
         fielder
+    }
+
+    #[test]
+    fn ordinary_and_fallback_pickups_cannot_precede_the_misplay() {
+        let ball = short_fly();
+        let fielder = nearby_fielder();
+        let mut rng = FixedRng::new(0.5);
+        let normal = evaluate_final_pickup(&mut rng, &ball, &fielder);
+        let passed_at = normal.pickup.unwrap().pickup_time_sec + 0.3;
+        let cover = evaluate_final_pickup_after(&mut rng, &ball, &fielder, passed_at);
+        let pickup = cover.pickup.unwrap();
+        assert!(!pickup.safety_fallback);
+        assert!(pickup.pickup_time_sec >= passed_at);
+        assert!(cover.catch_time_sec > passed_at);
+
+        let late_pass = ball.total_time + 11.0;
+        let cover = evaluate_final_pickup_after(&mut rng, &ball, &fielder, late_pass);
+        let pickup = cover.pickup.unwrap();
+        assert!(pickup.safety_fallback);
+        assert_eq!(pickup.pickup_time_sec, late_pass);
+        assert!(cover.catch_time_sec > late_pass);
     }
 
     #[test]

@@ -67,12 +67,13 @@ fn double_play_defense_play(
 fn infield_grounder_defense_play(
     ctx: &PlayContext,
     throw_target: &ThrowTarget,
+    origin: &PolarPosition,
 ) -> Result<DefensePlayResult, GameError> {
     let calculator = DefenseTimeCalculator::default();
 
     let result = calculator.infield_play_time(
         ctx.try_catch_fielder,
-        &ctx.fielded_ball.ball.final_position,
+        origin,
         throw_target.base,
         throw_target.play_type == PlayType::ForcePlay,
         throw_target.final_fielder_position,
@@ -472,17 +473,21 @@ pub fn evaluate_defense_play(
     ctx: &PlayContext,
     rng: &mut dyn RandomProvider,
 ) -> Result<DefensePlayResult, GameError> {
-    evaluate_defense_play_from(ctx, rng, None)
+    evaluate_defense_play_from(ctx, rng, None, None)
 }
 
 pub(crate) fn evaluate_defense_play_from(
     ctx: &PlayContext,
     rng: &mut dyn RandomProvider,
-    pickup_position: Option<PolarPosition>,
+    pre_fence_pickup: Option<PolarPosition>,
+    recovery_position: Option<PolarPosition>,
 ) -> Result<DefensePlayResult, GameError> {
-    if ctx.fielded_ball.ball.is_infield() && pickup_position.is_none() {
+    let origin = recovery_position
+        .or(pre_fence_pickup)
+        .unwrap_or(ctx.fielded_ball.ball.final_position);
+    if ctx.fielded_ball.ball.is_infield() && pre_fence_pickup.is_none() {
         let throw_target = judge_infield_grounder_throw_target(ctx, rng);
-        let defense_play_result = infield_grounder_defense_play(ctx, &throw_target)?;
+        let defense_play_result = infield_grounder_defense_play(ctx, &throw_target, &origin)?;
         Ok(defense_play_result)
     } else {
         let throw_target = if ctx.fielded_ball.is_fly_catch {
@@ -491,11 +496,7 @@ pub(crate) fn evaluate_defense_play_from(
             judge_outfield_hit_throw_target(ctx, rng)
         };
 
-        let defense_play_result = outfield_hit_tagup_defense_play(
-            ctx,
-            &throw_target,
-            &pickup_position.unwrap_or(ctx.fielded_ball.ball.final_position),
-        )?;
+        let defense_play_result = outfield_hit_tagup_defense_play(ctx, &throw_target, &origin)?;
         Ok(defense_play_result)
     }
 }
@@ -568,22 +569,21 @@ pub fn process_fielding<'a>(
             ));
         }
 
-        // [Ball got by]: record the infielder's error and have a cover!
-        // In this case, all the fielders should be comapred for the final pickup time.
+        // Use the teammate who can complete the recovery first.
         let covering = fielders
             .iter()
+            .filter(|fielder| !std::ptr::eq(*fielder, primary.fielder))
             .map(|f| evaluate_final_pickup_after(rng, ball, f, primary.catch_time_sec))
-            .min_by(|a, b| a.catch_time_sec.total_cmp(&b.catch_time_sec));
+            .min_by(|a, b| a.catch_time_sec.total_cmp(&b.catch_time_sec))
+            // Single-fielder scenarios have no backup player.
+            .unwrap_or_else(|| {
+                evaluate_final_pickup_after(rng, ball, primary.fielder, primary.catch_time_sec)
+            });
 
-        let selection_path = if covering.is_some() {
-            FieldingSelectionPath::Covering
-        } else {
-            FieldingSelectionPath::Interception
-        };
         return Ok(FieldPlayPlayResult::new(
-            selection_path,
+            FieldingSelectionPath::Covering,
             primary,
-            covering,
+            Some(covering),
             candidate_diagnostics,
         ));
     }
@@ -1230,6 +1230,10 @@ mod tests {
         assert_eq!(ordinary.fielded_by, Position::SS);
         assert!(ordinary.time_to_field < result.result().catch_time_sec);
         let selected = result.covering_interception.as_ref().unwrap();
+        assert_eq!(selected.fielder.position, Position::CF);
+        assert!(
+            selected.pickup.unwrap().pickup_time_sec >= result.primary_interception.catch_time_sec
+        );
         let diagnostics = result.diagnostics();
         assert_eq!(diagnostics.fielder_position, selected.fielder.position);
         assert_eq!(diagnostics.catch_type, selected.catch_type);
@@ -1382,6 +1386,23 @@ mod tests {
         assert_eq!(result.final_fielder_position, Position::FB);
         assert_eq!(result.cutoff_fielder_position, None);
         assert_near(result.defense_time, expected_defense_time);
+
+        let recovery_position = PolarPosition::new(25.0, 40.0);
+        let recovery = evaluate_defense_play_from(
+            &ctx,
+            &mut *fixed_rng(),
+            None,
+            Some(recovery_position),
+        )
+        .unwrap();
+        let recovery_distance =
+            calculate_polar_distance(&recovery_position, &Base::First.polar_position());
+        let expected_recovery_time = fielded_ball.time_to_field
+            + (first_baseman.info.prep_time + (recovery_distance / first_baseman.info.throw_speed))
+                .min(recovery_distance / first_baseman.info.running_speed);
+        assert_eq!(recovery.play_type, result.play_type);
+        assert_eq!(recovery.throw_target_base, result.throw_target_base);
+        assert_near(recovery.defense_time, expected_recovery_time);
     }
 
     #[test]
@@ -1469,7 +1490,7 @@ mod tests {
 
         let pickup_position = PolarPosition::new(78.0, -8.0);
         let trial =
-            evaluate_defense_play_from(&ctx, &mut *fixed_rng(), Some(pickup_position)).unwrap();
+            evaluate_defense_play_from(&ctx, &mut *fixed_rng(), Some(pickup_position), None).unwrap();
         let expected_trial_time = fielded_ball.time_to_field
             + DefenseTimeCalculator::default().best_outfield_throw_time(
                 &center_fielder,
@@ -1481,5 +1502,9 @@ mod tests {
         assert_eq!(trial.throw_target_base, result.throw_target_base);
         assert_near(trial.defense_time, expected_trial_time);
         assert!(trial.defense_time < result.defense_time);
+        let recovery =
+            evaluate_defense_play_from(&ctx, &mut *fixed_rng(), None, Some(pickup_position)).unwrap();
+        assert_eq!(recovery.throw_target_base, result.throw_target_base);
+        assert_near(recovery.defense_time, expected_trial_time);
     }
 }
