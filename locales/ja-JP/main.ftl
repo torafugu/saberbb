@@ -55,6 +55,7 @@ exit = 終了
 fb = 一
 fielder_position = 守備位置
 fielders_choice = 野選
+reached_on_error = 失策出塁
 finesse_pitcher = 軟投派
 first = 一塁
 first_baseman = ファースト

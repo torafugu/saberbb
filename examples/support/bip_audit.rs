@@ -111,6 +111,7 @@ pub(super) fn is_bip(r: BattingResult) -> bool {
             | BattingResult::Triple
             | BattingResult::Out
             | BattingResult::FieldersChoice
+            | BattingResult::ReachedOnError
             | BattingResult::DoublePlay
     )
 }

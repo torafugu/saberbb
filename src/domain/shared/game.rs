@@ -243,6 +243,7 @@ impl GameResult {
         batting_result: BattingResult,
     ) {
         let player_batting = PlayerGameBatting {
+            fielding_misplays: None,
             catcher_blocked: metrics.catcher_blocked,
             catcher_passed_ball: metrics.catcher_passed_ball,
             signed_length_offset_m: metrics.signed_length_offset_m,
@@ -546,6 +547,7 @@ pub enum BattingResult {
     HomeRun,
     Foul,
     FieldersChoice,
+    ReachedOnError,
     Out,
     DoublePlay,
 }
@@ -564,6 +566,7 @@ impl std::fmt::Display for BattingResult {
             BattingResult::HomeRun => write!(f, "{}", t!("homerun")),
             BattingResult::Foul => write!(f, "{}", t!("foul")),
             BattingResult::FieldersChoice => write!(f, "{}", t!("fielders_choice")),
+            BattingResult::ReachedOnError => write!(f, "{}", t!("reached_on_error")),
             BattingResult::Out => write!(f, "{}", t!("out")),
             BattingResult::DoublePlay => write!(f, "{}", t!("double_play")),
         }

@@ -42,6 +42,7 @@ impl Counts {
                             | BattingResult::HomeRun
                             | BattingResult::Out
                             | BattingResult::FieldersChoice
+                            | BattingResult::ReachedOnError
                             | BattingResult::DoublePlay
                     )
                 )

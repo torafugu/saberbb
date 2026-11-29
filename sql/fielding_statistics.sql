@@ -57,17 +57,14 @@ WITH selected_games AS MATERIALIZED (
 ), double_plays AS (
     SELECT game_id, count_seq FROM out_legs GROUP BY game_id, count_seq HAVING COUNT(*) = 2
 ), credits AS (
-    SELECT game_id, count_seq, position, stat FROM out_credits
+    SELECT game_id, count_seq, position, stat, NULL AS fielder_id FROM out_credits
     UNION ALL
-    SELECT DISTINCT c.game_id, c.count_seq, c.position, 'DP'
+    SELECT DISTINCT c.game_id, c.count_seq, c.position, 'DP', NULL
     FROM double_plays d JOIN out_credits c USING (game_id, count_seq)
     UNION ALL
-    SELECT f.game_id, f.count_seq, {error_position}, 'E'
-    FROM selected_games g
-    JOIN player_game_fielding f ON f.game_id = g.id
-    WHERE {has_error}
+    SELECT game_id, count_seq, position, 'E', fielder_id FROM ({error_credits})
     UNION ALL
-    SELECT b.game_id, b.count_seq, 'C', 'PB'
+    SELECT b.game_id, b.count_seq, 'C', 'PB', NULL
     FROM selected_games g
     JOIN player_game_batting b ON b.game_id = g.id
     WHERE {has_passed_ball}
@@ -80,6 +77,7 @@ WITH selected_games AS MATERIALIZED (
     JOIN selected_games g ON g.id = p.game_id
     JOIN count c ON c.game_id = p.game_id AND c.seq = p.count_seq
     JOIN fielders e ON e.game_id = p.game_id AND e.position = p.position
+        AND (p.fielder_id IS NULL OR e.player_id = p.fielder_id)
         AND e.team_id = CASE c.inning_tb WHEN 'Top' THEN g.home_team_id ELSE g.away_team_id END
         AND e.start_count_seq <= p.count_seq
         AND (COALESCE(e.end_count_seq, 0) = 0 OR e.end_count_seq >= p.count_seq)

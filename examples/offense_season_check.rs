@@ -621,7 +621,7 @@ impl Counts {
         }
         if matches!(
             result,
-            Single | Double | Triple | HomeRun | Strikeout | Out | FieldersChoice | DoublePlay
+            Single | Double | Triple | HomeRun | Strikeout | Out | FieldersChoice | ReachedOnError | DoublePlay
         ) {
             self.ab += 1;
             self.pa += 1;
@@ -687,6 +687,7 @@ struct FairBallOutcomes {
     home_run: u64,
     out: u64,
     fielders_choice: u64,
+    reached_on_error: u64,
     double_play: u64,
 }
 
@@ -699,6 +700,7 @@ impl FairBallOutcomes {
             BattingResult::HomeRun => &mut self.home_run,
             BattingResult::Out => &mut self.out,
             BattingResult::FieldersChoice => &mut self.fielders_choice,
+            BattingResult::ReachedOnError => &mut self.reached_on_error,
             BattingResult::DoublePlay => &mut self.double_play,
             _ => return,
         };
@@ -714,6 +716,7 @@ impl FairBallOutcomes {
         self.home_run += other.home_run;
         self.out += other.out;
         self.fielders_choice += other.fielders_choice;
+        self.reached_on_error += other.reached_on_error;
         self.double_play += other.double_play;
     }
 }

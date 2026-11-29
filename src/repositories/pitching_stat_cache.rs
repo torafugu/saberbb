@@ -146,7 +146,7 @@ impl GamePitching {
         if hit
             || matches!(
                 result,
-                "Walk" | "HitByPitch" | "FieldersChoice" | "DoublePlay"
+                "Walk" | "HitByPitch" | "FieldersChoice" | "ReachedOnError" | "DoublePlay"
             )
         {
             // On a fielder's choice the replacement runner inherits the retired runner's charge.

@@ -1,3 +1,4 @@
+use super::fielding_scoring::{error_credits_sql, has_column};
 use crate::domain::shared::player::Position;
 use rusqlite::{Connection, named_params};
 
@@ -22,32 +23,14 @@ pub(super) fn load(
     team: u16,
     position: Option<Position>,
 ) -> rusqlite::Result<Vec<FieldingStats>> {
-    // Older saves can predate fielding diagnostics or catcher blocking.
-    let has_column = |table: &str, column: &str| {
-        conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
-            [table, column],
-            |row| row.get::<_, bool>(0),
-        )
-    };
-    let error_position = if has_column("player_game_fielding", "interception_fielder_position")? {
-        "COALESCE(f.interception_fielder_position, f.catch_fielder_position)"
-    } else {
-        "f.catch_fielder_position"
-    };
-    let has_error = if has_column("player_game_fielding", "error_type")? {
-        "f.error_type NOT IN ('', 'None')"
-    } else {
-        "0"
-    };
-    let has_passed_ball = if has_column("player_game_batting", "catcher_passed_ball")? {
+    let errors = error_credits_sql(conn, "f.game_id IN (SELECT id FROM selected_games)")?;
+    let has_passed_ball = if has_column(conn, "player_game_batting", "catcher_passed_ball")? {
         "b.catcher_passed_ball = 1"
     } else {
         "0"
     };
     let sql = include_str!("../../sql/fielding_statistics.sql")
-        .replace("{error_position}", error_position)
-        .replace("{has_error}", has_error)
+        .replace("{error_credits}", &errors)
         .replace("{has_passed_ball}", has_passed_ball);
     conn.prepare(&sql)?
         .query_map(

@@ -6,7 +6,7 @@ WITH ranges(cohort, first_id, last_id) AS (
         ('after',:after_first_game_id,:after_last_game_id)
 ), pitches AS (
  SELECT r.cohort,b.*,CASE WHEN adjusted_contact_type IN ('SolidContact','WeakContact','MarginalContact') THEN 1 ELSE 0 END AS contact,
- CASE WHEN result IN ('Strikeout','Walk','HitByPitch','Single','Double','Triple','HomeRun','Out','DoublePlay','FieldersChoice') THEN 1 ELSE 0 END AS terminal
+ CASE WHEN result IN ('Strikeout','Walk','HitByPitch','Single','Double','Triple','HomeRun','Out','DoublePlay','FieldersChoice','ReachedOnError') THEN 1 ELSE 0 END AS terminal
  FROM ranges r JOIN player_game_batting b ON b.game_id BETWEEN first_id AND last_id
 )
 SELECT cohort,COUNT(*) AS pitches,SUM(terminal) AS plate_appearances,
@@ -27,7 +27,7 @@ WITH ranges(cohort, first_id, last_id) AS (
         ('after',:after_first_game_id,:after_last_game_id)
 ), pitches AS (
  SELECT r.cohort,b.*,CASE WHEN adjusted_contact_type IN ('SolidContact','WeakContact','MarginalContact') THEN 1 ELSE 0 END AS contact,
- CASE WHEN result IN ('Strikeout','Walk','HitByPitch','Single','Double','Triple','HomeRun','Out','DoublePlay','FieldersChoice') THEN 1 ELSE 0 END AS terminal
+ CASE WHEN result IN ('Strikeout','Walk','HitByPitch','Single','Double','Triple','HomeRun','Out','DoublePlay','FieldersChoice','ReachedOnError') THEN 1 ELSE 0 END AS terminal
  FROM ranges r JOIN player_game_batting b ON b.game_id BETWEEN first_id AND last_id
 )
 SELECT cohort,adjusted_contact_type,result,COUNT(*) AS n,
@@ -41,7 +41,7 @@ WITH ranges(cohort, first_id, last_id) AS (
         ('after',:after_first_game_id,:after_last_game_id)
 ), pitches AS (
  SELECT r.cohort,b.*,CASE WHEN adjusted_contact_type IN ('SolidContact','WeakContact','MarginalContact') THEN 1 ELSE 0 END AS contact,
- CASE WHEN result IN ('Strikeout','Walk','HitByPitch','Single','Double','Triple','HomeRun','Out','DoublePlay','FieldersChoice') THEN 1 ELSE 0 END AS terminal
+ CASE WHEN result IN ('Strikeout','Walk','HitByPitch','Single','Double','Triple','HomeRun','Out','DoublePlay','FieldersChoice','ReachedOnError') THEN 1 ELSE 0 END AS terminal
  FROM ranges r JOIN player_game_batting b ON b.game_id BETWEEN first_id AND last_id
 )
 SELECT cohort,adjusted_contact_type,

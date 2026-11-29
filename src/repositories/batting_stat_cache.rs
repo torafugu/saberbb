@@ -84,23 +84,23 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
         lines.entry(player?).or_default();
     }
 
-    // The fielding record's catch_fielder_id can be the throw recipient.
-    // Resolve the recorded interception position against the defense on that pitch.
-    let mut errors = conn.prepare_cached(
-        "SELECT (
+    // The old catch record can name the throw recipient. Resolve its interception
+    // position against the defense; scored mistakes already identify the fielder.
+    let error_credits = super::fielding_scoring::error_credits_sql(conn, "f.game_id=?1")?;
+    let mut errors = conn.prepare_cached(&format!(
+        "SELECT COALESCE(f.fielder_id, (
             SELECT e.player_id FROM player_game_entry e
             JOIN player_info p ON p.id=e.player_id
             WHERE e.game_id=f.game_id
-              AND e.position=f.interception_fielder_position
+              AND e.position=f.position
               AND e.start_count_seq<=f.count_seq
               AND (e.end_count_seq=0 OR e.end_count_seq>=f.count_seq)
               AND p.team_id=CASE c.inning_tb WHEN 'Top' THEN g.home_team_id WHEN 'Bottom' THEN g.away_team_id END
             ORDER BY e.start_count_seq DESC LIMIT 1
-         ) FROM player_game_fielding f
+         )) FROM ({error_credits}) f
          JOIN count c ON c.game_id=f.game_id AND c.seq=f.count_seq
-         JOIN game g ON g.id=f.game_id
-         WHERE f.game_id=?1 AND f.error_type IS NOT NULL AND f.error_type NOT IN ('','None')",
-    )?;
+         JOIN game g ON g.id=f.game_id",
+    ))?;
     for fielder in errors.query_map([game], |row| row.get::<_, Option<i64>>(0))? {
         if let Some(fielder) = fielder? {
             lines.entry(fielder).or_default().errors += 1;
@@ -125,6 +125,9 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
             UNION SELECT count_seq FROM player_game_batting WHERE game_id=?1
             UNION SELECT count_seq FROM player_game_running WHERE game_id=?1
             UNION SELECT count_seq FROM player_game_pitching WHERE game_id=?1
+         ), errors AS MATERIALIZED (
+            SELECT count_seq, SUM(runs_scored_on_error) AS runs
+            FROM ({error_credits}) GROUP BY count_seq
          ), running AS (
             SELECT *,
                 ROW_NUMBER() OVER(PARTITION BY count_seq ORDER BY seq DESC) AS last
@@ -135,11 +138,10 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
                 s.target_runner_id,s.ruling,s.runner_1st_id,s.runner_2nd_id,s.runner_3rd_id,
                 first.target_runner_id,first.ruling,p.actual_location_x,p.actual_location_y,
                 COALESCE(p.pitcher_id,b.pitcher_id),c.out,
-                EXISTS(SELECT 1 FROM player_game_fielding f WHERE f.game_id=?1 AND f.count_seq=k.seq
-                       AND f.error_type IS NOT NULL AND f.error_type NOT IN ('','None')),
-                {blocked}, {passed}
+                errors.count_seq IS NOT NULL, {blocked}, {passed}, COALESCE(errors.runs, 0)
          FROM pitch k
          LEFT JOIN counts c ON c.seq=k.seq
+         LEFT JOIN errors ON errors.count_seq=k.seq
          LEFT JOIN player_game_batting b ON b.game_id=?1 AND b.count_seq=k.seq
          LEFT JOIN player_game_pitching p ON p.game_id=?1 AND p.count_seq=k.seq
          LEFT JOIN running r ON r.count_seq=k.seq AND r.last=1
@@ -268,7 +270,7 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
                 && (hit
                     || matches!(
                         result,
-                        "Strikeout" | "Out" | "FieldersChoice" | "DoublePlay"
+                        "Strikeout" | "Out" | "FieldersChoice" | "ReachedOnError" | "DoublePlay"
                     ));
             if let Some(pitcher) = pitcher {
                 let replaced_runner =
@@ -307,7 +309,7 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
                 && result != "WildPitch"
                 && (!wild_ball_four || before.iter().all(Option::is_some))
             {
-                line.rbi += points;
+                line.rbi += points.saturating_sub(row.get::<_, u32>(25)?);
             }
         }
         if points > 0

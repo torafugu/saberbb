@@ -215,31 +215,11 @@ impl<'a> FieldPlayPlayResult<'a> {
     }
 
     pub fn diagnostics(&self) -> FieldingCatchDiagnostics {
-        let selected = self.result();
-        FieldingCatchDiagnostics {
-            selection_path: self.selection_path,
-            fielder_position: selected.fielder.position,
-            catch_type: selected.catch_type,
-            error_type: selected.error_type,
-            catch_time_sec: selected.catch_time_sec,
-            catch_z_m: selected.catch_z_m,
-            catch_position: Some(PolarPosition::new(
-                selected.catch_distance_m,
-                selected.catch_spray_angle_deg,
-            )),
-            waiting_time_sec: selected.waiting_time_sec,
-            first_bounce_time: selected.ball.first_bounce_time,
-            pickup: selected.pickup,
-            right_field_first_base: None,
-        }
+        self.result().diagnostics(self.selection_path)
     }
 
     pub fn result(&self) -> &FielderInterception<'a> {
-        if let Some(interception) = &self.covering_interception {
-            interception
-        } else {
-            &self.primary_interception
-        }
+        self.covering_interception.as_ref().unwrap_or(&self.primary_interception)
     }
 }
 
@@ -255,19 +235,35 @@ pub struct FielderInterception<'a> {
     pub waiting_time_sec: f64, // Time the fielder waited at the landing point (s) (>=0 means comfortable)
     pub ball: &'a BattedBall,
     pub pickup: Option<PickupTimingDiagnostics>,
+    // Ball-control time and flight state for the same attempt without the handling mistake.
+    ordinary_control: Option<(f64, bool)>,
 }
 impl<'a> FielderInterception<'a> {
+    pub(crate) fn diagnostics(&self, selection_path: FieldingSelectionPath) -> FieldingCatchDiagnostics {
+        FieldingCatchDiagnostics {
+            selection_path,
+            fielder_position: self.fielder.position,
+            catch_type: self.catch_type,
+            error_type: self.error_type,
+            catch_time_sec: self.catch_time_sec,
+            catch_z_m: self.catch_z_m,
+            catch_position: Some(PolarPosition::new(
+                self.catch_distance_m,
+                self.catch_spray_angle_deg,
+            )),
+            waiting_time_sec: self.waiting_time_sec,
+            first_bounce_time: self.ball.first_bounce_time,
+            pickup: self.pickup,
+            right_field_first_base: None,
+        }
+    }
     // Helper to check whether the play recorded an error
     pub fn is_error(&self) -> bool {
         self.error_type.is_some()
     }
 
     pub fn ball(&self) -> FieldedBall {
-        let is_fly_catch = if self.catch_type == CatchType::DirectFly {
-            true
-        } else {
-            false
-        };
+        let is_fly_catch = self.catch_type == CatchType::DirectFly && !self.is_error();
 
         FieldedBall {
             ball: self.ball.clone(),
@@ -276,6 +272,15 @@ impl<'a> FielderInterception<'a> {
             time_to_field: self.catch_time_sec,
             is_fly_catch: is_fly_catch,
         }
+    }
+
+    pub(crate) fn ordinary_ball(&self) -> Option<FieldedBall> {
+        let (time_to_field, is_fly_catch) = self.ordinary_control?;
+        Some(FieldedBall {
+            time_to_field,
+            is_fly_catch,
+            ..self.ball()
+        })
     }
 }
 
@@ -593,6 +598,7 @@ fn search_fielder_interception<'a>(
                             waiting_time_sec: 0.0,
                             ball: ball,
                             pickup: None,
+                            ordinary_control: Some((t, is_direct)),
                         });
                     } else {
                         // [Passed]: caught up but touched/deflected it behind (error confirmed)
@@ -611,6 +617,7 @@ fn search_fielder_interception<'a>(
                             waiting_time_sec: waiting_time,
                             ball: ball,
                             pickup: None,
+                            ordinary_control: Some((t, is_direct)),
                         });
                     }
                 }
@@ -636,6 +643,7 @@ fn search_fielder_interception<'a>(
                     waiting_time_sec: t - fielder_needed_time,
                     ball: ball,
                     pickup: None,
+                    ordinary_control: None,
                 });
             }
         }
@@ -826,6 +834,10 @@ pub(crate) fn evaluate_final_pickup_after<'a>(
             early.is_none() && ball.fence_impact_time.is_some() && t < ball.total_time;
         let (final_delay, error_type) =
             pickup_handling(fielder.info.catching, moving_cushion, rng_value);
+        let ordinary_control = error_type.map(|_| {
+            let (ordinary_delay, _) = pickup_handling(fielder.info.catching, moving_cushion, 1.0);
+            (t + ordinary_delay, false)
+        });
         return FielderInterception {
             fielder: fielder,
             catch_type: CatchType::FinalPickup,
@@ -836,6 +848,7 @@ pub(crate) fn evaluate_final_pickup_after<'a>(
             catch_z_m: 0.0,
             waiting_time_sec: (t - point.fielder_arrival_sec).max(0.0),
             ball: ball,
+            ordinary_control,
             pickup: Some(PickupTimingDiagnostics {
                 fielder_id: fielder.id,
                 initial_position: fielder.polar_position,
@@ -879,6 +892,7 @@ pub(crate) fn evaluate_final_pickup_after<'a>(
         catch_z_m: 0.0,
         waiting_time_sec: (pickup_time - required_arrival).max(0.0),
         ball: ball,
+        ordinary_control: None,
         pickup: Some(PickupTimingDiagnostics {
             fielder_id: fielder.id,
             initial_position: fielder.polar_position,

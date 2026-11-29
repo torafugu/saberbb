@@ -34,7 +34,7 @@ def ratio(numerator, denominator):
 
 TERMINAL_RESULTS = {
     "Strikeout", "Walk", "HitByPitch", "Single", "Double", "Triple",
-    "HomeRun", "FieldersChoice", "Out", "DoublePlay",
+    "HomeRun", "FieldersChoice", "ReachedOnError", "Out", "DoublePlay",
 }
 
 

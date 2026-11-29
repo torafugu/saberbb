@@ -257,7 +257,7 @@ mod tests {
             aim_location: BallLocation { x: 0.0, y: 0.0 },
             actual_location: BallLocation { x: 0.0, y: 0.0 },
         };
-        (game.player_battings[0], pitch)
+        (game.player_battings.into_iter().next().unwrap(), pitch)
     }
     #[test]
     fn frozen_adapter_preserves_offsets_and_mirrors_the_full_response() {
