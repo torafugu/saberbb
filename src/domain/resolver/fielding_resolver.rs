@@ -113,8 +113,23 @@ fn outfield_hit_tagup_defense_play(
 ) -> Result<(DefensePlayResult, ThrowPlan), GameError> {
     let calculator = DefenseTimeCalculator::default();
 
+    if throw_target.final_fielder_position == ctx.try_catch_fielder.position {
+        return infield_grounder_defense_play(
+            ctx,
+            &ThrowTarget {
+                cutoff_fielder_position: None,
+                ..*throw_target
+            },
+            origin,
+        );
+    }
+
     let cutoff_fielder = throw_target
         .cutoff_fielder_position
+        .filter(|position| {
+            *position != ctx.try_catch_fielder.position
+                && *position != throw_target.final_fielder_position
+        })
         .map(|position| find_fielder_by_position(ctx.fielders, position))
         .transpose()?;
 
@@ -142,7 +157,7 @@ fn outfield_hit_tagup_defense_play(
         final_fielder_id: final_player.id,
         final_fielder_position: throw_target.final_fielder_position,
         cutoff_fielder_id: cutoff_fielder_id,
-        cutoff_fielder_position: throw_target.cutoff_fielder_position,
+        cutoff_fielder_position: cutoff_fielder.map(|fielder| fielder.position),
         defense_time: defense_time,
     };
     let target = throw_target.base.polar_position();
@@ -463,6 +478,15 @@ pub struct DefensePlayResult {
     pub cutoff_fielder_id: Option<i64>,
     pub cutoff_fielder_position: Option<Position>,
     pub defense_time: f64,
+}
+
+impl DefensePlayResult {
+    pub(crate) fn putout_fielder(&self) -> FieldingCredit {
+        FieldingCredit {
+            fielder_id: self.final_fielder_id,
+            position: self.final_fielder_position,
+        }
+    }
 }
 
 pub fn evaluate_base_stealing(
@@ -1422,31 +1446,31 @@ mod tests {
 
         let mut rng = fixed_rng();
 
-        let result = evaluate_defense_play(&ctx, &mut *rng).unwrap();
-        let throw_distance =
+        let (result, throws) = evaluate_defense_play_from(&ctx, &mut *rng, None, None).unwrap();
+        let running_distance =
             calculate_polar_distance(&catch_position, &Base::First.polar_position());
-        let expected_defense_time = fielded_ball.time_to_field
-            + (first_baseman.info.prep_time + (throw_distance / first_baseman.info.throw_speed))
-                .min(throw_distance / first_baseman.info.running_speed);
+        let expected_defense_time =
+            fielded_ball.time_to_field + running_distance / first_baseman.info.running_speed;
 
         assert_eq!(result.time_to_field, 0.8);
         assert_eq!(result.throw_target_base, Base::First);
         assert_eq!(result.play_type, PlayType::ForcePlay);
         assert_eq!(result.final_fielder_position, Position::FB);
         assert_eq!(result.cutoff_fielder_position, None);
+        assert!(throws.iter().all(Option::is_none));
         assert_near(result.defense_time, expected_defense_time);
 
         let recovery_position = PolarPosition::new(25.0, 40.0);
-        let (recovery, _) =
+        let (recovery, throws) =
             evaluate_defense_play_from(&ctx, &mut *fixed_rng(), None, Some(recovery_position))
                 .unwrap();
         let recovery_distance =
             calculate_polar_distance(&recovery_position, &Base::First.polar_position());
-        let expected_recovery_time = fielded_ball.time_to_field
-            + (first_baseman.info.prep_time + (recovery_distance / first_baseman.info.throw_speed))
-                .min(recovery_distance / first_baseman.info.running_speed);
+        let expected_recovery_time =
+            fielded_ball.time_to_field + recovery_distance / first_baseman.info.running_speed;
         assert_eq!(recovery.play_type, result.play_type);
         assert_eq!(recovery.throw_target_base, result.throw_target_base);
+        assert!(throws.iter().all(Option::is_none));
         assert_near(recovery.defense_time, expected_recovery_time);
     }
 

@@ -54,7 +54,7 @@ pub use contact_first_ev_audit::{
 mod count_intent_audit;
 pub use count_intent_audit::{CountIntentSwing, with_count_intent_audit};
 mod fielding_scoring;
-use fielding_scoring::{PlayOutcome, ThrowMisplay};
+use fielding_scoring::{DefenseMisplay, PlayOutcome};
 mod intent_aim_audit;
 pub use intent_aim_audit::{
     IntentAimOffsets, IntentAimPlay, IntentAimSwing, LineDriveAttackTimingTrial,
@@ -568,7 +568,7 @@ pub struct GameState {
 struct DoublePlayAttempt {
     ordinary: DoublePlayRunnerAdvanceResult,
     actual: DoublePlayRunnerAdvanceResult,
-    stray: Option<ThrowMisplay>,
+    misplay: Option<DefenseMisplay>,
 }
 
 impl GameState {
@@ -930,7 +930,7 @@ impl GameState {
 
         let mut point = 0;
         let mut tag_up_throw = None;
-        let mut throw_misplay = None;
+        let mut tag_up_misplay = None;
 
         if ctx.fielded_ball.fielded_by.is_outfielder() && self.inning_state.allows_tagup() {
             info!("Fly catch out, Tag-up.");
@@ -938,13 +938,17 @@ impl GameState {
             let before = &self.inning_state.runners;
             let ordinary = before.after_tagup(&defense_play_result)?;
             let mut runner_advance_result = ordinary;
-            if let Some(stray) =
-                ThrowMisplay::sample(throws.into_iter().flatten(), self.rng.as_mut())
-            {
-                defense_play_result.defense_time += stray.delay_sec;
+            if let Some(misplay) = DefenseMisplay::sample(
+                throws,
+                ordinary.ruling,
+                defense_play_result.play_type,
+                defense_play_result.putout_fielder(),
+                self.rng.as_mut(),
+            ) {
+                defense_play_result.defense_time += misplay.delay_sec();
                 runner_advance_result = before.after_tagup(&defense_play_result)?;
-                if self.inning_state.out + u8::from(runner_advance_result.ruling == Ruling::Out)
-                    < MAX_OUT
+                if misplay.ball_is_loose()
+                    && self.inning_state.out + u8::from(runner_advance_result.ruling == Ruling::Out) < MAX_OUT
                 {
                     runner_advance_result.runs_scored += before.advance_on_loose_throw(
                         &mut runner_advance_result.unsaved_runners,
@@ -954,7 +958,7 @@ impl GameState {
                         RL::Right, // The batter is already out.
                     )?;
                 }
-                throw_misplay = Some(stray.score(
+                tag_up_misplay = Some(misplay.score(
                     before,
                     self.inning_state.out,
                     PlayOutcome::in_play(&ordinary, None),
@@ -990,7 +994,7 @@ impl GameState {
                 tag_up_throw = Some(&defense_play_result);
             }
             if runner_advance_result.ruling == Ruling::Safe
-                || (throw_misplay.is_some() && self.inning_state.out < MAX_OUT)
+                || (tag_up_misplay.is_some() && self.inning_state.out < MAX_OUT)
             {
                 point += runner_advance_result.runs_scored;
             }
@@ -1022,7 +1026,7 @@ impl GameState {
             .player_battings
             .last_mut()
             .unwrap()
-            .fielding_misplays = throw_misplay.map(|misplay| vec![misplay]);
+            .fielding_misplays = tag_up_misplay.map(|misplay| vec![misplay]);
         self.add_count(point);
         self.finish_plate_appearance();
 
@@ -1246,16 +1250,24 @@ impl GameState {
                 &defense_play_result.throw_target_base.polar_position(),
                 &double_play_defense_play_result.throw_target_base.polar_position(),
             );
-            let stray = ThrowMisplay::sample([leg], self.rng.as_mut());
+            let misplay = DefenseMisplay::sample(
+                [Some(leg), None],
+                ordinary.ruling,
+                PlayType::ForcePlay,
+                leg.receiver,
+                self.rng.as_mut(),
+            );
             let mut actual = ordinary.clone();
-            if let Some(stray) = stray {
-                double_play_defense_play_result.defense_time += stray.delay_sec;
+            if let Some(misplay) = misplay {
+                double_play_defense_play_result.defense_time += misplay.delay_sec();
                 actual = runners.after_double_play(
                     &double_play_defense_play_result,
                     runner_advance_result,
                     batting_side,
                 )?;
-                if self.inning_state.out + u8::from(actual.ruling == Ruling::Out) < MAX_OUT {
+                if misplay.ball_is_loose()
+                    && self.inning_state.out + u8::from(actual.ruling == Ruling::Out) < MAX_OUT
+                {
                     actual.runs_scored = runners.advance_on_loose_throw(
                         &mut actual.unsaved_runners,
                         ordinary.unsaved_runners,
@@ -1276,7 +1288,7 @@ impl GameState {
             Ok(Some(DoublePlayAttempt {
                 ordinary,
                 actual,
-                stray,
+                misplay,
             }))
         } else {
             Ok(None)
@@ -2030,17 +2042,32 @@ impl GameState {
             defense_play_result = defense;
             ordinary_first = advance;
         }
-        let stray = ThrowMisplay::sample(throws.into_iter().flatten(), self.rng.as_mut());
+        let first_misplay = DefenseMisplay::sample(
+            throws,
+            ordinary_first.ruling,
+            defense_play_result.play_type,
+            defense_play_result.putout_fielder(),
+            self.rng.as_mut(),
+        );
         let mut runner_advance_result = ordinary_first;
-        if let Some(stray) = stray {
-            defense_play_result.defense_time += stray.delay_sec;
+        if let Some(misplay) = first_misplay {
+            let clean_defense_time = defense_play_result.defense_time;
+            defense_play_result.defense_time += misplay.delay_sec();
             runner_advance_result = if was_right_field_first {
                 ctx.runners
                     .after_infield_grounder(&defense_play_result, batting_side)?
+            } else if !misplay.ball_is_loose() && ctx.fielded_ball.fielded_by.is_outfielder() {
+                ctx.runners.after_outfield_hit_with_plan_time(
+                    &defense_play_result,
+                    batting_side,
+                    clean_defense_time,
+                )?
             } else {
                 Self::advance_batted_ball(&ctx, ctx.runners, &defense_play_result, batting_side)?
             };
-            if outs_before + u8::from(runner_advance_result.ruling == Ruling::Out) < MAX_OUT {
+            if misplay.ball_is_loose()
+                && outs_before + u8::from(runner_advance_result.ruling == Ruling::Out) < MAX_OUT
+            {
                 runner_advance_result.runs_scored += ctx.runners.advance_on_loose_throw(
                     &mut runner_advance_result.unsaved_runners,
                     ordinary_first.unsaved_runners,
@@ -2114,7 +2141,7 @@ impl GameState {
         }
         let second_play = if ctx.fielded_ball.fielded_by.is_infielder()
             && self.inning_state.can_double_play()
-            && stray.is_none()
+            && first_misplay.is_none()
         {
             self.try_double_play(
                 &ctx,
@@ -2145,8 +2172,8 @@ impl GameState {
             replay_rng.as_deref(),
             ordinary,
         );
-        let throw_misplay = if let Some(stray) = stray {
-            Some(stray.score(
+        let defense_misplay = if let Some(misplay) = first_misplay {
+            Some(misplay.score(
                 ctx.runners,
                 outs_before,
                 ordinary,
@@ -2156,8 +2183,8 @@ impl GameState {
             ))
         } else {
             second_play.as_ref().and_then(|play| {
-                play.stray.map(|stray| {
-                    stray.score(
+                play.misplay.map(|misplay| {
+                    misplay.score(
                         ctx.runners,
                         outs_before,
                         ordinary,
@@ -2173,7 +2200,7 @@ impl GameState {
         } else {
             graded_ordinary
         };
-        if let Some(misplay) = throw_misplay {
+        if let Some(misplay) = defense_misplay {
             if graded_ordinary == ordinary.batting_result
                 && let Some(effect) = &misplay.error
                 && !effect.prevented_double_play

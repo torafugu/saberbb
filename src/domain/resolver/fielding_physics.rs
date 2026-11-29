@@ -123,6 +123,8 @@ pub enum FieldError {
     Passed, // Ball gets by / tunneled (slips behind, transitions to covering play)
     Throwing,
     Receiving,
+    MissedBaseTouch,
+    MissedTag,
 }
 
 /// Diagnostics of the actual search prefix, ending at the first interception or exhaustion.

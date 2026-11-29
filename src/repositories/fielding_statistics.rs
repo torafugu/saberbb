@@ -1,4 +1,4 @@
-use super::fielding_scoring::{error_credits_sql, has_column, receiving_assists_sql};
+use super::fielding_scoring::{error_assists_sql, error_credits_sql, has_column};
 use crate::domain::shared::player::Position;
 use rusqlite::{Connection, named_params};
 
@@ -25,7 +25,7 @@ pub(super) fn load(
 ) -> rusqlite::Result<Vec<FieldingStats>> {
     let games = "f.game_id IN (SELECT id FROM selected_games)";
     let errors = error_credits_sql(conn, games)?;
-    let receiving_assists = receiving_assists_sql(conn, games)?;
+    let error_assists = error_assists_sql(conn, games)?;
     let has_passed_ball = if has_column(conn, "player_game_batting", "catcher_passed_ball")? {
         "b.catcher_passed_ball = 1"
     } else {
@@ -33,7 +33,7 @@ pub(super) fn load(
     };
     let sql = include_str!("../../sql/fielding_statistics.sql")
         .replace("{error_credits}", &errors)
-        .replace("{receiving_assists}", &receiving_assists)
+        .replace("{error_assists}", &error_assists)
         .replace("{has_passed_ball}", has_passed_ball);
     conn.prepare(&sql)?
         .query_map(
@@ -211,6 +211,22 @@ mod tests {
         assert_eq!(
             rows(2026, 2, 2, Some(Position::SS)),
             [row("Short", [1, 1, 1, 1, 0, 0])]
+        );
+
+        // A late retry at the base loses the same out and retains the assist.
+        conn.execute(
+            "UPDATE player_game_batting SET fielding_misplays =
+                REPLACE(fielding_misplays, 'Receiving', 'MissedBaseTouch') WHERE count_seq = 6",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            rows(2026, 2, 2, Some(Position::SB)),
+            [row("Second", [1, 1, 1, 0, 0, 0])]
+        );
+        assert_eq!(
+            rows(2026, 2, 2, Some(Position::FB)),
+            [row("First", [1, 0, 0, 1, 0, 0])]
         );
 
         conn.execute_batch(
