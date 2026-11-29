@@ -231,9 +231,9 @@ impl GameState {
         }
         let (_, result) =
             Self::resolve_ball_in_play(rng.as_mut(), before, &ctx, batting_side, diagnostics)?;
-        let result = self
-            .try_right_field_first(&ctx, batting_side, diagnostics, &result)?
-            .map_or(result, |(_, result)| result);
+        let result =
+            Self::right_field_first_outcome(&ctx, batting_side, diagnostics, &result, outs_before)?
+                .map_or(result, |(_, result)| result);
         Ok(Some(PlayOutcome::in_play(&result, None)))
     }
 

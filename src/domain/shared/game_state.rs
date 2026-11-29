@@ -1074,9 +1074,25 @@ impl GameState {
         diagnostics: FieldingCatchDiagnostics,
         original: &RunnerAdvanceResult,
     ) -> Result<Option<(DefensePlayResult, RunnerAdvanceResult)>, GameError> {
-        let Some(outs) = RIGHT_FIELD_FIRST_OUTS.get() else {
+        let result = Self::right_field_first_outcome(
+            ctx, batting_side, diagnostics, original, self.inning_state.out,
+        )?;
+        if result.is_some() {
+            RIGHT_FIELD_FIRST_OUTS.set(RIGHT_FIELD_FIRST_OUTS.get().map(|outs| outs + 1));
+        }
+        Ok(result)
+    }
+
+    fn right_field_first_outcome(
+        ctx: &PlayContext,
+        batting_side: RL,
+        diagnostics: FieldingCatchDiagnostics,
+        original: &RunnerAdvanceResult,
+        outs_before: u8,
+    ) -> Result<Option<(DefensePlayResult, RunnerAdvanceResult)>, GameError> {
+        if RIGHT_FIELD_FIRST_OUTS.get().is_none() {
             return Ok(None);
-        };
+        }
         let ball = &ctx.fielded_ball.ball;
         if original.batting_result != BattingResult::Single
             || original.target_runner.is_some()
@@ -1101,7 +1117,7 @@ impl GameState {
         else {
             return Ok(None);
         };
-        let runners = &self.inning_state.runners;
+        let runners = ctx.runners;
         let runner = runners.batter_runner_time_to(Base::First, true, batting_side)?;
         let defense_time = ball_arrival.max(ready + cover_duration);
         if !runner.is_finite() || defense_time > runner - RIGHT_FIELD_FIRST_MIN_MARGIN_SEC {
@@ -1119,11 +1135,10 @@ impl GameState {
         };
         let mut advance = runners.after_infield_grounder(&defense, batting_side)?;
         // A batter-runner putout at first for the third out cancels scoring.
-        if self.inning_state.out + 1 >= MAX_OUT {
+        if outs_before + 1 >= MAX_OUT {
             advance.runs_scored = 0;
             advance.unsaved_runners = RunnersUnsaved::default();
         }
-        RIGHT_FIELD_FIRST_OUTS.set(Some(outs + 1));
         Ok(Some((defense, advance)))
     }
 
@@ -2490,6 +2505,12 @@ mod tests {
         let (result, count) = with_right_field_first_trial(|| trial(diagnostics, original));
         let (defense, advance) = result.unwrap();
         assert_eq!(count, 1);
+        let (replay, count) = with_right_field_first_trial(|| {
+            GameState::right_field_first_outcome(&ctx, RL::Right, diagnostics, &original, 2)
+                .unwrap()
+        });
+        assert_eq!(replay.unwrap().1.ruling, Ruling::Out);
+        assert_eq!(count, 0);
         assert_eq!(defense.throw_target_base, Base::First);
         assert_eq!(defense.final_fielder_id, fielders[1].id);
         assert_eq!(advance.target_runner.unwrap().id, 99);
