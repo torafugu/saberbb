@@ -1108,7 +1108,8 @@ impl GameState {
         {
             return plan_infield_grounder(ctx, outs_before, batting_side, rng);
         }
-        let recovery_position = (catch_diagnostics.selection_path == FieldingSelectionPath::Covering)
+        let recovery_position = (catch_diagnostics.selection_path
+            == FieldingSelectionPath::Covering)
             .then_some(ctx.fielded_ball.catch_position);
         let (defense_play_result, throws) =
             evaluate_defense_play_from(ctx, rng, pickup_position, recovery_position)?;
