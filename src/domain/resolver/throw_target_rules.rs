@@ -32,7 +32,7 @@ pub const INFIELD_GROUNDER_RULES: &[ThrowRule] = &[
         name: "shallow_grounder_throw_home_touch",
         applies: |ctx| {
             ctx.runners.has_runner_on(Base::Third)
-                && ctx.fielded_ball.ball.distance() <= SHALLOW_INFIELD_DISTANCE
+                && ctx.fielded_ball.catch_position.distance <= SHALLOW_INFIELD_DISTANCE
         },
         target: |_| ThrowTargetPlan {
             base: Base::Home,
@@ -58,7 +58,7 @@ pub const INFIELD_GROUNDER_RULES: &[ThrowRule] = &[
         name: "infield_in_force_first",
         applies: |ctx| {
             ctx.runners.has_runner_on(Base::First)
-                && ctx.fielded_ball.ball.distance() <= SHALLOW_INFIELD_DISTANCE
+                && ctx.fielded_ball.catch_position.distance <= SHALLOW_INFIELD_DISTANCE
                 && matches!(
                     ctx.try_catch_fielder.position,
                     Position::P | Position::C | Position::FB | Position::TB

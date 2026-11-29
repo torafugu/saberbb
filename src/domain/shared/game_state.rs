@@ -16,7 +16,8 @@ use crate::domain::resolver::fielding_physics::{
 };
 use crate::domain::resolver::fielding_resolver::{
     DefensePlayResult, PlayContext, PlayType, ThrowLeg, ThrowPlan, evaluate_base_stealing,
-    evaluate_defense_play_from, evaluate_double_play, find_fielder_by_position, process_fielding,
+    evaluate_defense_play_from, evaluate_double_play, find_fielder_by_position, plan_infield_grounder,
+    process_fielding,
 };
 use crate::domain::resolver::fielding_timing::DefenseTimeCalculator;
 use crate::domain::resolver::pitching_resolver::{
@@ -1097,9 +1098,16 @@ impl GameState {
         runners: &RunnersOnBase,
         ctx: &PlayContext,
         batting_side: RL,
+        outs_before: u8,
         catch_diagnostics: FieldingCatchDiagnostics,
     ) -> Result<(DefensePlayResult, RunnerAdvanceResult, ThrowPlan), GameError> {
         let pickup_position = catch_diagnostics.pre_fence_pickup_position(&ctx.fielded_ball.ball);
+        if ctx.fielded_ball.fielded_by.is_infielder()
+            && !ctx.fielded_ball.is_fly_catch
+            && pickup_position.is_none()
+        {
+            return plan_infield_grounder(ctx, outs_before, batting_side, rng);
+        }
         let recovery_position = (catch_diagnostics.selection_path == FieldingSelectionPath::Covering)
             .then_some(ctx.fielded_ball.catch_position);
         let (defense_play_result, throws) =
@@ -2031,6 +2039,7 @@ impl GameState {
             &self.inning_state.runners,
             &ctx,
             batting_side,
+            outs_before,
             catch_diagnostics,
         )?;
         let right_field_first =

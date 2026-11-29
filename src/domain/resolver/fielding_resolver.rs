@@ -1,5 +1,5 @@
 use super::fielding_config::*;
-use super::running_resolver::RunnersOnBase;
+use super::running_resolver::{RunnerAdvanceResult, RunnersOnBase};
 use super::throw_target_rules::*;
 use crate::domain::random_provider::RandomProvider;
 use crate::domain::resolver::fielding_physics::{
@@ -9,9 +9,9 @@ use crate::domain::resolver::fielding_physics::{
 };
 use crate::domain::resolver::fielding_timing::DefenseTimeCalculator;
 use crate::domain::shared::ball::{BattedBall, FieldedBall};
-use crate::domain::shared::game_state::{ActiveFielder, GameError};
+use crate::domain::shared::game_state::{ActiveFielder, GameError, Ruling};
 use crate::domain::shared::game_stats::FieldingCredit;
-use crate::domain::shared::player::{CatcherInfo, PitcherInfo, Position};
+use crate::domain::shared::player::{CatcherInfo, PitcherInfo, Position, RL};
 use crate::domain::shared::stadium::Base;
 use crate::domain::util::{PolarPosition, calculate_polar_distance};
 use crate::t;
@@ -103,6 +103,65 @@ fn infield_grounder_defense_play(
         None,
     ];
     Ok((defense_play_result, plan))
+}
+
+pub(crate) fn plan_infield_grounder(
+    ctx: &PlayContext,
+    outs_before: u8,
+    batting_side: RL,
+    rng: &mut dyn RandomProvider,
+) -> Result<(DefensePlayResult, RunnerAdvanceResult, ThrowPlan), GameError> {
+    let origin = ctx.fielded_ball.catch_position;
+    let evaluate = |target: &ThrowTarget| {
+        let (defense, throws) = infield_grounder_defense_play(ctx, target, &origin)?;
+        let advance = ctx.runners.after_infield_grounder(&defense, batting_side)?;
+        Ok::<_, GameError>((defense, advance, throws))
+    };
+    let preferred = judge_infield_grounder_throw_target(ctx, rng);
+    if outs_before >= 2 || !ctx.runners.has_runner_on(Base::First) {
+        return evaluate(&preferred);
+    }
+
+    let force = |base, final_fielder_position| ThrowTarget {
+        base,
+        play_type: PlayType::ForcePlay,
+        final_fielder_position,
+        cutoff_fielder_position: None,
+    };
+    let fielder = ctx.try_catch_fielder.position;
+    let cover_first = if fielder == Position::FB {
+        Position::P
+    } else {
+        Position::FB
+    };
+    let cover_second = match fielder {
+        Position::SS | Position::TB => Position::SB,
+        Position::SB | Position::FB => Position::SS,
+        _ if preferred.base == Base::Second => preferred.final_fielder_position,
+        _ if origin.angle > 0.0 => Position::SS,
+        _ => Position::SB,
+    };
+    let first = evaluate(&force(Base::First, cover_first))?;
+    let second = evaluate(&force(Base::Second, cover_second))?;
+    if second.1.ruling == Ruling::Out
+        && let Some(relay) = evaluate_double_play(ctx, &second.0, rng)?
+        && ctx.runners.after_double_play(&relay, &second.1, batting_side)?.ruling == Ruling::Out
+    {
+        return Ok(second);
+    }
+
+    // Preserve an available out on the lead runner when the relay cannot beat the batter.
+    if matches!(preferred.base, Base::Third | Base::Home) {
+        let lead = evaluate(&preferred)?;
+        if lead.1.ruling == Ruling::Out {
+            return Ok(lead);
+        }
+    }
+    Ok(if second.1.ruling == Ruling::Out && second.1.time_difference < first.1.time_difference {
+        second
+    } else {
+        first
+    })
 }
 
 fn outfield_hit_tagup_defense_play(
@@ -778,6 +837,40 @@ mod tests {
             runner_1st: runner_1st_speed.map(runner),
             runner_2nd: runner_2nd_speed.map(runner),
             runner_3rd: runner_3rd_speed.map(runner),
+        }
+    }
+
+    #[test]
+    fn infield_grounder_uses_the_pickup_point_to_choose_between_two_outs_and_one() {
+        let mut runners = runners_on_base(Some(8.8), None, None);
+        runners.batter_runner.as_mut().unwrap().skills.speed = 5.5;
+        let fielders = default_fielders();
+        let third_baseman = find_fielder_by_position(&fielders, Position::TB).unwrap();
+        let grounder = ball(TrajectoryType::Grounder, 80.0, -29.0, 4.0, 95.0, -5.0);
+        let mut fielded = fielded_ball(grounder, Position::TB, 0.8, false);
+        fielded.catch_position = PolarPosition::new(33.0, -31.0);
+
+        for (outs_before, control_time, expected_base) in [
+            (0, 0.8, Base::Second),
+            (1, 0.8, Base::Second),
+            (2, 0.8, Base::First),
+            (1, 3.1, Base::First),
+        ] {
+            fielded.time_to_field = control_time;
+            let ctx = PlayContext {
+                runners: &runners,
+                fielders: &fielders,
+                try_catch_fielder: third_baseman,
+                fielded_ball: &fielded,
+            };
+            let (defense, advance, throws) =
+                plan_infield_grounder(&ctx, outs_before, RL::Left, &mut *fixed_rng()).unwrap();
+            assert_eq!(defense.throw_target_base, expected_base);
+            assert_eq!(advance.ruling, Ruling::Out);
+            assert_near(
+                throws[0].unwrap().distance_m,
+                calculate_polar_distance(&fielded.catch_position, &expected_base.polar_position()),
+            );
         }
     }
 
