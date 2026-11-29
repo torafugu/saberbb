@@ -76,21 +76,34 @@ pub(super) struct ThrowMisplay {
     leg: ThrowLeg,
     kind: FieldError,
     previous_thrower: Option<FieldingCredit>,
+    preparation_margin_sec: Option<f64>,
     pub delay_sec: f64,
+}
+
+fn throwing_error_probability(leg: ThrowLeg, preparation_margin_sec: Option<f64>) -> f64 {
+    let distance_risk = 0.002 + 0.00015 * leg.distance_m.clamp(0.0, 100.0);
+    let pressure = preparation_margin_sec.map_or(0.0, |margin| {
+        let window = (0.65 * leg.thrower_prep_sec).clamp(0.15, 0.65);
+        // The throw is most rushed near a runner's deadline. With time to spare,
+        // or once the out is clearly beyond reach, a fielder can use a normal release.
+        (1.0 - margin.abs() / window).clamp(0.0, 1.0)
+    });
+    distance_risk * (1.0 + 1.5 * pressure)
 }
 
 impl ThrowMisplay {
     // A clean throw leaves a uniform draw for the putout attempt at the end of the chain.
     fn sample(
         legs: impl IntoIterator<Item = ThrowLeg>,
+        preparation_margin_sec: Option<f64>,
         rng: &mut dyn RandomProvider,
     ) -> Result<Option<f64>, Self> {
+        let preparation_margin_sec = preparation_margin_sec.filter(|margin| margin.is_finite());
         let mut previous_thrower = None;
         let mut clean_draw = None;
         for leg in legs {
-            // Distance drives the initial model independently of arm strength.
             let distance = leg.distance_m.clamp(0.0, 100.0);
-            let throwing = 0.002 + 0.00015 * distance;
+            let throwing = throwing_error_probability(leg, preparation_margin_sec);
             let draw = rng.random();
             let (kind, delay_sec) = if draw < throwing {
                 // Recovery includes collecting the loose ball and completing the play.
@@ -115,6 +128,7 @@ impl ThrowMisplay {
                 kind,
                 delay_sec,
                 previous_thrower,
+                preparation_margin_sec,
             });
         }
         Ok(clean_draw)
@@ -160,6 +174,7 @@ impl ThrowMisplay {
                 distance_m: self.leg.distance_m,
                 recovery_delay_sec: self.delay_sec,
                 target_base: target,
+                preparation_margin_sec: self.preparation_margin_sec,
                 thrower: receiving.then_some(self.leg.thrower),
             }),
             touch: None,
@@ -184,12 +199,14 @@ impl DefenseMisplay {
         ruling: Ruling,
         play_type: PlayType,
         fielder: FieldingCredit,
+        preparation_margin_sec: Option<f64>,
         rng: &mut dyn RandomProvider,
     ) -> Option<Self> {
-        let clean_draw = match ThrowMisplay::sample(throws.into_iter().flatten(), rng) {
-            Ok(draw) => draw,
-            Err(misplay) => return Some(Self::Throw(misplay)),
-        };
+        let clean_draw =
+            match ThrowMisplay::sample(throws.into_iter().flatten(), preparation_margin_sec, rng) {
+                Ok(draw) => draw,
+                Err(misplay) => return Some(Self::Throw(misplay)),
+            };
         let (kind, probability, retry_min, retry_span) = match (ruling, play_type) {
             (Ruling::Out, PlayType::ForcePlay) => (FieldError::MissedBaseTouch, 0.0015, 0.20, 0.50),
             (Ruling::Out, PlayType::TouchPlay) => (FieldError::MissedTag, 0.0040, 0.25, 0.80),
@@ -640,6 +657,32 @@ mod tests {
     }
 
     #[test]
+    fn tight_runner_deadlines_raise_throwing_risk_at_the_same_distance() {
+        let leg = ThrowLeg {
+            thrower: FieldingCredit {
+                fielder_id: 5,
+                position: Position::TB,
+            },
+            receiver: FieldingCredit {
+                fielder_id: 3,
+                position: Position::FB,
+            },
+            receiver_catching: 1.0,
+            distance_m: 34.0,
+            thrower_prep_sec: 0.60,
+        };
+        for margin in [None, Some(f64::NAN), Some(0.55), Some(-0.55)] {
+            assert!(ThrowMisplay::sample([leg], margin, &mut FixedRng::new(0.012)).is_ok());
+        }
+        for margin in [0.05, -0.05] {
+            let miss =
+                ThrowMisplay::sample([leg], Some(margin), &mut FixedRng::new(0.012)).unwrap_err();
+            assert_eq!(miss.kind, FieldError::Throwing);
+            assert_eq!(miss.preparation_margin_sec, Some(margin));
+        }
+    }
+
+    #[test]
     fn a_relay_error_is_charged_to_the_leg_that_missed() {
         let right = FieldingCredit {
             fielder_id: 5,
@@ -659,20 +702,22 @@ mod tests {
                 receiver: short,
                 receiver_catching: 1.0,
                 distance_m: 15.0,
+                thrower_prep_sec: 0.60,
             },
             ThrowLeg {
                 thrower: short,
                 receiver: catcher,
                 receiver_catching: 1.0,
                 distance_m: 40.0,
+                thrower_prep_sec: 0.60,
             },
         ];
-        let miss = ThrowMisplay::sample(legs, &mut FixedRng::new(0.006)).unwrap_err();
+        let miss = ThrowMisplay::sample(legs, None, &mut FixedRng::new(0.006)).unwrap_err();
         assert_eq!(miss.kind, FieldError::Throwing);
         assert_eq!(miss.leg.thrower, short);
         assert!(miss.delay_sec > 0.0);
         assert!(matches!(
-            ThrowMisplay::sample([], &mut FixedRng::new(0.0)),
+            ThrowMisplay::sample([], None, &mut FixedRng::new(0.0)),
             Ok(None)
         ));
 
@@ -697,7 +742,7 @@ mod tests {
             (0.0045, short, vec![right]),
             (0.0085, catcher, vec![right, short]),
         ] {
-            let drop = ThrowMisplay::sample(legs, &mut FixedRng::new(draw)).unwrap_err();
+            let drop = ThrowMisplay::sample(legs, None, &mut FixedRng::new(draw)).unwrap_err();
             let misplay = drop.score(&before, 1, clean, safe, Base::Home, false);
             assert_eq!(misplay.kind, FieldError::Receiving);
             assert_eq!(misplay.fielder_id, receiver.fielder_id);
@@ -734,9 +779,11 @@ mod tests {
                 },
                 receiver_catching: 1.0,
                 distance_m: 27.4,
+                thrower_prep_sec: 0.60,
             },
             kind: FieldError::Throwing,
             previous_thrower: None,
+            preparation_margin_sec: None,
             delay_sec: 2.0,
         };
         let at_first = PlayOutcome {
@@ -788,6 +835,7 @@ mod tests {
             Ruling::Out,
             PlayType::ForcePlay,
             miss.leg.receiver,
+            None,
             &mut FixedRng::new(0.0076),
         )
         .unwrap();
@@ -820,6 +868,7 @@ mod tests {
                 ruling,
                 PlayType::TouchPlay,
                 fielder,
+                None,
                 &mut FixedRng::new(0.0),
             )
         };

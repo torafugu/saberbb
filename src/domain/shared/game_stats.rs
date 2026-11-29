@@ -325,6 +325,9 @@ pub struct ThrowMisplayDetails {
     pub distance_m: f64,
     pub recovery_delay_sec: f64,
     pub target_base: Base,
+    /// Time left after a normally prepared, accurate defensive play would arrive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preparation_margin_sec: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thrower: Option<FieldingCredit>,
 }
