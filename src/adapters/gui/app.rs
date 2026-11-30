@@ -33,6 +33,9 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
     let mut games_season = use_signal(|| catalog.seasons.first().copied().unwrap_or(0));
     let mut games_query = use_signal(String::new);
     let mut games_page = use_signal(|| 0usize);
+    // The selected game lives here so its back button can render in the header
+    // row and the Games filters can be hidden while the detail is open.
+    let mut selected_game = use_signal(|| None::<u32>);
     // Each statistics screen remembers its season and starts on the
     // latest processed season, matching the Games list. 0 keeps the career total.
     let stats_default_season = catalog.seasons.last().copied().unwrap_or(0);
@@ -73,7 +76,7 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
             nav {
                 for (i,label) in headings.iter().enumerate() {
                     button { id:format!("nav-{i}"), class:if view()==i as u8 {"nav-item selected"} else {"nav-item"},
-                        onclick:move |_|view.set(i as u8), strong {"{label}"} }
+                        onclick:move |_|{view.set(i as u8);selected_game.set(None);}, strong {"{label}"} }
                 }
             }
         }
@@ -83,7 +86,11 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
                 if view()==6 { super::locale::LanguageSwitch {disabled:busy} }
                 button {id:format!("refresh"),class:"refresh",disabled:busy,onclick:move |_|onrefresh.call(()),{tr("↻ 再読み込み")}} }
             if busy { button {class:"job-banner",onclick:move |_|view.set(6),{tr("管理処理を実行中… 進捗を見る")}} }
-            if view()!=6 {
+            if view()==0 && selected_game().is_some() {
+                div { class:"filters",
+                    button {id:"back-to-games",class:"back-button",onclick:move |_|selected_game.set(None),{tr("← 一覧へ")}}
+                }
+            } else if view()!=6 {
             div { class: if view() == 4 { "filters fielding-filters" } else { "filters" },
                 if view()==0 { label { {tr("シーズン")} select { id:format!("season-filter"), value:games_season().to_string(), onchange:move |e|{games_season.set(e.value().parse().unwrap_or(0));games_page.set(0);},
                     if catalog.seasons.is_empty() { option {value:"0",{tr("完了試合なし")}} }
@@ -133,6 +140,7 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
                 0 => rsx!{ Games {
                     key:"games-{league()}-{team()}-{refresh}", catalog:catalog.clone(), league:league(), team:team(), refresh,
                     season:games_season(), query:games_query(), page:games_page(),
+                    selected:selected_game(), onselect:move |next|selected_game.set(next),
                     onpage:move |next|games_page.set(next),
                 } },
                 1..=4 => rsx!{ Statistics {

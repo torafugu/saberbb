@@ -15,6 +15,7 @@ pub(super) fn DataTable(
     #[props(default = true)] interactive: bool,
     #[props(default = true)] searchable: bool,
     #[props(default = true)] paginated: bool,
+    #[props(default = true)] show_heading: bool,
     #[props(default)] initial_sort: Option<(usize, bool)>,
     #[props(default)] empty_message: Option<&'static str>,
 ) -> Element {
@@ -38,11 +39,13 @@ pub(super) fn DataTable(
     let visible = rows.iter().skip(if interactive && paginated {current*100} else {0}).take(if interactive && paginated {100} else {usize::MAX});
     rsx! {
         section { class: if data.title=="順位表" {"panel data-panel standings-panel"}else{"panel data-panel"},
-            div { class: "section-heading",
-                h3 { {tr(&data.title)} }
-                if interactive && searchable {
-                    input { id:format!("table-search"), r#type: "search", aria_label: tr("表を検索"), placeholder: tr("選手・チームを検索…"), value: search,
-                        oninput: move |e| { search.set(e.value()); page.set(0); } }
+            if show_heading {
+                div { class: "section-heading",
+                    h3 { {tr(&data.title)} }
+                    if interactive && searchable {
+                        input { id:format!("table-search"), r#type: "search", aria_label: tr("表を検索"), placeholder: tr("選手・チームを検索…"), value: search,
+                            oninput: move |e| { search.set(e.value()); page.set(0); } }
+                    }
                 }
             }
             if rows.is_empty() {

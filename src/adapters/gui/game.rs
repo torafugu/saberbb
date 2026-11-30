@@ -14,15 +14,18 @@ pub(super) fn Games(
     query:String,
     page:usize,
     refresh:u32,
+    selected:Option<u32>,
+    onselect:EventHandler<Option<u32>>,
     onpage:EventHandler<usize>,
 )->Element {
-    let mut selected=use_signal(||None::<u32>);
     // Season, search text and the current page live in the filter row so they can
     // sit next to the League/Team selectors; manual refresh arrives via the key.
+    // The selected game is owned by the parent so the back button can sit in the
+    // page header row instead of inside the game detail.
     let data=use_resource(use_reactive((&season,&league,&team,&catalog),move |(season,league,team,catalog)| {
         async move {blocking(move ||viewing::games(season,league,team,&catalog)).await}
     }));
-    if let Some(id)=selected() {return rsx!{GamePanel {key:"game-{id}-{refresh}",id,refresh,onclose:move |_|selected.set(None)}};}
+    if let Some(id)=selected {return rsx!{GamePanel {key:"game-{id}-{refresh}",id,refresh,show_back:false,onclose:move |_|onselect.call(None)}};}
     rsx!{
         match data.read().as_ref() {
             None=>rsx!{p {class:"loading",{tr("試合を読み込み中…")}}},Some(Err(e))=>rsx!{ErrorPanel {message:e.clone()}},
@@ -33,7 +36,7 @@ pub(super) fn Games(
                 rsx!{
                     if filtered.is_empty(){p {class:"empty",{tr("条件に一致する完了試合はありません。")}}}
                     div {class:"game-list",for game in filtered.iter().skip(current*50).take(50) {
-                        button {id:format!("game-card-{}",game.id),class:"game-card",onclick:{let id=game.id;move |_|selected.set(Some(id))},
+                        button {id:format!("game-card-{}",game.id),class:"game-card",onclick:{let id=game.id;move |_|onselect.call(Some(id))},
                             time {"{game.actual_date}"} strong {"{game.away_team.name}"}
                             span {class:"score","{game.away_points} : {game.home_points}"}
                             strong {class:"home","{game.home_team.name}"} span {class:"tag",{tr("詳細 →")}}
@@ -52,10 +55,10 @@ struct SharedGame(Arc<GameDetail>);
 impl PartialEq for SharedGame {fn eq(&self,other:&Self)->bool {Arc::ptr_eq(&self.0,&other.0)}}
 
 #[component]
-pub(super) fn GamePanel(id:u32,refresh:u32,onclose:EventHandler<()>)->Element {
+pub(super) fn GamePanel(id:u32,refresh:u32,#[props(default = true)] show_back:bool,onclose:EventHandler<()>)->Element {
     let data=use_resource(use_reactive((&id,&refresh),|(id,_refresh)|async move {blocking(move ||viewing::game(id)).await}));
     rsx!{
-        div {class:"toolbar",button {onclick:move |_|onclose.call(()),{tr("← 一覧へ")}}}
+        if show_back {div {class:"toolbar",button {onclick:move |_|onclose.call(()),{tr("← 一覧へ")}}}}
         match data.read().as_ref() {
             None=>rsx!{p {class:"loading",{tr("試合詳細を読み込み中…")}}},Some(Err(e))=>rsx!{ErrorPanel {message:e.clone()}},
             Some(Ok(game))=>rsx!{GameLoaded {key:"loaded-{id}-{refresh}",game:SharedGame(Arc::new(game.clone()))}},
@@ -72,7 +75,7 @@ fn GameLoaded(game:SharedGame)->Element {
     let detail=&game.0;
     rsx!{
         div {class:"game-title",div {p {class:"eyebrow","{detail.actual_date} / {detail.game_type}"}h2 {"{detail.away_team.name} vs {detail.home_team.name}"}}}
-        if tab()!=1 {DataTable {data:viewing::scoreboard(&final_c.final_scoreboard()),interactive:false}}
+        if tab()!=1 {DataTable {data:viewing::scoreboard(&final_c.final_scoreboard()),interactive:false,show_heading:false}}
         div {class:"tabs",
             for (i,label) in [{tr("試合概要")},{tr("一球速報")},{tr("打撃成績")},{tr("投手成績")}].iter().enumerate(){
                 button {id:format!("game-tab-{i}"),class:if tab()==i as u8{"active"}else{""},onclick:move |_|tab.set(i as u8),"{label}"}
@@ -121,7 +124,7 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
             button {id:format!("replay-next"),disabled:current==max,onclick:move |_|cursor.write().next(),{tr("次の球 →")}}
         }
         p {class:"muted",{bilingual(format!("{}回{} · 投球 {} / {} · {} 攻撃",c.inning_seq,half,current+1,max+1,c.current_batting_team_name()),format!("{} {} · Pitch {} / {} · {} batting",half,c.inning_seq,current+1,max+1,c.current_batting_team_name()))}}
-        DataTable {data:current_board,interactive:false}
+        DataTable {data:current_board,interactive:false,show_heading:false}
         div {class:"split",
             section {class:"panel",div {class:"card-body",
                 h3 {"{pitcher} → {batter}"}
