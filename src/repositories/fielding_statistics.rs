@@ -1,4 +1,3 @@
-use super::fielding_scoring::{error_assists_sql, error_credits_sql, has_column};
 use crate::domain::shared::player::Position;
 use rusqlite::{Connection, named_params};
 
@@ -23,51 +22,92 @@ pub(super) fn load(
     team: u16,
     position: Option<Position>,
 ) -> rusqlite::Result<Vec<FieldingStats>> {
-    let games = "f.game_id IN (SELECT id FROM selected_games)";
-    let errors = error_credits_sql(conn, games)?;
-    let error_assists = error_assists_sql(conn, games)?;
-    let has_passed_ball = if has_column(conn, "player_game_batting", "catcher_passed_ball")? {
-        "b.catcher_passed_ball = 1"
-    } else {
-        "0"
-    };
-    let sql = include_str!("../../sql/fielding_statistics.sql")
-        .replace("{error_credits}", &errors)
-        .replace("{error_assists}", &error_assists)
-        .replace("{has_passed_ball}", has_passed_ball);
-    conn.prepare(&sql)?
-        .query_map(
-            named_params! {
-                ":season": season,
-                ":league": league,
-                ":team": team,
-                ":position": position,
-            },
-            |row| {
-                let position_codes: String = row.get("positions")?;
-                let positions = Position::ALL
-                    .into_iter()
-                    .filter(|position| {
-                        position_codes
-                            .split(',')
-                            .any(|code| code == position.as_ref())
-                    })
-                    .collect();
-                Ok(FieldingStats {
-                    first_name: row.get(1)?,
-                    last_name: row.get(2)?,
-                    positions,
-                    team: row.get(3)?,
-                    games: row.get(4)?,
-                    putouts: row.get(5)?,
-                    assists: row.get(6)?,
-                    errors: row.get(7)?,
-                    double_plays: row.get(8)?,
-                    passed_balls: row.get(9)?,
-                })
-            },
-        )?
-        .collect()
+    // Career totals read the saved per-player cache; a season or position scope
+    // sums the per-game cache instead of the fielding/running/entry logs.
+    if season == 0 && position.is_none() {
+        return load_totals(conn, league, team);
+    }
+    load_per_game(conn, season, league, team, position)
+}
+
+fn map_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FieldingStats> {
+    let position_codes: String = row.get("positions")?;
+    let positions = Position::ALL
+        .into_iter()
+        .filter(|position| {
+            position_codes
+                .split(',')
+                .any(|code| code == position.as_ref())
+        })
+        .collect();
+    Ok(FieldingStats {
+        first_name: row.get(1)?,
+        last_name: row.get(2)?,
+        positions,
+        team: row.get(3)?,
+        games: row.get(4)?,
+        putouts: row.get(5)?,
+        assists: row.get(6)?,
+        errors: row.get(7)?,
+        double_plays: row.get(8)?,
+        passed_balls: row.get(9)?,
+    })
+}
+
+fn load_totals(conn: &Connection, league: u16, team: u16) -> rusqlite::Result<Vec<FieldingStats>> {
+    conn.prepare(
+        "SELECT s.player_id, pi.first_name, pi.last_name, t.name,
+                s.games, s.putouts, s.assists, s.errors, s.double_plays, s.passed_balls,
+                s.positions
+         FROM fielding_stat_totals s
+         JOIN player_info pi ON pi.id = s.player_id
+         JOIN team t ON t.id = pi.team_id
+         WHERE (:league = 0 OR t.league_id = :league)
+           AND (:team = 0 OR pi.team_id = :team)
+         ORDER BY s.player_id",
+    )?
+    .query_map(named_params! { ":league": league, ":team": team }, map_row)?
+    .collect()
+}
+
+fn load_per_game(
+    conn: &Connection,
+    season: u16,
+    league: u16,
+    team: u16,
+    position: Option<Position>,
+) -> rusqlite::Result<Vec<FieldingStats>> {
+    conn.prepare(
+        "WITH cache AS MATERIALIZED (
+            SELECT game_id, player_id, position, putouts, assists, errors, double_plays, passed_balls
+            FROM game_fielding_stat_cache
+            WHERE (:season = 0 OR game_id IN (SELECT id FROM game WHERE season = :season))
+              AND (:position IS NULL OR position = :position)
+         )
+         SELECT pi.id, pi.first_name, pi.last_name, t.name,
+                COUNT(DISTINCT c.game_id) AS games,
+                COALESCE(SUM(c.putouts), 0), COALESCE(SUM(c.assists), 0),
+                COALESCE(SUM(c.errors), 0), COALESCE(SUM(c.double_plays), 0),
+                COALESCE(SUM(c.passed_balls), 0),
+                COALESCE(GROUP_CONCAT(DISTINCT c.position), '') AS positions
+         FROM cache c
+         JOIN player_info pi ON pi.id = c.player_id
+         JOIN team t ON t.id = pi.team_id
+         WHERE (:league = 0 OR t.league_id = :league)
+           AND (:team = 0 OR pi.team_id = :team)
+         GROUP BY pi.id
+         ORDER BY pi.id",
+    )?
+    .query_map(
+        named_params! {
+            ":season": season,
+            ":league": league,
+            ":team": team,
+            ":position": position,
+        },
+        map_row,
+    )?
+    .collect()
 }
 
 #[cfg(test)]
@@ -135,6 +175,9 @@ mod tests {
         )
         .unwrap();
 
+        crate::repositories::stat_cache::ensure_schema(&conn).unwrap();
+        crate::repositories::fielding_stat_cache::rebuild(&conn).unwrap();
+
         let rows = |season, league, team, position| {
             load(&conn, season, league, team, position)
                 .unwrap()
@@ -200,6 +243,7 @@ mod tests {
                WHERE game_id=1 AND count_seq=6 AND event='DoublePlay';"#,
         )
         .unwrap();
+        crate::repositories::fielding_stat_cache::rebuild(&conn).unwrap();
         assert_eq!(
             rows(2026, 2, 2, Some(Position::SB)),
             [row("Second", [1, 1, 1, 0, 0, 0])]
@@ -220,6 +264,7 @@ mod tests {
             [],
         )
         .unwrap();
+        crate::repositories::fielding_stat_cache::rebuild(&conn).unwrap();
         assert_eq!(
             rows(2026, 2, 2, Some(Position::SB)),
             [row("Second", [1, 1, 1, 0, 0, 0])]
@@ -235,6 +280,7 @@ mod tests {
              ALTER TABLE player_game_fielding DROP COLUMN error_type;",
         )
         .unwrap();
+        crate::repositories::fielding_stat_cache::rebuild(&conn).unwrap();
         assert_eq!(
             rows(2026, 0, 2, Some(Position::C)),
             [

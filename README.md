@@ -385,6 +385,12 @@ opportunities displays an em dash. Sacrifice bunts display zero because the
 simulator has no bunt outcome. Fielding errors count the recorded fielding
 errors attributed to the defender at the interception position.
 
+The fielding display reads the same way: career totals come from
+`fielding_stat_totals`, and a season or position filter sums `game_fielding_stat_cache`,
+which is keyed by game, player, and position so a single position can be scoped. Games
+and the position list are re-derived per player from the distinct game/position rows.
+Display queries never aggregate the fielding, running, or entry logs.
+
 Existing databases are backfilled automatically on the first statistics request,
 which may take time once. The additive schema is also in
 `migrations/upgrades/add_stat_cache.sql`; manual SQL application is optional.

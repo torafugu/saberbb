@@ -46,3 +46,23 @@ CREATE TABLE IF NOT EXISTS pitching_stat_totals (
     hits INTEGER NOT NULL, home_runs INTEGER NOT NULL, hbp INTEGER NOT NULL, wild_pitches INTEGER NOT NULL,
     earned_runs INTEGER NOT NULL, unclassified_runs INTEGER NOT NULL, at_bats INTEGER NOT NULL
 );
+
+-- Fielding counts are keyed by position so the position filter can scope a single
+-- position; games and the position list are re-derived per player on read.
+CREATE TABLE IF NOT EXISTS game_fielding_stat_cache (
+    game_id INTEGER NOT NULL, player_id INTEGER NOT NULL, position TEXT NOT NULL,
+    putouts INTEGER NOT NULL DEFAULT 0, assists INTEGER NOT NULL DEFAULT 0,
+    errors INTEGER NOT NULL DEFAULT 0, double_plays INTEGER NOT NULL DEFAULT 0,
+    passed_balls INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(game_id, player_id, position)
+);
+CREATE INDEX IF NOT EXISTS fielding_stat_cache_player ON game_fielding_stat_cache(player_id);
+CREATE INDEX IF NOT EXISTS fielding_stat_cache_game ON game_fielding_stat_cache(game_id);
+CREATE TABLE IF NOT EXISTS fielding_stat_totals (
+    player_id INTEGER PRIMARY KEY,
+    games INTEGER NOT NULL DEFAULT 0,
+    positions TEXT NOT NULL DEFAULT '',
+    putouts INTEGER NOT NULL DEFAULT 0, assists INTEGER NOT NULL DEFAULT 0,
+    errors INTEGER NOT NULL DEFAULT 0, double_plays INTEGER NOT NULL DEFAULT 0,
+    passed_balls INTEGER NOT NULL DEFAULT 0
+);

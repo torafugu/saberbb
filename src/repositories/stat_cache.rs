@@ -9,7 +9,7 @@ use std::sync::Mutex;
 // Serialize cold backfills across repositories so switching tabs cannot start
 // another writer that times out while the first backfill is still running.
 static CACHE_BUILD: Mutex<()> = Mutex::new(());
-const CACHE_VERSION: u32 = 8;
+const CACHE_VERSION: u32 = 9;
 
 pub fn ensure_schema(conn:&Connection)->Result<()> {
     // Version 5 counted each touched half-inning as a full inning. Replace only derived tables.
@@ -68,6 +68,7 @@ pub fn refresh_game(conn:&Connection,game:u32)->Result<()> {
     affected.extend(affected_players(conn,game)?);affected.sort_unstable();affected.dedup();
     for player in affected {refresh_totals(conn,Some(player))?;}
     super::team_stat_cache::refresh_game(conn,game)?;
+    super::fielding_stat_cache::refresh_game(conn,game)?;
     Ok(())
 }
 fn rebuild_in_transaction(conn:&Connection)->Result<()> {
@@ -75,6 +76,7 @@ fn rebuild_in_transaction(conn:&Connection)->Result<()> {
     batting_stat_cache::fill(conn,None)?;
     refresh_totals(conn,None)?;
     super::team_stat_cache::rebuild(conn)?;
+    super::fielding_stat_cache::rebuild(conn)?;
     conn.execute("UPDATE stat_cache_state SET version=?1,ready=1 WHERE id=1",[CACHE_VERSION])?;Ok(())
 }
 pub(super) fn is_ready(conn: &Connection) -> rusqlite::Result<bool> {
@@ -116,6 +118,7 @@ pub fn rebuild(db: &DbClient) -> Result<()> {
 pub fn clear(conn:&Connection)->Result<()> {
     super::team_stat_cache::clear(conn)?;
     ensure_schema(conn)?;
+    super::fielding_stat_cache::clear(conn)?;
     conn.execute_batch("DELETE FROM game_batting_stat_cache;DELETE FROM game_pitching_stat_cache;DELETE FROM batting_stat_totals;DELETE FROM pitching_stat_totals;")?;
     conn.execute("UPDATE stat_cache_state SET version=?1,ready=1 WHERE id=1", [CACHE_VERSION])?;
     Ok(())

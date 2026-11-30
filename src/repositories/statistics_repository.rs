@@ -45,6 +45,7 @@ impl SqlStatRepository {
         team: u16,
         position: Option<Position>,
     ) -> Result<Vec<FieldingStats>, AppError> {
+        crate::repositories::stat_cache::ensure_ready(&self.db_client).map_err(AppError::Internal)?;
         let conn = self.db_client.db.get_conn()?;
         Ok(fielding_statistics::load(&conn, season, league, team, position)?)
     }
