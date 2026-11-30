@@ -160,6 +160,7 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
         }
     }
 
+    let has_misplays = has_batting_column(conn, "fielding_misplays")?;
     let blocked = if has_batting_column(conn, "catcher_blocked")? {
         "b.catcher_blocked"
     } else {
@@ -170,7 +171,7 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
     } else {
         "NULL"
     };
-    let (tag_up_snapshot, prevented_double_play) = if has_batting_column(conn, "fielding_misplays")? {
+    let (tag_up_snapshot, prevented_double_play) = if has_misplays {
         (
             "b.fielding_misplays IS NOT NULL",
             "EXISTS (SELECT 1 FROM json_each(b.fielding_misplays) m
@@ -178,6 +179,39 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
         )
     } else {
         ("0", "0")
+    };
+    // Runners who reached or advanced because of a fielding error, keyed by count.
+    let mut tainted = BTreeMap::<u32, Vec<i64>>::new();
+    if has_misplays {
+        let mut stmt = conn.prepare_cached(
+            "SELECT f.count_seq, CAST(json_extract(a.value, '$.runner_id') AS INTEGER)
+             FROM player_game_batting f
+             JOIN json_each(f.fielding_misplays) m
+             JOIN json_each(m.value, '$.error.additional_advances') a
+             WHERE f.game_id=?1 AND json_type(m.value, '$.error')='object'
+             UNION ALL
+             SELECT f.count_seq, CAST(o.value AS INTEGER)
+             FROM player_game_batting f
+             JOIN json_each(f.fielding_misplays) m
+             JOIN json_each(m.value, '$.error.missed_outs') o
+             WHERE f.game_id=?1 AND json_type(m.value, '$.error')='object'",
+        )?;
+        let mut rows = stmt.query([game])?;
+        while let Some(row) = rows.next()? {
+            let seq: u32 = row.get(0)?;
+            let runner: i64 = row.get(1)?;
+            tainted.entry(seq).or_default().push(runner);
+        }
+    }
+    let replayable = if has_misplays {
+        "replayable AS MATERIALIZED (
+            SELECT f.count_seq FROM player_game_batting f
+            JOIN json_each(f.fielding_misplays) m
+            WHERE f.game_id=?1 AND json_type(m.value, '$.error')='object'
+            GROUP BY f.count_seq
+        )"
+    } else {
+        "replayable AS MATERIALIZED (SELECT NULL AS count_seq WHERE 0)"
     };
     let mut plays = conn.prepare_cached(&format!(
         "WITH counts AS MATERIALIZED (
@@ -190,7 +224,7 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
          ), errors AS MATERIALIZED (
             SELECT count_seq, SUM(runs_scored_on_error) AS runs
             FROM ({error_credits}) GROUP BY count_seq
-         ), running AS (
+         ), {replayable}, running AS (
             SELECT *,
                 ROW_NUMBER() OVER(PARTITION BY count_seq ORDER BY seq DESC) AS last
             FROM player_game_running WHERE game_id=?1
@@ -200,11 +234,12 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
                 s.target_runner_id,s.ruling,s.runner_1st_id,s.runner_2nd_id,s.runner_3rd_id,
                 first.target_runner_id,first.ruling,p.actual_location_x,p.actual_location_y,
                 COALESCE(p.pitcher_id,b.pitcher_id),c.out,
-                errors.count_seq IS NOT NULL, {blocked}, {passed}, COALESCE(errors.runs, 0),
-                {tag_up_snapshot}, {prevented_double_play}
+                errors.count_seq IS NOT NULL AND replayable.count_seq IS NULL, {blocked}, {passed},
+                COALESCE(errors.runs, 0), {tag_up_snapshot}, {prevented_double_play}, k.seq
          FROM pitch k
          LEFT JOIN counts c ON c.seq=k.seq
          LEFT JOIN errors ON errors.count_seq=k.seq
+         LEFT JOIN replayable ON replayable.count_seq=k.seq
          LEFT JOIN player_game_batting b ON b.game_id=?1 AND b.count_seq=k.seq
          LEFT JOIN player_game_pitching p ON p.game_id=?1 AND p.count_seq=k.seq
          LEFT JOIN running r ON r.count_seq=k.seq AND r.last=1
@@ -232,6 +267,9 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
             row.get(21)?,
             row.get::<_, bool>(22)? || row.get::<_, Option<bool>>(24)? == Some(true),
         );
+        if let Some(runners) = tainted.get(&row.get::<_, u32>(28)?) {
+            pitching.record_tainted(runners);
+        }
         let points: u32 = row.get(2)?;
         let batter: Option<i64> = row.get(3)?;
         let result: Option<String> = row.get(4)?;

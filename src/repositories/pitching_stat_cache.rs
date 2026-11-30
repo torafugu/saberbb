@@ -5,7 +5,7 @@ use crate::domain::shared::{
 };
 use anyhow::Result;
 use rusqlite::{Connection, params};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub(super) const COUNTS: &str = "games,outs,runs,wins,losses,saves,holds,so,bb,starts,complete_games,shutouts,quality_starts,uncertain_starts,relief_wins,hits,home_runs,hbp,wild_pitches,earned_runs,unclassified_runs,at_bats";
 
@@ -63,6 +63,7 @@ struct Line {
     hbp: u32,
     wild_pitches: u32,
     unclassified_runs: u32,
+    unearned_runs: u32,
     at_bats: u32,
 }
 
@@ -77,7 +78,10 @@ pub(super) struct GamePitching {
     lines: BTreeMap<i64, Line>,
     defenses: [Defense; 2],
     responsible: HashMap<i64, i64>,
-    fielding_error: bool,
+    /// Runners who reached or advanced because of a fielding error.
+    tainted: HashSet<i64>,
+    /// A passed ball or legacy fielding error whose effect cannot be replayed.
+    uncertain: bool,
     outs: u32,
     current_pitcher: Option<i64>,
 }
@@ -85,7 +89,8 @@ pub(super) struct GamePitching {
 impl GamePitching {
     pub(super) fn start_half(&mut self) {
         self.responsible.clear();
-        self.fielding_error = false;
+        self.tainted.clear();
+        self.uncertain = false;
         self.outs = 0;
         self.current_pitcher = None;
     }
@@ -96,9 +101,9 @@ impl GamePitching {
         inning: Option<u32>,
         side: Option<&str>,
         outs: Option<u32>,
-        fielding_error: bool,
+        uncertain: bool,
     ) -> Option<i64> {
-        self.fielding_error |= fielding_error;
+        self.uncertain |= uncertain;
         let pitcher = pitcher.or(self.current_pitcher)?;
         self.current_pitcher = Some(pitcher);
         let line = self.lines.entry(pitcher).or_default();
@@ -155,18 +160,31 @@ impl GamePitching {
                 .unwrap_or(pitcher);
             self.responsible.insert(batter, responsible);
         }
+        if result == "ReachedOnError" {
+            self.tainted.insert(batter);
+        }
+    }
+
+    /// Mark the runners who reached or advanced because of a fielding error, so
+    /// their eventual runs are charged as unearned.
+    pub(super) fn record_tainted(&mut self, runners: &[i64]) {
+        self.tainted.extend(runners.iter().copied());
     }
 
     pub(super) fn record_runs(&mut self, pitcher: i64, points: u32, scorers: &[i64]) {
         for index in 0..points as usize {
-            let responsible = scorers
-                .get(index)
-                .and_then(|runner| self.responsible.get(runner).copied())
+            let scorer = scorers.get(index).copied();
+            let responsible = scorer
+                .and_then(|runner| self.responsible.get(&runner).copied())
                 .unwrap_or(pitcher);
             let line = self.lines.entry(responsible).or_default();
             line.runs += 1;
-            // The log gives the real outcome but cannot replay the inning without an error.
-            line.unclassified_runs += u32::from(self.fielding_error);
+            if self.uncertain {
+                // A passed ball or legacy error cannot be replayed without its effect.
+                line.unclassified_runs += 1;
+            } else if scorer.is_some_and(|runner| self.tainted.contains(&runner)) {
+                line.unearned_runs += 1;
+            }
         }
     }
 
@@ -202,7 +220,19 @@ impl GamePitching {
                     .iter()
                     .any(|side| side.first_pitcher == Some(player) && !side.used_reliever);
             let qs_eligible = line.started && line.outs >= 18;
-            let earned_runs = line.runs - line.unclassified_runs;
+            let earned_runs = line
+                .runs
+                .saturating_sub(line.unearned_runs)
+                .saturating_sub(line.unclassified_runs);
+            // A quality start is definite when every run is classified, or when the
+            // raw run count is already low enough that earned runs cannot exceed three.
+            let clear_quality_start = if line.unclassified_runs == 0 {
+                earned_runs <= 3
+            } else {
+                line.runs <= 3
+            };
+            let uncertain_quality_start =
+                line.unclassified_runs > 0 && line.runs > 3 && earned_runs <= 3;
             insert.execute(params![
                 game,
                 player,
@@ -218,8 +248,8 @@ impl GamePitching {
                 line.started,
                 complete_game,
                 complete_game && line.runs == 0,
-                qs_eligible && line.runs <= 3,
-                qs_eligible && earned_runs <= 3 && line.runs > 3,
+                qs_eligible && clear_quality_start,
+                qs_eligible && uncertain_quality_start,
                 if line.appeared && !line.started {
                     line.wins
                 } else {
@@ -295,5 +325,39 @@ mod tests {
             stats.season_total,
             SeasonPitchingLine { outs: 81, runs: 17 }
         );
+    }
+
+    #[test]
+    fn fielding_errors_classify_runs_as_unearned_instead_of_uncertain() {
+        let mut pitching = GamePitching::default();
+        pitching.start_half();
+        pitching.record_pitch(Some(10), Some(1), Some("Top"), Some(0), false);
+        // Batter 11 reaches on an error; batter 12 is a clean single.
+        pitching.record_batter(10, 11, "ReachedOnError", true, false, false, None);
+        pitching.record_batter(10, 12, "Single", true, true, false, None);
+        // The error also taints runner 11 (e.g. an extra base from a misplay).
+        pitching.record_tainted(&[11]);
+        // Two runs: tainted runner 11 is unearned, clean runner 12 is earned.
+        pitching.record_runs(10, 2, &[11, 12]);
+
+        let line = &pitching.lines[&10];
+        assert_eq!(line.runs, 2);
+        assert_eq!(line.unearned_runs, 1);
+        assert_eq!(line.unclassified_runs, 0);
+    }
+
+    #[test]
+    fn passed_balls_keep_runs_uncertain() {
+        let mut pitching = GamePitching::default();
+        pitching.start_half();
+        // A passed ball cannot be replayed without its effect.
+        pitching.record_pitch(Some(10), Some(1), Some("Top"), Some(0), true);
+        pitching.record_batter(10, 11, "Single", true, true, false, None);
+        pitching.record_runs(10, 1, &[11]);
+
+        let line = &pitching.lines[&10];
+        assert_eq!(line.runs, 1);
+        assert_eq!(line.unearned_runs, 0);
+        assert_eq!(line.unclassified_runs, 1);
     }
 }

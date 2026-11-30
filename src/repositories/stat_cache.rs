@@ -9,7 +9,7 @@ use std::sync::Mutex;
 // Serialize cold backfills across repositories so switching tabs cannot start
 // another writer that times out while the first backfill is still running.
 static CACHE_BUILD: Mutex<()> = Mutex::new(());
-const CACHE_VERSION: u32 = 9;
+const CACHE_VERSION: u32 = 10;
 
 pub fn ensure_schema(conn:&Connection)->Result<()> {
     // Version 5 counted each touched half-inning as a full inning. Replace only derived tables.
@@ -385,6 +385,51 @@ mod tests {
         refresh_game(&conn, 1).unwrap();
         assert_eq!(counts(10, "earned_runs,unclassified_runs,quality_starts"), [0, 1, 1]);
         assert_eq!(counts(20, "earned_runs,unclassified_runs"), [0, 1]);
+    }
+
+    #[test]
+    fn fielding_errors_classify_runs_as_unearned_instead_of_uncertain() {
+        let conn = fixture();
+        super::super::fielding_scoring::ensure_schema(&conn).unwrap();
+        conn.execute_batch(
+            r#"DELETE FROM count;
+               DELETE FROM player_game_batting;
+               DELETE FROM player_game_pitching;
+               DELETE FROM player_game_pitching_decision;
+               INSERT INTO player_info VALUES (10,1),(11,1),(12,1),(13,1),(14,1),(20,1);
+               INSERT INTO player_game_entry VALUES (1,20,'SS',1,0);
+               INSERT INTO count VALUES
+                   (1,1,1,'Top',0,0),(1,2,1,'Top',0,0),(1,3,1,'Top',0,0),(1,4,1,'Top',1,0);
+               INSERT INTO player_game_pitching(game_id,count_seq,pitcher_id) VALUES
+                   (1,1,10),(1,2,10),(1,3,10),(1,4,10);
+               INSERT INTO player_game_batting(game_id,count_seq,batter_id,pitcher_id,result,fielding_misplays) VALUES
+                   (1,1,11,10,'Walk',NULL),
+                   (1,2,12,10,'Walk',NULL),
+                   (1,3,13,10,'Walk',NULL),
+                   (1,4,14,10,'ReachedOnError',
+                    '[{"fielder_id":20,"position":"SS","kind":"Fumble","error":{"missed_outs":[14],"additional_advances":[{"runner_id":11,"ordinary_base":"Third","actual_base":"Home"}],"runs_scored_on_error":1}}]');
+               INSERT INTO player_game_running VALUES
+                   (1,4,1,'GrounderPlay','Safe',14,14,13,12);"#,
+        )
+        .unwrap();
+        rebuild_in_transaction(&conn).unwrap();
+        let counts = |columns| {
+            conn.query_row(
+                &format!(
+                    "SELECT {columns} FROM game_pitching_stat_cache WHERE game_id=1 AND player_id=10"
+                ),
+                [],
+                |row| {
+                    (0..row.as_ref().column_count())
+                        .map(|i| row.get::<_, u32>(i))
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                },
+            )
+            .unwrap()
+        };
+        // The run driven in by the error is unearned, never uncertain, so the
+        // earned-run total stays calculated instead of blanking out.
+        assert_eq!(counts("runs,earned_runs,unclassified_runs"), [1, 0, 0]);
     }
 
     #[test]
