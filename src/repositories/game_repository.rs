@@ -289,7 +289,7 @@ impl ProcessedGameReader for SqlGameRepository {
             		        LEFT JOIN 
                 		        team t_home ON g.home_team_id = t_home.id
                             WHERE season = ?1 AND actual_date IS NOT NULL
-                            ORDER BY round_seq, seq DESC";
+                            ORDER BY g.actual_date ASC, g.id ASC";
         self.db_client
             .query_rows::<GameHeader>(query, params![season])
     }
