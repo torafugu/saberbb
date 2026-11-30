@@ -16,7 +16,7 @@ use crate::domain::resolver::fielding_physics::{
 };
 use crate::domain::resolver::fielding_resolver::{
     DefensePlayResult, PlayContext, PlayType, ThrowLeg, ThrowPlan, evaluate_base_stealing,
-    evaluate_defense_play_from, evaluate_double_play, find_fielder_by_position, plan_infield_grounder,
+    evaluate_defense_play_from, find_fielder_by_position, plan_double_play, plan_infield_grounder,
     process_fielding,
 };
 use crate::domain::resolver::fielding_timing::DefenseTimeCalculator;
@@ -1216,22 +1216,13 @@ impl GameState {
         runner_advance_result: &RunnerAdvanceResult,
         batting_side: RL,
     ) -> Result<Option<DoublePlayAttempt>, GameError> {
-        let double_play_defense_play_result =
-            evaluate_double_play(&ctx, &defense_play_result, self.rng.as_mut())?;
-
-        info!(
-            "Double Play Defense Play Result: {:#?}",
-            double_play_defense_play_result
-        );
-
-        if let Some(mut double_play_defense_play_result) = double_play_defense_play_result {
-            if runner_advance_result
-                .unsaved_runners
-                .runner_id_on(double_play_defense_play_result.throw_target_base)
-                .is_none()
-            {
-                return Ok(None);
-            }
+        if let Some((mut double_play_defense_play_result, ordinary)) = plan_double_play(
+            ctx,
+            defense_play_result,
+            runner_advance_result,
+            batting_side,
+            self.rng.as_mut(),
+        )? {
             if self.track_position_player_workload
                 && double_play_defense_play_result.thrower_fielder_position != Position::P
             {
@@ -1244,11 +1235,6 @@ impl GameState {
             info!("{:#?}", double_play_defense_play_result);
 
             let runners = &self.inning_state.runners;
-            let ordinary = runners.after_double_play(
-                &double_play_defense_play_result,
-                runner_advance_result,
-                batting_side,
-            )?;
             let thrower = find_fielder_by_position(
                 ctx.fielders,
                 double_play_defense_play_result.thrower_fielder_position,

@@ -1,5 +1,5 @@
 use super::fielding_config::*;
-use super::running_resolver::{RunnerAdvanceResult, RunnersOnBase};
+use super::running_resolver::{DoublePlayRunnerAdvanceResult, RunnerAdvanceResult, RunnersOnBase};
 use super::throw_target_rules::*;
 use crate::domain::random_provider::RandomProvider;
 use crate::domain::resolver::fielding_physics::{
@@ -37,14 +37,20 @@ fn double_play_defense_play(
     ctx: &PlayContext,
     first_play: &DefensePlayResult,
     double_play_throw_target: &MultiPlayThrowTarget,
-) -> Result<Option<DoublePlayDefensePlayResult>, GameError> {
+) -> Result<DoublePlayDefensePlayResult, GameError> {
     let thrower = find_fielder_by_position(
         ctx.fielders,
         double_play_throw_target.thrower_fielder_position,
     )?;
     let turns_at_second = double_play_throw_target.from_base == Base::Second
         && double_play_throw_target.to_base == Base::First;
-    let final_position = if turns_at_second && ctx.try_catch_fielder.position == Position::FB {
+    let turns_at_third = double_play_throw_target.from_base == Base::Third
+        && first_play.play_type == PlayType::ForcePlay;
+    let uses_cover_timing = turns_at_second || turns_at_third;
+    let final_position = if uses_cover_timing
+        && double_play_throw_target.to_base == Base::First
+        && ctx.try_catch_fielder.position == Position::FB
+    {
         Position::P
     } else {
         double_play_throw_target.final_fielder_position
@@ -58,18 +64,20 @@ fn double_play_defense_play(
         double_play_throw_target.from_base,
         double_play_throw_target.to_base,
     )?;
-    if turns_at_second {
-        let first_out_time = first_play.defense_time;
+    if uses_cover_timing {
+        let first_play_time = first_play.defense_time;
         if thrower.position != ctx.try_catch_fielder.position {
-            let cover_arrival = calculator.cover_arrival_time(thrower, Base::Second);
+            let cover_arrival =
+                calculator.cover_arrival_time(thrower, double_play_throw_target.from_base);
             // Footwork can begin before receiving the ball. Reserve at least half
             // of the usual preparation time for the transfer and release.
             let prepared =
-                (first_out_time - cover_arrival).clamp(0.0, 0.5 * thrower.info.prep_time.max(0.0));
+                (first_play_time - cover_arrival).clamp(0.0, 0.5 * thrower.info.prep_time.max(0.0));
             defense_time -= prepared;
         }
-        let first_base_ready = calculator.cover_arrival_time(final_fielder, Base::First);
-        defense_time = defense_time.max(first_base_ready - first_out_time);
+        let receiver_ready =
+            calculator.cover_arrival_time(final_fielder, double_play_throw_target.to_base);
+        defense_time = defense_time.max(receiver_ready - first_play_time);
     }
 
     let double_play_defense_play_result = DoublePlayDefensePlayResult {
@@ -80,7 +88,7 @@ fn double_play_defense_play(
         final_fielder_position: final_fielder.position,
         defense_time: defense_time,
     };
-    Ok(Some(double_play_defense_play_result))
+    Ok(double_play_defense_play_result)
 }
 
 fn infield_grounder_defense_play(
@@ -628,18 +636,66 @@ pub fn evaluate_double_play(
     defense_play_result: &DefensePlayResult,
     rng: &mut dyn RandomProvider,
 ) -> Result<Option<DoublePlayDefensePlayResult>, GameError> {
-    let double_play_throw_target = judge_double_play_throw_target(defense_play_result, rng);
-    if double_play_throw_target.is_none() {
-        Ok(None)
-    } else {
-        if let Some(throw_target) = double_play_throw_target {
-            let double_play_defense_play_result =
-                double_play_defense_play(ctx, defense_play_result, &throw_target)?;
-            Ok(double_play_defense_play_result)
-        } else {
-            Ok(None)
+    judge_double_play_throw_target(defense_play_result, rng)
+        .map(|target| double_play_defense_play(ctx, defense_play_result, &target))
+        .transpose()
+}
+
+pub(crate) fn plan_double_play(
+    ctx: &PlayContext,
+    first_play: &DefensePlayResult,
+    first_advance: &RunnerAdvanceResult,
+    batting_side: RL,
+    rng: &mut dyn RandomProvider,
+) -> Result<Option<(DoublePlayDefensePlayResult, DoublePlayRunnerAdvanceResult)>, GameError> {
+    let evaluate = |defense: DoublePlayDefensePlayResult| {
+        let advance = ctx
+            .runners
+            .after_double_play(&defense, first_advance, batting_side)?;
+        Ok::<_, GameError>((defense, advance))
+    };
+    let ordinary_relay = evaluate_double_play(ctx, first_play, rng)?
+        .filter(|defense| {
+            first_advance
+                .unsaved_runners
+                .runner_id_on(defense.throw_target_base)
+                .is_some()
+        })
+        .map(evaluate)
+        .transpose()?;
+
+    // Retiring the lead runner at third leaves the runner from first forced at second.
+    if first_play.throw_target_base == Base::Third
+        && first_play.play_type == PlayType::ForcePlay
+        && first_advance.ruling == Ruling::Out
+        && ctx.runners.runner_1st.is_some_and(|runner| {
+            first_advance.unsaved_runners.runner_id_on(Base::Second) == Some(runner.id)
+        })
+        && let Some(cover) = [Position::SB, Position::SS].into_iter().find(|&position| {
+            position != first_play.final_fielder_position
+                && position != ctx.try_catch_fielder.position
+                && ctx
+                    .fielders
+                    .iter()
+                    .any(|fielder| fielder.position == position)
+        })
+    {
+        let target = MultiPlayThrowTarget {
+            from_base: Base::Third,
+            to_base: Base::Second,
+            thrower_fielder_position: first_play.final_fielder_position,
+            final_fielder_position: cover,
+        };
+        let second = evaluate(double_play_defense_play(ctx, first_play, &target)?)?;
+        if second.1.ruling == Ruling::Out
+            && ordinary_relay
+                .as_ref()
+                .is_none_or(|(_, advance)| second.1.time_difference < advance.time_difference)
+        {
+            return Ok(Some(second));
         }
     }
+    Ok(ordinary_relay)
 }
 
 // TODO: Consider double play by picking off
@@ -1135,6 +1191,63 @@ mod tests {
         assert!(
             matches!(result, Err(GameError::NoPlayerFor(position)) if position == Position::SB.to_string())
         );
+    }
+
+    #[test]
+    fn third_base_force_selects_the_relay_with_the_larger_out_margin() {
+        let fielders = default_fielders();
+        let third_baseman = find_fielder_by_position(&fielders, Position::TB).unwrap();
+        let ball = ball(TrajectoryType::Grounder, 33.0, -40.0, 1.0, 95.0, -4.0);
+        let fielded = fielded_ball(ball, Position::TB, 1.2, false);
+        let first = DefensePlayResult {
+            time_to_field: 1.2,
+            throw_target_base: Base::Third,
+            play_type: PlayType::ForcePlay,
+            final_fielder_id: third_baseman.id,
+            final_fielder_position: Position::TB,
+            cutoff_fielder_id: None,
+            cutoff_fielder_position: None,
+            defense_time: 2.1,
+        };
+
+        for (runner_speed, batter_speed, lead_speed, base, ruling) in [
+            (7.0, 8.5, 7.0, Base::Second, Ruling::Out),
+            (10.0, 6.0, 7.0, Base::First, Ruling::Out),
+            (10.0, 12.0, 7.0, Base::First, Ruling::Safe),
+            (7.0, 12.0, 20.0, Base::First, Ruling::Safe),
+        ] {
+            let mut runners = runners_on_base(Some(runner_speed), Some(lead_speed), None);
+            let batter = runners.batter_runner.as_mut().unwrap();
+            batter.id = 100;
+            batter.skills.speed = batter_speed;
+            runners.runner_1st.as_mut().unwrap().id = 101;
+            runners.runner_2nd.as_mut().unwrap().id = 102;
+            let ctx = PlayContext {
+                runners: &runners,
+                fielders: &fielders,
+                try_catch_fielder: third_baseman,
+                fielded_ball: &fielded,
+            };
+            let first_advance = runners.after_infield_grounder(&first, RL::Left).unwrap();
+            let (defense, advance) =
+                plan_double_play(&ctx, &first, &first_advance, RL::Left, &mut *fixed_rng())
+                    .unwrap()
+                    .unwrap();
+
+            assert_eq!(defense.throw_target_base, base);
+            assert_eq!(advance.ruling, ruling);
+            if base == Base::Second {
+                assert_eq!(defense.final_fielder_position, Position::SB);
+                assert_eq!(advance.play_type, PlayType::ForcePlay);
+                assert_eq!(
+                    advance.batting_result,
+                    crate::domain::shared::game::BattingResult::DoublePlay
+                );
+                assert_eq!(advance.unsaved_runners.runner_id_on(Base::First), Some(100));
+                assert_eq!(advance.unsaved_runners.runner_id_on(Base::Second), None);
+                assert_eq!(advance.unsaved_runners.runner_id_on(Base::Third), None);
+            }
+        }
     }
 
     #[test]
