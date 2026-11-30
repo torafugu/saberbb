@@ -4,6 +4,7 @@ use dioxus::dioxus_core::{Mutation,Mutations,AttributeValue,ElementId};
 use dioxus::html::{EventData,SerializedMouseData,SerializedFormData,SerializedHtmlEventConverter};
 use std::{collections::HashMap,path::Path};
 use crate::application::viewing;
+use crate::domain::shared::player::{FieldingPosition, Position};
 
 struct Harness { dom:VirtualDom, ids:HashMap<String,ElementId> }
 impl Harness {
@@ -219,15 +220,29 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     fielding_count(&h, 0, league, 0, None)?;
     h.input("team-filter", "change", &team.to_string()).await?;
     fielding_count(&h, 0, league, team, None)?;
+    let fielding_filters = h.html();
+    anyhow::ensure!(
+        fielding_filters.contains("value=\"Outfielder\""),
+        "outfielder group option is missing",
+    );
+    for code in ["LF", "CF", "RF"] {
+        anyhow::ensure!(
+            !fielding_filters.contains(&format!("value=\"{code}\"")),
+            "outfield position option {code} should be grouped into Outfielder",
+        );
+    }
     h.input("fielding-position-filter", "change", "C").await?;
-    fielding_count(&h, 0, league, team, Some(crate::domain::shared::player::Position::C))?;
+    fielding_count(&h, 0, league, team, Some(FieldingPosition::Position(Position::C)))?;
     let catchers = h.html();
     anyhow::ensure!(catchers.contains(">捕逸</button>"), "catcher passed balls column is missing");
     anyhow::ensure!(catchers.contains("<td title=\"捕\">捕</td>"), "catcher position cell is missing");
     h.save(output, "fielding-catchers")?;
     h.input("fielding-position-filter", "change", "SS").await?;
-    fielding_count(&h, 0, league, team, Some(crate::domain::shared::player::Position::SS))?;
+    fielding_count(&h, 0, league, team, Some(FieldingPosition::Position(Position::SS)))?;
     anyhow::ensure!(!h.html().contains(">捕逸</button>"), "passed balls appeared for shortstops");
+    h.input("fielding-position-filter", "change", "Outfielder").await?;
+    fielding_count(&h, 0, league, team, Some(FieldingPosition::Outfielder))?;
+    anyhow::ensure!(!h.html().contains(">捕逸</button>"), "passed balls appeared for outfielders");
     h.save(output, "fielding")?;
     h.input("league-filter", "change", "0").await?;
     h.input("team-filter", "change", &team.to_string()).await?;

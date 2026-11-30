@@ -113,6 +113,61 @@ impl<'a> std::fmt::Display for LongPositionFormatter<'a> {
     }
 }
 
+/// Fielding statistics can be scoped to one infield position or to the
+/// outfield group. The three outfield positions share one skill group, so the
+/// filter offers them as a single `Outfielder` choice.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum FieldingPosition {
+    Position(Position),
+    Outfielder,
+}
+impl FieldingPosition {
+    pub const ALL: [FieldingPosition; 7] = [
+        FieldingPosition::Position(Position::P),
+        FieldingPosition::Position(Position::C),
+        FieldingPosition::Position(Position::FB),
+        FieldingPosition::Position(Position::SB),
+        FieldingPosition::Position(Position::TB),
+        FieldingPosition::Position(Position::SS),
+        FieldingPosition::Outfielder,
+    ];
+
+    pub fn code(&self) -> &'static str {
+        match self {
+            FieldingPosition::Position(Position::P) => "P",
+            FieldingPosition::Position(Position::C) => "C",
+            FieldingPosition::Position(Position::FB) => "FB",
+            FieldingPosition::Position(Position::SB) => "SB",
+            FieldingPosition::Position(Position::TB) => "TB",
+            FieldingPosition::Position(Position::SS) => "SS",
+            FieldingPosition::Position(Position::LF) => "LF",
+            FieldingPosition::Position(Position::CF) => "CF",
+            FieldingPosition::Position(Position::RF) => "RF",
+            FieldingPosition::Position(Position::DH) => "DH",
+            FieldingPosition::Position(Position::PH) => "PH",
+            FieldingPosition::Outfielder => "Outfielder",
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            FieldingPosition::Position(position) => position.long().to_string(),
+            FieldingPosition::Outfielder => t!("outfielder").to_string(),
+        }
+    }
+}
+
+impl std::str::FromStr for FieldingPosition {
+    type Err = strum::ParseError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if value.eq_ignore_ascii_case("Outfielder") {
+            return Ok(FieldingPosition::Outfielder);
+        }
+        Position::from_str(value).map(FieldingPosition::Position)
+    }
+}
+
 // CONSTRAINT: DH is not a FielderType
 #[derive(
     Clone, Copy, PartialEq, Serialize, Deserialize, EnumString, EnumIter, Eq, Hash, Debug, AsRefStr,
@@ -936,6 +991,20 @@ impl PitchSkill {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fielding_position_groups_the_three_outfield_positions() {
+        assert_eq!(FieldingPosition::ALL.len(), 7);
+        assert_eq!(
+            "Outfielder".parse::<FieldingPosition>().unwrap(),
+            FieldingPosition::Outfielder
+        );
+        assert_eq!(
+            "cf".parse::<FieldingPosition>().unwrap(),
+            FieldingPosition::Position(Position::CF)
+        );
+        assert_eq!(FieldingPosition::Position(Position::LF).code(), "LF");
+    }
 
     #[test]
     fn catcher_info_defaults_missing_calling_style_to_balanced() {

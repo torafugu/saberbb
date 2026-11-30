@@ -2,7 +2,7 @@
 use crate::{app_context, repositories::{game_repository::{GameDetailReader, GamePlayerReader, GameScheduleReader, ProcessedGameReader},
     schedule_repository::ScheduleRepository, statistics_repository::{StatRepository, latest_completed_regular_season}, db::SqlDb}};
 use crate::domain::shared::{stats::PitchingStats, game::{GameDetail, GameHeader, TeamGameScheduleView}, game_cursor::{GameCursor, ScoreBoard}, player::Player};
-use crate::{I18nManager, domain::shared::player::Position};
+use crate::{I18nManager, domain::shared::player::{FieldingPosition, Position}};
 use anyhow::Result;
 use chrono::NaiveDate;
 use std::collections::HashMap;
@@ -162,9 +162,9 @@ pub(crate) fn fielding_statistics(
     season: u16,
     league: u16,
     team: u16,
-    position: Option<Position>,
+    position: Option<FieldingPosition>,
 ) -> Result<TableData> {
-    let show_passed_balls = position == Some(Position::C);
+    let show_passed_balls = position == Some(FieldingPosition::Position(Position::C));
     let mut columns = vec![
         "選手名", "守備位置", "チーム", "守備率", "試合", "刺殺", "補殺", "失策", "併殺",
     ];

@@ -1,4 +1,4 @@
-use crate::domain::shared::player::Position;
+use crate::domain::shared::player::{FieldingPosition, Position};
 use rusqlite::{Connection, named_params};
 
 #[derive(Debug)]
@@ -20,7 +20,7 @@ pub(super) fn load(
     season: u16,
     league: u16,
     team: u16,
-    position: Option<Position>,
+    position: Option<FieldingPosition>,
 ) -> rusqlite::Result<Vec<FieldingStats>> {
     // Career totals read the saved per-player cache; a season or position scope
     // sums the per-game cache instead of the fielding/running/entry logs.
@@ -75,13 +75,19 @@ fn load_per_game(
     season: u16,
     league: u16,
     team: u16,
-    position: Option<Position>,
+    position: Option<FieldingPosition>,
 ) -> rusqlite::Result<Vec<FieldingStats>> {
+    let (position, outfield) = match position {
+        Some(FieldingPosition::Outfielder) => (None, true),
+        Some(FieldingPosition::Position(position)) => (Some(position), false),
+        None => (None, false),
+    };
     conn.prepare(
         "WITH cache AS MATERIALIZED (
             SELECT game_id, player_id, position, putouts, assists, errors, double_plays, passed_balls
             FROM game_fielding_stat_cache
             WHERE (:season = 0 OR game_id IN (SELECT id FROM game WHERE season = :season))
+              AND (:outfield = 0 OR position IN ('LF', 'CF', 'RF'))
               AND (:position IS NULL OR position = :position)
          )
          SELECT pi.id, pi.first_name, pi.last_name, t.name,
@@ -104,6 +110,7 @@ fn load_per_game(
             ":league": league,
             ":team": team,
             ":position": position,
+            ":outfield": outfield,
         },
         map_row,
     )?
@@ -210,20 +217,32 @@ mod tests {
             ],
         );
         assert_eq!(
-            rows(0, 2, 2, Some(Position::SS)),
+            rows(0, 2, 2, Some(FieldingPosition::Position(Position::SS))),
             [row("Short", [2, 1, 1, 1, 1, 0])]
         );
         assert_eq!(rows(2027, 0, 0, None), [row("Short", [1, 0, 0, 0, 0, 0])]);
         assert_eq!(
-            rows(2026, 1, 0, Some(Position::C)),
+            rows(2026, 1, 0, Some(FieldingPosition::Position(Position::C))),
             [row("Away", [1, 1, 0, 0, 0, 0])]
         );
         assert!(rows(2026, 2, 1, None).is_empty());
+        assert_eq!(
+            rows(2026, 2, 2, Some(FieldingPosition::Outfielder)),
+            [
+                row("Short", [1, 1, 0, 0, 0, 0]),
+                row("Center", [1, 1, 1, 0, 1, 0]),
+            ]
+        );
 
         for (season, filter, expected) in [
             (0, None, vec![Position::SS, Position::LF]),
             (2027, None, vec![Position::SS]),
-            (2026, Some(Position::LF), vec![Position::LF]),
+            (
+                2026,
+                Some(FieldingPosition::Position(Position::LF)),
+                vec![Position::LF],
+            ),
+            (2026, Some(FieldingPosition::Outfielder), vec![Position::LF]),
         ] {
             let shortstop = load(&conn, season, 2, 2, filter)
                 .unwrap()
@@ -245,15 +264,15 @@ mod tests {
         .unwrap();
         crate::repositories::fielding_stat_cache::rebuild(&conn).unwrap();
         assert_eq!(
-            rows(2026, 2, 2, Some(Position::SB)),
+            rows(2026, 2, 2, Some(FieldingPosition::Position(Position::SB))),
             [row("Second", [1, 1, 1, 0, 0, 0])]
         );
         assert_eq!(
-            rows(2026, 2, 2, Some(Position::FB)),
+            rows(2026, 2, 2, Some(FieldingPosition::Position(Position::FB))),
             [row("First", [1, 0, 0, 1, 0, 0])]
         );
         assert_eq!(
-            rows(2026, 2, 2, Some(Position::SS)),
+            rows(2026, 2, 2, Some(FieldingPosition::Position(Position::SS))),
             [row("Short", [1, 1, 1, 1, 0, 0])]
         );
 
@@ -266,11 +285,11 @@ mod tests {
         .unwrap();
         crate::repositories::fielding_stat_cache::rebuild(&conn).unwrap();
         assert_eq!(
-            rows(2026, 2, 2, Some(Position::SB)),
+            rows(2026, 2, 2, Some(FieldingPosition::Position(Position::SB))),
             [row("Second", [1, 1, 1, 0, 0, 0])]
         );
         assert_eq!(
-            rows(2026, 2, 2, Some(Position::FB)),
+            rows(2026, 2, 2, Some(FieldingPosition::Position(Position::FB))),
             [row("First", [1, 0, 0, 1, 0, 0])]
         );
 
@@ -282,7 +301,7 @@ mod tests {
         .unwrap();
         crate::repositories::fielding_stat_cache::rebuild(&conn).unwrap();
         assert_eq!(
-            rows(2026, 0, 2, Some(Position::C)),
+            rows(2026, 0, 2, Some(FieldingPosition::Position(Position::C))),
             [
                 row("Starting", [1, 1, 1, 0, 0, 0]),
                 row("Relief", [1, 2, 1, 0, 1, 0])

@@ -1,7 +1,7 @@
 use super::locale::tr;
 use dioxus::prelude::*;
 use crate::application::viewing::{self, Catalog};
-use crate::domain::shared::player::Position;
+use crate::domain::shared::player::FieldingPosition;
 use super::{blocking, tables::{DataTable, ErrorPanel}, game::Games, teams::Teams};
 
 #[component]
@@ -43,7 +43,7 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
     let batting_season = use_signal(|| stats_default_season);
     let pitching_season = use_signal(|| stats_default_season);
     let fielding_season = use_signal(|| stats_default_season);
-    let mut fielding_position = use_signal(|| None::<Position>);
+    let mut fielding_position = use_signal(|| None::<FieldingPosition>);
     let season_filter = match view() {
         1 => Some((standings_season, "standings-season-filter")),
         2 => Some((batting_season, "batting-season-filter")),
@@ -113,11 +113,11 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
                     label { {tr("守備位置")}
                         select {
                             id: format!("fielding-position-filter"),
-                            value: fielding_position().map(|p| p.as_ref().to_owned()).unwrap_or_default(),
+                            value: fielding_position().map(|p| p.code().to_owned()).unwrap_or_default(),
                             onchange: move |event| fielding_position.set(event.value().parse().ok()),
                             option { value: "", selected: fielding_position().is_none(), {tr("全守備位置")} }
-                            for position in Position::ALL.into_iter().filter(|p| p.is_infielder() || p.is_outfielder()) {
-                                option { value: position.as_ref(), selected: fielding_position() == Some(position), {position.long().to_string()} }
+                            for position in FieldingPosition::ALL {
+                                option { value: position.code(), selected: fielding_position() == Some(position), {position.label()} }
                             }
                         }
                     }
@@ -164,7 +164,7 @@ fn Statistics(
     season: u16,
     qualified_only: bool,
     refresh: u32,
-    position: Option<Position>,
+    position: Option<FieldingPosition>,
 ) -> Element {
     let data = use_resource(use_reactive(
         (&kind, &league, &team, &season, &qualified_only, &refresh, &catalog, &position),

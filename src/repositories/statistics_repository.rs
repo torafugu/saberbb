@@ -1,5 +1,5 @@
 use super::fielding_statistics::{self, FieldingStats};
-use crate::domain::shared::{player::Position, stats::Standing};
+use crate::domain::shared::{player::FieldingPosition, stats::Standing};
 use crate::domain::shared::stats::{BattingStats, PitchingStats};
 use crate::error::AppError;
 use crate::repositories::db::{DbClient, SqlDb};
@@ -43,7 +43,7 @@ impl SqlStatRepository {
         season: u16,
         league: u16,
         team: u16,
-        position: Option<Position>,
+        position: Option<FieldingPosition>,
     ) -> Result<Vec<FieldingStats>, AppError> {
         crate::repositories::stat_cache::ensure_ready(&self.db_client).map_err(AppError::Internal)?;
         let conn = self.db_client.db.get_conn()?;
