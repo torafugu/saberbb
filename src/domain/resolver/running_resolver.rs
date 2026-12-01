@@ -1163,55 +1163,40 @@ impl RunnersOnBase {
         })
     }
 
-    // CONSTRAINT: Home steal is not supported.
-    // CONSTRAINT: Double steal is not supported.
     pub fn after_base_stealing(
         &mut self,
-        steal_defense_play_result: StealDefensePlayResult,
+        defense: StealDefensePlayResult,
+        jump_offset_seconds: f64,
     ) -> Result<StealRunnerAdvanceResult, GameError> {
-        let target_runner;
-        let runner_time;
-        let time_difference;
-        let ruling;
+        let from_base = match defense.throw_target_base {
+            Base::Second if self.runner_2nd.is_none() => Base::First,
+            Base::Third if self.runner_3rd.is_none() => Base::Second,
+            _ => return Err(GameError::StealTargetBase),
+        };
+        let target_runner = self.runner_on(from_base)?;
+        let runner_time =
+            self.steal_base_runner_time(from_base, defense.throw_target_base)? + jump_offset_seconds;
+        let (ruling, time_difference) = judge(defense.defense_time, runner_time);
 
-        match steal_defense_play_result.throw_target_base {
-            Base::Third => {
-                target_runner = self.runner_2nd;
-                runner_time = self.steal_base_runner_time(Base::Second, Base::Third)?;
-                (ruling, time_difference) =
-                    judge(steal_defense_play_result.defense_time, runner_time);
-
-                if ruling == Ruling::Safe {
-                    self.runner_3rd = self.runner_2nd;
-                    self.runner_2nd = None;
-                };
-            }
-            Base::Second => {
-                target_runner = self.runner_1st;
-                runner_time = self.steal_base_runner_time(Base::First, Base::Second)?;
-                (ruling, time_difference) =
-                    judge(steal_defense_play_result.defense_time, runner_time);
-
-                if ruling == Ruling::Safe {
-                    self.runner_2nd = self.runner_1st;
-                    self.runner_1st = None;
-                };
-            }
-            _ => {
-                return Err(GameError::StealTargetBase);
-            }
+        let runner = (ruling == Ruling::Safe).then_some(target_runner);
+        if from_base == Base::First {
+            self.runner_1st = None;
+            self.runner_2nd = runner;
+        } else {
+            self.runner_2nd = None;
+            self.runner_3rd = runner;
         }
 
-        let steal_runner_advance_result = StealRunnerAdvanceResult {
-            defense_time: steal_defense_play_result.defense_time,
-            runner_time: runner_time,
-            time_difference: time_difference,
-            throw_target_base: steal_defense_play_result.throw_target_base,
-            target_runner: target_runner,
-            ruling: ruling,
-        };
-        Ok(steal_runner_advance_result)
+        Ok(StealRunnerAdvanceResult {
+            defense_time: defense.defense_time,
+            runner_time,
+            time_difference,
+            throw_target_base: defense.throw_target_base,
+            target_runner: Some(target_runner),
+            ruling,
+        })
     }
+
 }
 
 #[cfg(test)]
@@ -1823,7 +1808,7 @@ mod tests {
             .unwrap();
 
         let result = runners
-            .after_base_stealing(steal_result(Base::Second, runner_time + 0.11))
+            .after_base_stealing(steal_result(Base::Second, runner_time + 0.11), 0.0)
             .unwrap();
 
         assert_eq!(result.ruling, Ruling::Safe);
@@ -1832,18 +1817,18 @@ mod tests {
     }
 
     #[test]
-    fn after_base_stealing_out_to_third_keeps_runner_on_second() {
+    fn after_base_stealing_out_to_third_removes_runner() {
         let mut runners = runners(None, None, Some(runner(7.0)), None);
         let runner_time = runners
             .total_runner_time(Base::Second, Base::Third)
             .unwrap();
 
         let result = runners
-            .after_base_stealing(steal_result(Base::Third, runner_time - 0.01))
+            .after_base_stealing(steal_result(Base::Third, runner_time - 0.01), 0.0)
             .unwrap();
 
         assert_eq!(result.ruling, Ruling::Out);
-        assert!(runners.runner_2nd.is_some());
+        assert!(runners.runner_2nd.is_none());
         assert!(runners.runner_3rd.is_none());
     }
 
@@ -1852,7 +1837,7 @@ mod tests {
         let mut runners = runners(None, Some(runner(7.0)), None, None);
 
         assert!(matches!(
-            runners.after_base_stealing(steal_result(Base::Home, 1.0)),
+            runners.after_base_stealing(steal_result(Base::Home, 1.0), 0.0),
             Err(GameError::StealTargetBase)
         ));
     }

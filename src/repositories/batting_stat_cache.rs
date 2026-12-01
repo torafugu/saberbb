@@ -283,6 +283,7 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
         };
         let retired = (ruling.as_deref() == Some("Out")).then_some(target).flatten();
 
+        let risp_at_pitch = bases[1].is_some() || bases[2].is_some();
         if let Some(stealer) = row.get::<_, Option<i64>>(11)? {
             let line = lines.entry(stealer).or_default();
             match row.get::<_, Option<String>>(12)?.as_deref() {
@@ -290,8 +291,15 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
                     line.sb += 1;
                     bases = [row.get(13)?, row.get(14)?, row.get(15)?];
                 }
-                // The simulator leaves the runner in place on a failed steal.
-                Some("Out") => line.cs += 1,
+                Some("Out") => {
+                    line.cs += 1;
+                    // Legacy failed attempts saved the retired runner on his original base.
+                    for base in &mut bases {
+                        if *base == Some(stealer) {
+                            *base = None;
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -437,7 +445,12 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
             line.hbp += u32::from(result == "HitByPitch");
             line.sf += u32::from(sacrifice_fly);
             line.gidp += u32::from(grounded_into_double_play);
-            if at_bat && (before[1].is_some() || before[2].is_some()) {
+            let risp = if result == "Strikeout" {
+                risp_at_pitch
+            } else {
+                before[1].is_some() || before[2].is_some()
+            };
+            if at_bat && risp {
                 line.risp_ab += 1;
                 line.risp_hits += u32::from(hit);
             }

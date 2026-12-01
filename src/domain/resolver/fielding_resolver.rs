@@ -668,38 +668,42 @@ impl DefensePlayResult {
     }
 }
 
+pub(crate) fn steal_defense_time(
+    target_base: Base,
+    pitcher: &PitcherInfo,
+    catcher: &CatcherInfo,
+    pitch_flight_time: f64,
+) -> f64 {
+    // The stored delivery attribute is centered at zero in generated and legacy rosters.
+    let motion = 1.20 + 0.12 * pitcher.delivery_motion_time.clamp(-3.0, 3.0);
+    let distance = calculate_polar_distance(
+        &Base::Home.polar_position(),
+        &target_base.polar_position(),
+    );
+    motion
+        + pitch_flight_time
+        + catcher.fielder_info.prep_time
+        + distance / catcher.fielder_info.throw_speed
+        + TOUCH_PENALTY_TIME
+}
+
 pub fn evaluate_base_stealing(
-    target_base: Base,     // Second (steal 2nd) or Third (steal 3rd)
-    pitcher: &PitcherInfo, // Quick motion speed, pitch velocity
-    catcher: &CatcherInfo, // Arm strength (pop time), control
+    target_base: Base,
+    pitcher: &PitcherInfo,
+    catcher: &CatcherInfo,
+    pitch_flight_time: f64,
     rng: &mut dyn RandomProvider,
 ) -> StealDefensePlayResult {
-    // 1. Defense side: total time from pitch to throw completion to 2nd (or 3rd)
-    // Pitcher's motion time (1.0s for quick motion, ~1.3s for normal)
-    let pitch_delivery_time = pitcher.delivery_motion_time;
-
-    // Catcher's pop time (pro average is about 1.9–2.0s)
-    // Varies with throw distance to the target base (2nd: ~38m, 3rd: ~27m)
-    let home_pos = Base::Home.polar_position();
-    let target_pos = target_base.polar_position();
-    let throw_distance = calculate_polar_distance(&home_pos, &target_pos);
-
-    let catcher_pop_time =
-        catcher.fielder_info.prep_time + (throw_distance / catcher.fielder_info.throw_speed);
-
     let final_fielder_position = if rng.random() < WEIGHT_SS_BASE_COVER {
         Position::SS
     } else {
         Position::SB
     };
 
-    // Total defense time = pitcher motion + catcher pop time + tag play (0.3s)
-    let total_defense_time = pitch_delivery_time + catcher_pop_time + TOUCH_PENALTY_TIME;
-
     StealDefensePlayResult {
         throw_target_base: target_base,
-        final_fielder_position: final_fielder_position,
-        defense_time: total_defense_time,
+        final_fielder_position,
+        defense_time: steal_defense_time(target_base, pitcher, catcher, pitch_flight_time),
     }
 }
 
@@ -1097,7 +1101,8 @@ mod tests {
         let throw_distance =
             calculate_polar_distance(&Base::Home.polar_position(), &target_base.polar_position());
 
-        pitcher.delivery_motion_time
+        (1.20 + 0.12 * pitcher.delivery_motion_time)
+            + 0.42
             + catcher.fielder_info.prep_time
             + (throw_distance / catcher.fielder_info.throw_speed)
             + 0.3
@@ -1157,7 +1162,7 @@ mod tests {
         let catcher = catcher(0.4, 35.0);
         let mut rng = fixed_rng();
 
-        let result = evaluate_base_stealing(Base::Second, &pitcher, &catcher, &mut *rng);
+        let result = evaluate_base_stealing(Base::Second, &pitcher, &catcher, 0.42, &mut *rng);
 
         assert_eq!(result.throw_target_base, Base::Second);
         assert!(matches!(
@@ -1177,8 +1182,8 @@ mod tests {
         let mut second_rng = fixed_rng();
         let mut third_rng = fixed_rng();
         let second_result =
-            evaluate_base_stealing(Base::Second, &pitcher, &catcher, &mut *second_rng);
-        let third_result = evaluate_base_stealing(Base::Third, &pitcher, &catcher, &mut *third_rng);
+            evaluate_base_stealing(Base::Second, &pitcher, &catcher, 0.42, &mut *second_rng);
+        let third_result = evaluate_base_stealing(Base::Third, &pitcher, &catcher, 0.42, &mut *third_rng);
 
         assert_eq!(third_result.throw_target_base, Base::Third);
         assert_near(

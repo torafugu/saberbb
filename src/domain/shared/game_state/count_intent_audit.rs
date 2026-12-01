@@ -122,6 +122,7 @@ mod tests {
             name: "Manager".into(),
             batting_policy: ManagerBattingPolicy::PutBallInPlay,
             lineup_strategy: Default::default(),
+            steal_policy: Default::default(),
         };
         assert_eq!(
             early_line_drive_probability(&trace(

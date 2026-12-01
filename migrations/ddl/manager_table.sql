@@ -3,5 +3,6 @@ CREATE TABLE manager (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
     batting_policy TEXT NOT NULL,
-    lineup_strategy TEXT
+    lineup_strategy TEXT,
+    steal_policy TEXT
 );

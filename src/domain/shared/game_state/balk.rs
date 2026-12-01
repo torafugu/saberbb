@@ -87,6 +87,7 @@ impl GameState {
         let seq = self.count_seq;
         let count_len = self.inning.counts.len();
         let scores = (self.away_total_point, self.home_total_point);
+        let batting_order = (self.away_lineup.current_index, self.home_lineup.current_index);
         let workloads = self.game_result.position_player_workloads.clone();
 
         let result = play(self);
@@ -98,6 +99,7 @@ impl GameState {
         self.count_seq = seq;
         self.inning.counts.truncate(count_len);
         (self.away_total_point, self.home_total_point) = scores;
+        (self.away_lineup.current_index, self.home_lineup.current_index) = batting_order;
         let game = &mut self.game_result;
         game.position_player_workloads = workloads;
         game.player_pitchings.retain(|row| row.count_seq < seq);

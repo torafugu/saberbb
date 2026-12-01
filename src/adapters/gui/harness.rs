@@ -337,8 +337,10 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     );
     h.click("tactics-baserunning").await?;
     anyhow::ensure!(
-        h.html().contains("Baserunning tactics are not implemented yet."),
-        "Baserunning must show its implementation status in English"
+        h.html().contains("Manager second-base steal policies")
+            && h.html().contains("<code>Aggressive</code>")
+            && h.html().matches("scope=\"row\"").count() == 4,
+        "Baserunning must show all four manager steal policies in English"
     );
     h.click("tactics-player-usage").await?;
     let usage = h.html();
@@ -368,8 +370,8 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     h.save(output, "tactics-pitching-japanese")?;
     h.click("tactics-baserunning").await?;
     anyhow::ensure!(
-        h.html().contains(">走塁<") && h.html().contains("走塁戦術は未実装です。"),
-        "Baserunning must show its Japanese label and status after a language switch"
+        h.html().contains(">走塁<") && h.html().contains("監督の二盗方針"),
+        "Baserunning must show its Japanese label and policies after a language switch"
     );
     h.click("tactics-player-usage").await?;
     let usage = h.html();
