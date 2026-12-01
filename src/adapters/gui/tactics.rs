@@ -13,6 +13,7 @@ mod usage;
 enum TacticsTab {
     Batting,
     Pitching,
+    Baserunning,
     PlayerUsage,
 }
 
@@ -23,6 +24,7 @@ pub(super) fn Tactics() -> Element {
     let tabs = [
         (Batting, "tactics-batting", "打撃"),
         (Pitching, "tactics-pitching", "投球"),
+        (Baserunning, "tactics-baserunning", "走塁"),
         (PlayerUsage, "tactics-player-usage", "選手起用"),
     ];
     rsx! {
@@ -66,6 +68,9 @@ pub(super) fn Tactics() -> Element {
                     weight_labels: Some(["コンタクト優先度", "ライナー優先度", "状況への適応度"]),
                     rows: BatterCharacter::iter().map(batter_character).collect::<Vec<_>>(),
                 }
+            },
+            Baserunning => rsx! {
+                p { class: "empty", {tr("走塁戦術は未実装です。")} }
             },
             PlayerUsage => rsx! { usage::PlayerUsage {} },
         }

@@ -32,6 +32,8 @@ pub fn translate(source:&str,language:Language)->String {
         "戦術の種別" => "Tactic type",
         "打撃" => "Batting",
         "投球" => "Pitching",
+        "走塁" => "Baserunning",
+        "走塁戦術は未実装です。" => "Baserunning tactics are not implemented yet.",
         "選手起用" => "Player usage",
         "投手の起用基準" => "Pitcher usage criteria",
         "打者・野手の起用基準" => "Batter and fielder usage criteria",
