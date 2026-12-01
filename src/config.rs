@@ -127,6 +127,7 @@ pub struct SimulationConfig {
     pub swing_speed_bonus_ms: f64,
     pub swing_speed_cap_ms: f64,
     pub swing_execution: String,
+    pub observe_pitch_timing: bool,
     pub catcher_blocking: bool,
     pub pitch_border_1_2: bool,
     pub pitch_third_base_risk_weight: f64,
@@ -145,6 +146,7 @@ impl Default for SimulationConfig {
             swing_speed_bonus_ms: 0.0,
             swing_speed_cap_ms: 34.0,
             swing_execution: "mixture".into(),
+            observe_pitch_timing: true,
             catcher_blocking: true,
             pitch_border_1_2: false,
             pitch_third_base_risk_weight: 0.0,
@@ -254,8 +256,9 @@ mod tests {
 
     #[test]
     fn simulation_overrides_survive_serialization() {
-        let config = read("language = 'ja-JP'\n[simulation]\ncatcher_blocking = false\nswing_execution = 'gaussian'\npitch_control_cap = 1.5\nscheduled_game_seed = 42").unwrap();
+        let config = read("language = 'ja-JP'\n[simulation]\ncatcher_blocking = false\nobserve_pitch_timing = false\nswing_execution = 'gaussian'\npitch_control_cap = 1.5\nscheduled_game_seed = 42").unwrap();
         assert!(!config.simulation.catcher_blocking);
+        assert!(!config.simulation.observe_pitch_timing);
         assert_eq!(config.simulation.scheduled_game_seed, Some(42));
         assert_eq!(config.simulation.pitch_control_cap, Some(1.5));
         assert_eq!(

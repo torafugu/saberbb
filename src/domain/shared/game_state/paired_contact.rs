@@ -239,6 +239,7 @@ impl GameState {
             pitch_border_1_2: self.pitch_border_1_2,
             third_base_pitch_risk_weight: self.third_base_pitch_risk_weight,
             catcher_blocking: self.catcher_blocking,
+            observe_pitch_timing: self.observe_pitch_timing,
             record_contact_states: false,
             track_position_player_workload: false,
             away_manager: live.away_manager.clone(),
