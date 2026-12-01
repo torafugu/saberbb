@@ -91,6 +91,7 @@ impl<R: GameRoundRepository> GameService<R> {
         };
         let execution_model = settings.swing_execution_model()?;
         let catcher_blocking = settings.catcher_blocking;
+        let observe_pitch_timing = settings.observe_pitch_timing;
         let pitch_border_1_2 = settings.pitch_border_1_2;
         let third_base_pitch_risk_weight = settings.pitch_third_base_risk_weight;
         let pitch_location_error_floor = settings.pitch_location_error_floor;
@@ -113,6 +114,7 @@ impl<R: GameRoundRepository> GameService<R> {
             swing_speed_cap_ms = ?swing_speed.cap_ms,
             collision_power_retained_fraction = LIVE_COLLISION_POWER_RETAINED_FRACTION,
             ?execution_model,
+            observe_pitch_timing,
             pitch_border_1_2,
             third_base_pitch_risk_weight,
             pitch_location_error_floor,
@@ -179,6 +181,7 @@ impl<R: GameRoundRepository> GameService<R> {
                             pitch_border_1_2,
                             third_base_pitch_risk_weight,
                             catcher_blocking,
+                            observe_pitch_timing,
                         )
                     })
                 })?;
@@ -276,6 +279,7 @@ pub fn simulate_game_with_pregame(
     record_contact_states: bool,
     lineup_source: Option<&GameSchedule>,
 ) -> Result<GameResult> {
+    let settings = crate::config::load_app_config()?.simulation;
     simulate_staffed_game(
         schedule,
         rng,
@@ -285,12 +289,13 @@ pub fn simulate_game_with_pregame(
         pitch_budget,
         record_contact_states,
         lineup_source,
-        crate::config::load_app_config()?.simulation.swing_execution_model()?,
+        settings.swing_execution_model()?,
         PitchLocationSettings::default(),
         false,
         false,
         0.0,
         false,
+        settings.observe_pitch_timing,
     )
 }
 
@@ -309,6 +314,7 @@ fn simulate_staffed_game(
     pitch_border_1_2: bool,
     third_base_pitch_risk_weight: f64,
     catcher_blocking: bool,
+    observe_pitch_timing: bool,
 ) -> Result<GameResult> {
     let weights = PitcherAttributeWeights::default();
     let staff = |team| {
@@ -326,6 +332,7 @@ fn simulate_staffed_game(
     state.pitch_border_1_2 = pitch_border_1_2;
     state.third_base_pitch_risk_weight = third_base_pitch_risk_weight;
     state.catcher_blocking = catcher_blocking;
+    state.observe_pitch_timing = observe_pitch_timing;
     if lineup_source.is_some() {
         ensure!(
             state.game_result.id == schedule.id,

@@ -22,7 +22,7 @@ use crate::domain::resolver::fielding_resolver::{
 use crate::domain::resolver::fielding_timing::DefenseTimeCalculator;
 use crate::domain::resolver::pitching_resolver::{
     MatchupContext, PitchDisplacement, PitchLocationSettings, calculate_ball_movement, calculate_hanging_pitch_effect,
-    calculate_location_bias, calculate_pitch_offset, create_pitch,
+    calculate_location_bias, calculate_pitch_offset_with_timing, create_pitch,
     create_pitch_for_call_with_execution, low_pitch_block_probability,
 };
 use crate::domain::resolver::running_resolver::{
@@ -547,6 +547,7 @@ pub struct GameState {
     pub(crate) pitch_border_1_2: bool,
     pub(crate) third_base_pitch_risk_weight: f64,
     pub(crate) catcher_blocking: bool,
+    pub(crate) observe_pitch_timing: bool,
     pub away_manager:Option<super::batting_personnel::Manager>,
     pub home_manager:Option<super::batting_personnel::Manager>,
     pub batter_characters:std::collections::BTreeMap<i64,super::batting_personnel::BatterCharacter>,
@@ -605,6 +606,7 @@ impl GameState {
             pitch_border_1_2: false,
             third_base_pitch_risk_weight: 0.0,
             catcher_blocking: false,
+            observe_pitch_timing: false,
             away_manager:game_schedule.away_team.manager.clone(),home_manager:game_schedule.home_team.manager.clone(),
             batter_characters:game_schedule.away_team.players.iter().chain(&game_schedule.home_team.players).map(|p|(p.info.id,p.batting_character)).collect(),
             batting_strategy_settings: BattingStrategySettings::player_driven(),
@@ -1563,7 +1565,7 @@ impl GameState {
 
         let location_bias = calculate_location_bias(pitched_ball.actual_location);
 
-        let pitch_displacement = calculate_pitch_offset(
+        let pitch_displacement = calculate_pitch_offset_with_timing(
             self.rng.as_mut(),
             &pitched_ball,
             &expected_ball,
@@ -1571,6 +1573,7 @@ impl GameState {
             &location_bias,
             batter.batting_eye,
             self.base_four_seam_speed,
+            self.observe_pitch_timing,
         );
 
         self.game_result.add_player_pitching(

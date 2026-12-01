@@ -14,6 +14,10 @@ const PITCH_OFFSET_DECISION_RATIO: f64 = 0.6;
 // Pitch decelerates by approx. 8–10% from initial velocity due to air resistance by the time it reaches the mitt,
 // so the average speed during flight is approx. 95% (0.95) of initial velocity
 const AIR_DRAG_FACTOR: f64 = 0.95;
+const TIMING_OBSERVATION_TIMES_SEC: [f64; 2] = [0.050, 0.150];
+// Longitudinal position uncertainty and the batter's prior speed uncertainty.
+const TIMING_POSITION_SIGMA_M: f64 = 0.040;
+const TIMING_PRIOR_SPEED_SIGMA_MS: f64 = 2.5;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PitchLocationSettings {
@@ -261,6 +265,28 @@ pub fn calculate_pitch_offset(
     batting_eye: f64,
     base_four_seam_speed: f64,
 ) -> PitchDisplacement {
+    calculate_pitch_offset_with_timing(
+        rng,
+        pitched_ball,
+        expected_ball,
+        matchup,
+        location_bias,
+        batting_eye,
+        base_four_seam_speed,
+        false,
+    )
+}
+
+pub(crate) fn calculate_pitch_offset_with_timing(
+    rng: &mut dyn RandomProvider,
+    pitched_ball: &PitchedBall,
+    expected_ball: &PitchedBall,
+    matchup: &MatchupContext,
+    location_bias: &LocationBias,
+    batting_eye: f64,
+    base_four_seam_speed: f64,
+    observe_pitch_timing: bool,
+) -> PitchDisplacement {
     // 1. Point at which the batter commits to the swing (approx. 60% of total flight time)
     let remaining_time = pitched_ball.flight_time * (1.0 - PITCH_OFFSET_DECISION_RATIO);
 
@@ -292,6 +318,7 @@ pub fn calculate_pitch_offset(
         expected_ball,
         batting_eye,
         base_four_seam_speed,
+        observe_pitch_timing,
     ) + location_bias.timing_bias_sec;
 
     PitchDisplacement {
@@ -332,16 +359,34 @@ fn calculate_timing_offset(
     expected_ball: &PitchedBall,
     batting_eye: f64,
     base_four_seam_speed: f64,
+    observe_pitch_timing: bool,
 ) -> f64 {
-    // 1. Actual flight time (calculated from extension and actual pitch speed)
-    let actual_release_point = pitched_ball.release_point.y * rng.normal_factor_std_1_percent();
+    // Both timing models use the same two normal draws.
+    let release_factor = rng.normal_factor_std_1_percent();
+    let perceived_release_error = rng.normal_std_1_percent();
+
+    if observe_pitch_timing
+        && let Some(offset) = observed_pitch_timing_offset(
+            pitched_ball,
+            expected_ball,
+            batting_eye,
+            [
+                (release_factor - 1.0) * 100.0,
+                perceived_release_error * 100.0,
+            ],
+        )
+    {
+        return offset;
+    }
+
+    let actual_release_point = pitched_ball.release_point.y * release_factor;
     let actual_flight_time = calculate_flight_time(pitched_ball.speed, actual_release_point);
 
     let residual = uncorrected_fraction(batting_eye, BATTING_EYE_TIMING_MIDPOINT);
 
     // 2. Predicted flight time the batter calculates in their mind
-    let release_point_seen_from_batter = actual_release_point
-        * (1.0 + rng.normal_random(0.0, 0.01, 0.0, 1.0, 0.0) * residual);
+    let release_point_seen_from_batter =
+        actual_release_point * (1.0 + perceived_release_error * residual);
     let expected_flight_time =
         calculate_flight_time(expected_ball.speed, release_point_seen_from_batter);
 
@@ -352,10 +397,66 @@ fn calculate_timing_offset(
     // Sign convention for why raw_delta_t > 0 means late:
     // actual_time > expected_time (ball arrives slower) = batter swung too early (Early)
     // actual_time < expected_time (ball arrives faster) = batter swung late (Late)
-    let delta_t_sec =
-        (expected_flight_time - actual_flight_time) * residual * speed_factor;
+    let delta_t_sec = (expected_flight_time - actual_flight_time) * residual * speed_factor;
 
     delta_t_sec
+}
+
+fn observed_pitch_timing_offset(
+    actual: &PitchedBall,
+    expected: &PitchedBall,
+    batting_eye: f64,
+    noise: [f64; 2],
+) -> Option<f64> {
+    let flight_time = actual.flight_time;
+    if !flight_time.is_finite() || flight_time <= TIMING_OBSERVATION_TIMES_SEC[1] {
+        return None;
+    }
+
+    // The pitch model uses constant longitudinal speed equal to its flight average.
+    // Sample only the early positions before passing them to the batter's estimator.
+    let position_sigma = TIMING_POSITION_SIGMA_M * (-0.5 * batting_eye.clamp(-4.0, 4.0)).exp();
+    let positions = std::array::from_fn(|i| {
+        actual.release_point.y * (1.0 - TIMING_OBSERVATION_TIMES_SEC[i] / flight_time)
+            + position_sigma * noise[i]
+    });
+    let arrival = estimate_observed_arrival_time(
+        positions,
+        expected.speed * AIR_DRAG_FACTOR,
+        position_sigma,
+    )?;
+    // The realized arrival time is used to score the prediction.
+    Some(arrival - flight_time)
+}
+
+fn estimate_observed_arrival_time(
+    positions: [f64; 2],
+    prior_speed: f64,
+    position_sigma: f64,
+) -> Option<f64> {
+    let [first, last] = positions;
+    if !(first.is_finite()
+        && last.is_finite()
+        && first > last
+        && last > 0.0
+        && prior_speed.is_finite()
+        && prior_speed > 0.0
+        && position_sigma.is_finite()
+        && position_sigma >= 0.0)
+    {
+        return None;
+    }
+
+    let [first_time, last_time] = TIMING_OBSERVATION_TIMES_SEC;
+    let interval = last_time - first_time;
+    let observed_speed = (first - last) / interval;
+    // Independent position errors contribute to both ends of the speed measurement.
+    let observed_variance = 2.0 * (position_sigma / interval).powi(2);
+    let prior_variance = TIMING_PRIOR_SPEED_SIGMA_MS.powi(2);
+    let observation_weight = prior_variance / (prior_variance + observed_variance);
+    let estimated_speed = prior_speed + observation_weight * (observed_speed - prior_speed);
+    let arrival = (first_time + last_time) * 0.5 + (first + last) * 0.5 / estimated_speed;
+    (arrival.is_finite() && arrival > last_time).then_some(arrival)
 }
 
 // TODO: half_height_m and half_height_m should be related with batter's height
@@ -1036,6 +1137,78 @@ mod tests {
     }
 
     #[test]
+    fn early_observations_update_arrival_in_both_directions() {
+        let prior_speed = 38.0;
+        let release_distance = 17.0;
+        for actual_speed in [34.0, 42.0] {
+            let positions =
+                TIMING_OBSERVATION_TIMES_SEC.map(|time| release_distance - actual_speed * time);
+            let prior_arrival = release_distance / prior_speed;
+            let actual_arrival = release_distance / actual_speed;
+            let updated =
+                estimate_observed_arrival_time(positions, prior_speed, TIMING_POSITION_SIGMA_M)
+                    .unwrap();
+            assert!(updated > prior_arrival.min(actual_arrival));
+            assert!(updated < prior_arrival.max(actual_arrival));
+            assert_near(
+                estimate_observed_arrival_time(positions, prior_speed, 0.0).unwrap(),
+                actual_arrival,
+            );
+        }
+    }
+
+    #[test]
+    fn batting_eye_makes_timing_less_sensitive_to_observation_error() {
+        let expected = pitched_ball(40.0, 2300.0, 0.0, 1.0, 0.0, 17.0, 0.0);
+        let mut actual = expected;
+        actual.flight_time = calculate_flight_time(actual.speed, actual.release_point.y);
+        let noise = [1.0, -1.0];
+        let high_eye = observed_pitch_timing_offset(&actual, &expected, 2.0, noise).unwrap();
+        let low_eye = observed_pitch_timing_offset(&actual, &expected, -1.0, noise).unwrap();
+        assert!(high_eye.abs() < low_eye.abs());
+    }
+
+    #[test]
+    fn timing_observation_preserves_pitch_offsets_and_rng_position() {
+        let expected = pitched_ball(40.0, 2300.0, 0.0, 1.0, 0.0, 17.0, 0.0);
+        let mut actual = pitched_ball(35.0, 1800.0, 30.0, 1.0, 0.0, 17.0, 0.0);
+        actual.flight_time = calculate_flight_time(actual.speed, actual.release_point.y);
+        let matchup = MatchupContext {
+            throw_side: RL::Right,
+            batting_side: RL::Right,
+        };
+        let bias = calculate_location_bias(actual.actual_location);
+        let mut legacy_rng = RealRng::from_seed(17);
+        let mut observed_rng = RealRng::from_seed(17);
+        let calculate = |rng: &mut dyn RandomProvider, observe| {
+            calculate_pitch_offset_with_timing(
+                rng,
+                &actual,
+                &expected,
+                &matchup,
+                &bias,
+                TEST_BATTING_EYE,
+                TEST_BASE_FOUR_SEAM_SPEED,
+                observe,
+            )
+        };
+        let legacy = calculate(&mut legacy_rng, false);
+        let observed = calculate(&mut observed_rng, true);
+        assert_ne!(legacy.timing_offset_sec, observed.timing_offset_sec);
+        assert_eq!(
+            legacy,
+            PitchDisplacement {
+                timing_offset_sec: legacy.timing_offset_sec,
+                ..observed
+            }
+        );
+        assert_eq!(legacy_rng.random(), observed_rng.random());
+
+        actual.flight_time = TIMING_OBSERVATION_TIMES_SEC[1];
+        assert!(observed_pitch_timing_offset(&actual, &expected, 0.0, [0.0; 2]).is_none());
+    }
+
+    #[test]
     fn calculate_timing_offset_is_negative_for_slower_than_expected_pitch() {
         let mut rng = FixedRng::new(0.0);
         let ball = pitched_ball(37.5, 2300.0, 0.0, 1.0, 0.0, 1.75, 0.42);
@@ -1048,6 +1221,7 @@ mod tests {
                 &expected_ball,
                 TEST_BATTING_EYE,
                 TEST_BASE_FOUR_SEAM_SPEED,
+                false,
             ) < 0.0
         );
     }
@@ -1065,6 +1239,7 @@ mod tests {
                 &expected_ball,
                 TEST_BATTING_EYE,
                 TEST_BASE_FOUR_SEAM_SPEED,
+                false,
             ) > 0.0
         );
     }
