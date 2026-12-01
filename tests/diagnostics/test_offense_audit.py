@@ -371,6 +371,77 @@ class OffenseAuditTest(unittest.TestCase):
             self.assertEqual(path.read_bytes(), before)
             json.dumps(report, allow_nan=False)
 
+    def test_batted_ball_export_joins_the_first_fielding_leg_in_scope(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'test.db'
+            self.fixture(path)
+            with sqlite3.connect(path) as conn:
+                conn.executescript('''
+                    ALTER TABLE game ADD stadium_id DEFAULT 3;
+                    ALTER TABLE player_game_batting ADD outbound_result DEFAULT 'InField';
+                    ALTER TABLE player_game_batting ADD pitcher_id DEFAULT 30;
+                    ALTER TABLE player_game_batting ADD polar_angle;
+                    ALTER TABLE player_game_batting ADD total_time;
+                    ALTER TABLE player_game_batting ADD first_bounce_distance;
+                    ALTER TABLE player_game_batting ADD first_bounce_angle;
+                    ALTER TABLE player_game_batting ADD fence_impact_distance;
+                    ALTER TABLE player_game_batting ADD fence_impact_angle;
+                    ALTER TABLE player_game_batting ADD fence_impact_time;
+                    ALTER TABLE player_game_batting ADD decision_swung;
+                    UPDATE player_game_batting SET outbound_result='HomeRun' WHERE result='HomeRun';
+                    INSERT INTO player_game_batting
+                        (game_id,count_seq,batter_id,result,launch_speed,launch_angle,adjusted_contact_type,
+                         final_hla_deg,first_bounce_time,first_bounce_distance,fence_impact_time)
+                    VALUES (1,6,7,'Double',43,35,'SolidContact',-32,4,90,3),
+                           (1,7,8,'Out',44,34,'SolidContact',10,NULL,NULL,NULL),
+                           (1,8,8,'Out',40,17,'SolidContact',27,2,58,NULL),
+                           (1,9,9,'HomeRun',48,35,'SolidContact',0,NULL,NULL,NULL);
+                    UPDATE player_game_batting SET decision_swung=0 WHERE count_seq=8;
+                    CREATE TABLE stadium(id PRIMARY KEY,name,fence_height);
+                    INSERT INTO stadium VALUES (3,'Park',4);
+                    CREATE TABLE player_info(id PRIMARY KEY,team_id,first_name,last_name);
+                    INSERT INTO player_info VALUES (7,1,'A','A'),(8,1,'B','B'),(9,2,'C','C');
+                    CREATE TABLE player_game_fielding(game_id,count_seq,seq,catch_fielder_position,
+                        interception_fielder_position,catch_type,play_type,time_to_field);
+                    INSERT INTO player_game_fielding VALUES
+                        (1,6,0,'C',NULL,NULL,'TouchPlay',0),
+                        (1,6,1,'LF','LF','BounceCatch','TouchPlay',5),
+                        (1,6,2,'SB',NULL,NULL,'TouchPlay',6),
+                        (1,7,1,'CF','CF','DirectFly','CatchPlay',3.5),
+                        (2,7,1,'RF',NULL,'BounceCatch','TouchPlay',6);
+                    CREATE TABLE player_game_fielding_candidate(game_id,count_seq,fielder_position,fielder_id,
+                        lane_eligible,distance_eligible,evaluated,air_samples,reachable_samples,risk_ok_samples,
+                        max_air_margin_sec,required_margin_sec,end_reason,interception_catch_type,
+                        interception_time_sec,selected,selected_path);
+                    INSERT INTO player_game_fielding_candidate VALUES
+                        (1,6,'LF',55,1,1,1,6,1,0,-.2,.3,'FenceImpact',NULL,NULL,0,NULL),
+                        (1,6,'SS',56,1,1,1,6,1,0,-.2,.3,'FenceImpact',NULL,NULL,0,NULL),
+                        (2,6,'RF',58,1,1,1,6,1,0,-.2,.3,'FenceImpact',NULL,NULL,0,NULL);
+                ''')
+            before = path.read_bytes()
+            command = [sys.executable, offense_audit.__file__, '--batter-id', '7', '--season', '2026',
+                       '--batted-balls']
+            proc = subprocess.run(command, env=dict(os.environ, SABERBB_DB=str(path)), text=True,
+                                  capture_output=True, check=True)
+            report = json.loads(proc.stdout)
+            details = report['batted_balls']
+            self.assertEqual([(row['game_id'], row['count_seq'], row['cohort'], row['result'])
+                              for row in details['plays']],
+                             [(1, 3, 'selected', 'HomeRun'), (1, 6, 'selected', 'Double'),
+                              (1, 7, 'teammate', 'Out')])
+            hr, double, fly_out = details['plays']
+            self.assertIsNone(hr['first_fielding'])
+            self.assertEqual((double['final_hla_deg'], double['fence_impact_time']), (-32, 3))
+            self.assertEqual(double['first_fielding']['time_to_field'], 5)
+            self.assertIsNone(double['first_fielding']['catch_z_m'])
+            self.assertFalse(double['outfield_fly_out'])
+            self.assertTrue(fly_out['outfield_fly_out'])
+            self.assertEqual([(row['count_seq'], row['fielder_id']) for row in details['outfield_candidates']],
+                             [(6, 55)])
+            self.assertEqual(details['stadiums'][0]['fence_height'], 4)
+            self.assertEqual(report['selected']['batting']['fair_contacts'], 2)
+            self.assertEqual(path.read_bytes(), before)
+
     def test_cli_requires_database_environment(self):
         env = dict(os.environ)
         env.pop('SABERBB_DB', None)
