@@ -2,7 +2,10 @@ use super::locale::tr;
 use dioxus::prelude::*;
 use crate::application::viewing::{self, Catalog};
 use crate::domain::shared::player::FieldingPosition;
-use super::{blocking, tables::{DataTable, ErrorPanel}, game::Games, teams::Teams};
+use super::{blocking, tables::{DataTable, ErrorPanel}, game::Games, tactics::Tactics, teams::Teams};
+
+const MANAGEMENT_VIEW: u8 = 6;
+const TACTICS_VIEW: u8 = 7;
 
 #[component]
 pub fn App() -> Element {
@@ -69,28 +72,36 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
     let stats_team=if view()==1 {0} else {team()};
     let controller=use_context::<super::management::Controller>();
     let busy=controller.state.read().busy;
-    let headings = [{tr("試合結果")}, {tr("順位表")}, {tr("打撃成績")}, {tr("投手成績")}, {tr("守備成績")}, {tr("チーム・選手")}, {tr("管理")}];
+    let headings = ["試合結果", "順位表", "打撃成績", "投手成績", "守備成績", "チーム・選手", "管理", "戦術"];
+    let navigation = [0, 1, 2, 3, 4, 5, TACTICS_VIEW, MANAGEMENT_VIEW];
     rsx! {
         aside { class:"sidebar",
             div { class:"brand", span { class:"brand-mark","S" } div { strong {"SABERBB"} small {"BASEBALL LAB"} } }
             nav {
-                for (i,label) in headings.iter().enumerate() {
-                    button { id:format!("nav-{i}"), class:if view()==i as u8 {"nav-item selected"} else {"nav-item"},
-                        onclick:move |_|{view.set(i as u8);selected_game.set(None);}, strong {"{label}"} }
+                for destination in navigation {
+                    button { id: format!("nav-{destination}"), class: if view() == destination {"nav-item selected"} else {"nav-item"},
+                        onclick: move |_| { view.set(destination); selected_game.set(None); },
+                        strong { {tr(headings[usize::from(destination)])} }
+                    }
                 }
             }
         }
         main {
-            header { class:"topbar", div { p {class:"eyebrow","SEASON ARCHIVE / LIVE DATABASE"} h1 {"{headings[view() as usize]}"} }
-                // The language switch is only offered on the Management screen.
-                if view()==6 { super::locale::LanguageSwitch {disabled:busy} }
-                button {id:format!("refresh"),class:"refresh",disabled:busy,onclick:move |_|onrefresh.call(()),{tr("↻ 再読み込み")}} }
-            if busy { button {class:"job-banner",onclick:move |_|view.set(6),{tr("管理処理を実行中… 進捗を見る")}} }
+            header { class:"topbar", div {
+                    if view() != TACTICS_VIEW { p {class:"eyebrow","SEASON ARCHIVE / LIVE DATABASE"} }
+                    h1 { {tr(headings[usize::from(view())])} }
+                }
+                if view() == MANAGEMENT_VIEW { super::locale::LanguageSwitch {disabled:busy} }
+                if view() != TACTICS_VIEW {
+                    button {id:format!("refresh"),class:"refresh",disabled:busy,onclick:move |_|onrefresh.call(()),{tr("↻ 再読み込み")}}
+                }
+            }
+            if busy { button {class:"job-banner",onclick:move |_|view.set(MANAGEMENT_VIEW),{tr("管理処理を実行中… 進捗を見る")}} }
             if view()==0 && selected_game().is_some() {
                 div { class:"filters",
                     button {id:"back-to-games",class:"back-button",onclick:move |_|selected_game.set(None),{tr("← 一覧へ")}}
                 }
-            } else if view()!=6 {
+            } else if !matches!(view(), MANAGEMENT_VIEW | TACTICS_VIEW) {
             div { class: if view() == 4 { "filters fielding-filters" } else { "filters" },
                 if view()==0 { label { {tr("シーズン")} select { id:format!("season-filter"), value:games_season().to_string(), onchange:move |e|{games_season.set(e.value().parse().unwrap_or(0));games_page.set(0);},
                     if catalog.seasons.is_empty() { option {value:"0",{tr("完了試合なし")}} }
@@ -149,6 +160,7 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
                     season: stats_season, qualified_only, refresh, position: fielding_position()
                 } },
                 5 => rsx!{ Teams {key:"team-{team()}",team:team(),refresh} },
+                TACTICS_VIEW => rsx! { Tactics {} },
                 _ => rsx!{ super::management::Management {} },
             }
         }

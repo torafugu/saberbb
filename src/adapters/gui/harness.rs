@@ -301,7 +301,48 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     h.click("language-en-US").await?;
     h.save(output,"management-english")?;
     anyhow::ensure!(h.html().contains("Generate players"),"management English translation missing");
-    h.click("language-ja-JP").await?;
+    h.click("nav-7").await?;
+    let batting = h.html();
+    anyhow::ensure!(
+        batting.contains("<h1>Tactics</h1>")
+            && batting.contains("Manager batting policies")
+            && batting.contains("Batter tendencies")
+            && batting.contains("<code>Situational</code>")
+            && batting.contains("<code>LineDriveOriented</code>")
+            && batting.matches("scope=\"row\"").count() == 8
+            && !batting.contains("team-filter")
+            && !batting.contains("league-filter"),
+        "Tactics must show the batting catalog in English before rosters are created"
+    );
+    h.save(output, "tactics-batting-english")?;
+    h.click("tactics-pitching").await?;
+    let pitching = h.html();
+    anyhow::ensure!(
+        pitching.contains("Manager-level pitching strategies")
+            && pitching.contains("Player-level preferences (pitchers)")
+            && pitching.contains("Player-level calling styles (catchers)")
+            && pitching.contains("<code>PitchAround</code>")
+            && pitching.contains("<code>Flexible</code>")
+            && pitching.contains("<code>Adaptive</code>")
+            && pitching.matches("scope=\"row\"").count() == 13
+            && !pitching.contains("Manager batting policies"),
+        "The pitching tab must show team strategies and both battery roles"
+    );
+    h.language("ja-JP", "nav-7").await?;
+    h.click("tactics-pitching").await?;
+    anyhow::ensure!(
+        h.html().contains("監督レベルの投球方針")
+            && h.html().contains("選手レベルの配球傾向（捕手）"),
+        "Japanese pitching tactics must be available after a language switch"
+    );
+    h.save(output, "tactics-pitching-japanese")?;
+    h.click("tactics-batting").await?;
+    anyhow::ensure!(
+        h.html().contains("選手レベルの打撃傾向")
+            && !h.html().contains("監督レベルの投球方針"),
+        "Switching back must restore the batting catalog"
+    );
+    h.click("nav-6").await?;
     h.input("manage-schedule-amount","input","0").await?;
     anyhow::ensure!(h.html().contains("1〜255の整数"),"invalid season count was not rejected");
     h.input("manage-schedule-amount","input","1").await?;

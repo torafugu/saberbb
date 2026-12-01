@@ -21,3 +21,13 @@
 
 .filters .game-search{margin-left:auto;align-self:flex-end}
 @media(max-width:1000px){.filters .game-search{margin-left:0}}
+
+.tactics-heading { padding: 18px 20px; }
+.tactics-heading h2 { margin: 0; }
+.tactics-heading p { margin: 6px 0 0; color: #60736e; }
+.tactics-table { white-space: normal; }
+.tactics-table th, .tactics-table td { text-align: left; line-height: 1.6; }
+.tactics-table td:nth-child(2) { min-width: 15rem; }
+.tactics-table tbody th { position: static; color: inherit; background: transparent; white-space: nowrap; }
+.tactics-table code { display: block; font-size: 11px; font-weight: 400; color: #576d63; }
+.tactics-table .tactics-weight { text-align: right; }

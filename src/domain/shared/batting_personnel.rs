@@ -3,7 +3,7 @@ use serde::{Serialize,Deserialize};
 use crate::domain::strategy::position_player_usage::ManagerLineupStrategy;
 use crate::domain::strategy::batting_strategy::{BattingStrategy,BattedBallIntent,BattingPreferences,BattingIntentDecision,decide_batting_intent};
 
-#[derive(Clone,Copy,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, strum_macros::EnumIter)]
 #[serde(rename_all="snake_case")]
 pub enum BatterCharacter { ContactOriented,LineDriveOriented,Adaptive,#[default] Balanced }
 #[derive(Clone,Copy,Debug,PartialEq,Serialize,Deserialize)]
@@ -39,7 +39,7 @@ pub fn generate_preferences(character:BatterCharacter,situation:BattingSituation
         preferred_intent:if line>contact {BattedBallIntent::LineDrive}else{BattedBallIntent::ContactFirst},
         two_strike_protection:protect,runner_advancement:advance,production_opportunity:produce})
 }
-#[derive(Clone,Copy,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, strum_macros::EnumIter)]
 #[serde(rename_all="snake_case")]
 pub enum ManagerBattingPolicy { #[default] LetBatterDecide,PutBallInPlay,SeekLineDrive,Situational }
 #[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
