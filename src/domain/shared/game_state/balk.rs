@@ -112,9 +112,6 @@ impl GameState {
     }
 
     fn accept_balk_pitch(&self, before: &InningState, seq: u16, batter_id: i64) -> bool {
-        if self.inning_state.out != before.out {
-            return false;
-        }
         let Some(batting) = self.game_result.player_battings.last()
             .filter(|row| row.count_seq == seq)
         else {
@@ -122,8 +119,21 @@ impl GameState {
         };
         let after = self.inning_state.runners.current_runners();
         let destinations = BASES.map(|base| after.runner_id_on(base));
+        let retired_at = |runner| {
+            self.game_result.player_runnings.iter().rev()
+                .take_while(|row| row.count_seq == seq)
+                .find(|row| row.target_runner_id == Some(runner) && row.ruling == Ruling::Out)
+                .map(|row| match row.throw_target_base {
+                    Base::First => 0,
+                    Base::Second => 1,
+                    Base::Third => 2,
+                    Base::Home => 3,
+                })
+        };
         let homer = batting.result == BattingResult::HomeRun;
-        if !homer && !destinations.contains(&Some(batter_id)) {
+        if !homer && !destinations.contains(&Some(batter_id))
+            && !retired_at(batter_id).is_some_and(|base| base > 0)
+        {
             return false;
         }
 
@@ -137,8 +147,13 @@ impl GameState {
                 if destination <= index {
                     return false;
                 }
+            } else if let Some(target) = retired_at(runner) {
+                // An out trying for a farther base can stand after the runner has advanced one.
+                if target <= index + 1 {
+                    return false;
+                }
             } else {
-                scored += 1; // No outs on the play. The missing runner must have scored.
+                scored += 1;
             }
         }
         self.inning.counts.last().is_some_and(|count| count.point >= scored)
@@ -234,6 +249,51 @@ mod tests {
                 game.inning_state.runners.current_runners().runner_id_on(Base::First),
                 bases_loaded.then_some(99),
             );
+        }
+    }
+
+    #[test]
+    fn a_runner_retired_after_the_awarded_base_can_leave_the_play_in_force() {
+        for (target, accepted) in [(Base::Second, false), (Base::Third, true)] {
+            let mut game = game_state();
+            game.advance_half_inning().unwrap();
+            let runner = active_runner(11);
+            game.inning_state.runners.runner_1st = Some(runner);
+            game.resolve_pending_balk(101, 99, |game| {
+                game.inning_state.runners.runner_1st = Some(active_runner(99));
+                game.inning_state.add_out();
+                game.game_result.add_player_batting(
+                    game.count_seq,
+                    101,
+                    99,
+                    PlayerGameBattingMetrics::default(),
+                    BattedBall::default(),
+                    None,
+                    BattingResult::Single,
+                );
+                game.game_result.add_player_running(
+                    game.count_seq,
+                    1,
+                    RunningEvent::GrounderPlay,
+                    &RunnerAdvanceResult {
+                        defense_time: 5.0,
+                        runner_time: 5.1,
+                        time_difference: -0.1,
+                        throw_target_base: target,
+                        target_runner: Some(runner),
+                        play_type: PlayType::TouchPlay,
+                        ruling: Ruling::Out,
+                        batting_result: BattingResult::Single,
+                        runs_scored: 0,
+                        unsaved_runners: game.inning_state.runners.current_runners(),
+                    },
+                );
+                game.add_count(0);
+                Ok(())
+            }).unwrap();
+            assert_eq!(game.inning.counts[0].out, u8::from(accepted));
+            assert_eq!(game.game_result.player_battings[0].result.is_balk(), !accepted);
+            assert_eq!(game.game_result.player_runnings.len(), 1);
         }
     }
 }
