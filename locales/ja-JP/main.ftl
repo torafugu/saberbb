@@ -203,6 +203,7 @@ sweeper =  スイーパー
 swing_power = スイング力
 swing_speed = スイング速度
 tag_up = タッチアップ
+retouch = 帰塁
 take = 見逃し
 target_base = 進塁先
 tb = 三

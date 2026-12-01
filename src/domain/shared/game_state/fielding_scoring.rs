@@ -234,7 +234,9 @@ impl DefenseMisplay {
                 Err(misplay) => return Some(Self::Throw(misplay)),
             };
         let (kind, probability, retry_min, retry_span) = match (ruling, play_type) {
-            (Ruling::Out, PlayType::ForcePlay) => (FieldError::MissedBaseTouch, 0.0015, 0.20, 0.50),
+            (Ruling::Out, PlayType::ForcePlay | PlayType::RetouchPlay) => {
+                (FieldError::MissedBaseTouch, 0.0015, 0.20, 0.50)
+            }
             (Ruling::Out, PlayType::TouchPlay) => (FieldError::MissedTag, 0.0040, 0.25, 0.80),
             _ => return None,
         };

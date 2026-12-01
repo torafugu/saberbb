@@ -58,7 +58,7 @@ WITH selected_games AS MATERIALIZED (
     JOIN player_game_running r ON r.game_id = g.id AND r.ruling = 'Out'
     LEFT JOIN player_game_fielding f ON f.game_id = r.game_id AND f.count_seq = r.count_seq
         AND f.seq = CASE r.event WHEN 'DoublePlay' THEN 2 WHEN 'BaseSteal' THEN 0 ELSE 1 END
-    WHERE r.event IN ('GrounderPlay', 'DoublePlay', 'TagUp', 'BaseSteal')
+    WHERE r.event IN ('GrounderPlay', 'DoublePlay', 'TagUp', 'BaseSteal', 'Retouch')
 ), out_credits AS MATERIALIZED (
     SELECT game_id, count_seq, putout AS position, 'PO' AS stat
     FROM out_legs WHERE putout IS NOT NULL

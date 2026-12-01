@@ -29,6 +29,7 @@ pub const ACCELERATION_LAG_FROM_FIRST_TO_THIRD_BASE: f64 = 0.9;
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Deserialize, Serialize, EnumString, AsRefStr)]
 pub enum RunningEvent {
     TagUp,
+    Retouch,
     BaseSteal,
     DoublePlay,
     GrounderPlay,
@@ -37,6 +38,7 @@ impl std::fmt::Display for RunningEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             RunningEvent::TagUp => write!(f, "{}", t!("tag_up")),
+            RunningEvent::Retouch => write!(f, "{}", t!("retouch")),
             RunningEvent::BaseSteal => write!(f, "{}", t!("base_steal")),
             RunningEvent::DoublePlay => write!(f, "{}", t!("double_play")),
             RunningEvent::GrounderPlay => write!(f, "{}", t!("grounder_play")),
@@ -973,6 +975,52 @@ impl RunnersOnBase {
             unsaved_runners: unsaved_runners,
         };
         Ok(runner_advance_result)
+    }
+
+    pub(super) fn liner_retouch_time(&self, base: Base, catch_time: f64) -> Option<f64> {
+        let runner = self.runner_on(base).ok()?;
+        let speed = runner.skills.speed;
+        if !speed.is_finite() || speed <= 0.0 {
+            return None;
+        }
+
+        // A normal secondary lead builds at half speed as the runner reads contact.
+        // Limit it to the first steps so a longer flight does not imply a steal.
+        let secondary_lead = 0.5 * speed * catch_time.min(0.75);
+        let distance = (runner.skills.lead_distance.max(0.0) + secondary_lead).min(BASE_DISTANCE);
+        let turn_time = runner.skills.start_reaction.max(0.0) + ACCELERATION_LAG_AFTER_FIRST_BASE;
+        Some(catch_time + turn_time + distance / speed)
+    }
+
+    pub(crate) fn after_liner_retouch(
+        &self,
+        defense: &DefensePlayResult,
+        runner_time: f64,
+    ) -> Result<RunnerAdvanceResult, GameError> {
+        let base = defense.throw_target_base;
+        let runner = self.runner_on(base)?;
+        let (ruling, time_difference) = judge(defense.defense_time, runner_time);
+        let mut unsaved_runners = self.current_runners();
+        if ruling == Ruling::Out {
+            match base {
+                Base::First => unsaved_runners.runner_1st = None,
+                Base::Second => unsaved_runners.runner_2nd = None,
+                Base::Third => unsaved_runners.runner_3rd = None,
+                Base::Home => return Err(GameError::UnsupportedPath),
+            }
+        }
+        Ok(RunnerAdvanceResult {
+            defense_time: defense.defense_time,
+            runner_time,
+            time_difference,
+            throw_target_base: base,
+            target_runner: Some(runner),
+            play_type: defense.play_type,
+            ruling,
+            batting_result: BattingResult::Out,
+            runs_scored: 0,
+            unsaved_runners,
+        })
     }
 
     pub fn after_tagup(
