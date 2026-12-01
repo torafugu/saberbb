@@ -8,11 +8,17 @@ use crate::domain::shared::{
     player::{CatcherInfo, PitcherInfo},
     stadium::{Base, MOUND_DISTANCE},
 };
+use crate::domain::util::sigmoid;
 use serde::{Deserialize, Serialize};
 
-const JUMP_VARIATION_SECONDS: f64 = 0.55;
-const DELEGATED_START_WINDOW: f64 = 0.04;
-const CALLED_START_WINDOW: f64 = 0.06;
+// Nominal running times for a strong and a slow second-base steal candidate.
+const FAST_STEAL_TIME_SECONDS: f64 = 3.07;
+const SLOW_STEAL_TIME_SECONDS: f64 = 3.50;
+const MIN_START_WINDOW: f64 = 0.012;
+const MAX_START_WINDOW: f64 = 0.24;
+const DECISION_UNCERTAINTY: f64 = 0.085;
+const JUMP_TIMING_SCALE_SECONDS: f64 = 0.34;
+const MAX_JUMP_OFFSET_SECONDS: f64 = 1.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
@@ -37,23 +43,28 @@ impl ManagerStealPolicy {
         *self == Self::Balanced
     }
 
-    fn instruction(self, chance: f64, break_even: f64) -> StealInstruction {
-        match self {
-            Self::Hold => StealInstruction::Hold,
-            Self::Conservative if chance >= break_even + 0.08 => StealInstruction::Delegate,
-            Self::Balanced if chance >= break_even => StealInstruction::Delegate,
-            Self::Aggressive if chance >= break_even + 0.10 => StealInstruction::Send,
-            Self::Aggressive if chance >= break_even - 0.05 => StealInstruction::Delegate,
-            _ => StealInstruction::Hold,
-        }
+    fn start_probability(self, runner_time: f64, chance: f64, break_even: f64) -> f64 {
+        let extra_margin = match self {
+            Self::Hold => return 0.0,
+            Self::Conservative => 0.08,
+            Self::Balanced => 0.0,
+            Self::Aggressive => -0.05,
+        };
+        // Quicker steal runners have a larger window in which to get a jump,
+        // even when two runners have the same matchup-specific success estimate.
+        let quickness = ((SLOW_STEAL_TIME_SECONDS - runner_time)
+            / (SLOW_STEAL_TIME_SECONDS - FAST_STEAL_TIME_SECONDS))
+            .clamp(0.0, 1.0);
+        // Concentrate the extra starts at the quick end of the runner distribution.
+        let window = MIN_START_WINDOW + (MAX_START_WINDOW - MIN_START_WINDOW) * quickness.powi(3);
+        let willingness = sigmoid((chance - break_even - extra_margin) / DECISION_UNCERTAINTY);
+        let manager_signal = if self == Self::Aggressive && chance >= break_even + 0.10 {
+            1.5
+        } else {
+            1.0
+        };
+        window * willingness * manager_signal
     }
-}
-
-#[derive(Clone, Copy)]
-enum StealInstruction {
-    Hold,
-    Delegate,
-    Send,
 }
 
 /// A runner has committed before the pitch. The play still needs a live pitch
@@ -84,21 +95,20 @@ pub(crate) fn plan_second_base_steal(
         return None;
     }
 
-    // The runner estimates the play using a reference delivery and a range of
-    // possible jumps. Actual flight and jump are only used to resolve the play.
-    let chance = (0.5 + margin / (2.0 * JUMP_VARIATION_SECONDS)).clamp(0.0, 1.0);
+    // The estimate uses a reference delivery. The actual pitch and the sampled
+    // start timing are only known when the play is resolved.
+    let chance = sigmoid(margin / JUMP_TIMING_SCALE_SECONDS);
     let break_even = second_base_break_even(outs, runners.base_mask())?;
-    let start_window = match policy.instruction(chance, break_even) {
-        StealInstruction::Hold => return None,
-        StealInstruction::Delegate => DELEGATED_START_WINDOW,
-        StealInstruction::Send => CALLED_START_WINDOW,
-    };
-    if rng.random() >= start_window {
+    if rng.random() >= policy.start_probability(runner_time, chance, break_even) {
         return None;
     }
 
+    // Sample the same logistic timing model used by the success estimate and cap extreme jumps.
+    let draw = rng.random();
+    let jump_offset_seconds = (JUMP_TIMING_SCALE_SECONDS * (draw / (1.0 - draw)).ln())
+        .clamp(-MAX_JUMP_OFFSET_SECONDS, MAX_JUMP_OFFSET_SECONDS);
     Some(SecondBaseSteal {
-        jump_offset_seconds: (2.0 * rng.random() - 1.0) * JUMP_VARIATION_SECONDS,
+        jump_offset_seconds,
     })
 }
 
@@ -122,6 +132,28 @@ mod tests {
     fn steal_threshold_uses_success_and_failure_states() {
         assert!((second_base_break_even(0, 0b001).unwrap() - 0.63 / 0.87).abs() < 1e-12);
         assert!((second_base_break_even(2, 0b001).unwrap() - 0.23 / 0.33).abs() < 1e-12);
+    }
+
+    #[test]
+    fn quicker_steal_runners_get_more_starts_at_equal_success_estimates() {
+        let fast = FAST_STEAL_TIME_SECONDS;
+        let slow = SLOW_STEAL_TIME_SECONDS;
+        let chance = 0.76;
+        let break_even = 0.72;
+        let balanced = ManagerStealPolicy::Balanced.start_probability(fast, chance, break_even);
+        assert!(
+            balanced > ManagerStealPolicy::Balanced.start_probability(slow, chance, break_even)
+        );
+        assert!(
+            balanced > ManagerStealPolicy::Conservative.start_probability(fast, chance, break_even)
+        );
+        assert!(
+            balanced < ManagerStealPolicy::Aggressive.start_probability(fast, chance, break_even)
+        );
+        assert_eq!(
+            ManagerStealPolicy::Hold.start_probability(fast, chance, break_even),
+            0.0
+        );
     }
 
     #[test]
@@ -151,7 +183,7 @@ mod tests {
                 policy,
                 &pitcher,
                 &catcher,
-                &mut FixedRng::new(0.05),
+                &mut FixedRng::new(0.28),
             )
         };
         assert!(plan(&runners, ManagerStealPolicy::Hold).is_none());
