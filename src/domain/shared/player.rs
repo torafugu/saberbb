@@ -569,7 +569,7 @@ impl FielderInfo {
 
 /// Calling style supplied by the caller, independent of the pitcher's character.
 #[derive(
-    Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq, EnumString, AsRefStr,
+    Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq, EnumString, EnumIter, AsRefStr,
 )]
 #[strum(ascii_case_insensitive)]
 pub enum CatcherCallingStyle {

@@ -1,0 +1,251 @@
+use super::locale::tr;
+use crate::domain::shared::{
+    batting_personnel::{BatterCharacter, ManagerBattingPolicy},
+    player::{CatcherCallingStyle, PitcherCharacter},
+};
+use crate::domain::strategy::pitching_strategy::PitchingStrategy;
+use dioxus::prelude::*;
+use strum::IntoEnumIterator;
+
+#[component]
+pub(super) fn Tactics() -> Element {
+    let mut pitching = use_signal(|| false);
+    rsx! {
+        div { class: "tabs", role: "group", aria_label: tr("戦術の種別"),
+            button {
+                id: format!("tactics-batting"),
+                class: if !pitching() { "active" } else { "" },
+                aria_pressed: !pitching(),
+                onclick: move |_| pitching.set(false),
+                {tr("打撃")}
+            }
+            button {
+                id: format!("tactics-pitching"),
+                class: if pitching() { "active" } else { "" },
+                aria_pressed: pitching(),
+                onclick: move |_| pitching.set(true),
+                {tr("投球")}
+            }
+        }
+        if pitching() {
+            TacticTable {
+                title: "監督レベルの投球方針",
+                note: "走者・アウト数や投手・打者の能力に応じて、試合中に方針が選ばれます。",
+                rows: PitchingStrategy::ALL.into_iter().map(pitching_strategy).collect::<Vec<_>>(),
+            }
+            TacticTable {
+                title: "選手レベルの投球傾向（投手）",
+                note: "重みは配球候補の評価に使われます。カウントなどに応じて配球の選好が変わります。",
+                weight_labels: Some(["四球回避", "強い打球の回避", "球種の多様性"]),
+                rows: PitcherCharacter::iter().map(pitcher_character).collect::<Vec<_>>(),
+            }
+            TacticTable {
+                title: "選手レベルの配球傾向（捕手）",
+                rows: CatcherCallingStyle::iter().map(catcher_style).collect::<Vec<_>>(),
+            }
+        } else {
+            TacticTable {
+                title: "監督レベルの打撃方針",
+                rows: ManagerBattingPolicy::iter().map(batting_policy).collect::<Vec<_>>(),
+            }
+            TacticTable {
+                title: "選手レベルの打撃傾向",
+                note: "基礎の重みに、カウント・アウト数・走者に応じた補正が加わります。",
+                weight_labels: Some(["コンタクト優先度", "ライナー優先度", "状況への適応度"]),
+                rows: BatterCharacter::iter().map(batter_character).collect::<Vec<_>>(),
+            }
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct Tactic {
+    code: String,
+    name: &'static str,
+    description: &'static str,
+    weights: Option<[f64; 3]>,
+}
+
+impl Tactic {
+    fn new(code: impl std::fmt::Debug, name: &'static str, description: &'static str) -> Self {
+        Self {
+            code: format!("{code:?}"),
+            name,
+            description,
+            weights: None,
+        }
+    }
+}
+
+#[component]
+fn TacticTable(
+    title: &'static str,
+    rows: Vec<Tactic>,
+    #[props(optional)] note: Option<&'static str>,
+    #[props(optional)] weight_labels: Option<[&'static str; 3]>,
+) -> Element {
+    rsx! {
+        section { class: "panel",
+            div { class: "tactics-heading",
+                h2 { {tr(title)} }
+                if let Some(note) = note {
+                    p { {tr(note)} }
+                }
+            }
+            div { class: "table-scroll",
+                table { class: "tactics-table", aria_label: tr(title),
+                    thead {
+                        tr {
+                            th { scope: "col", {tr("設定")} }
+                            th { scope: "col", {tr("内容")} }
+                            if let Some(labels) = weight_labels {
+                                for label in labels {
+                                    th { class: "tactics-weight", scope: "col", {tr(label)} }
+                                }
+                            }
+                        }
+                    }
+                    tbody {
+                        for row in &rows {
+                            tr { key: "{row.code}",
+                                th { scope: "row",
+                                    {tr(row.name)}
+                                    code { "{row.code}" }
+                                }
+                                td { {tr(row.description)} }
+                                if let Some(weights) = row.weights {
+                                    for weight in weights {
+                                        td { class: "tactics-weight", "{weight:.2}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn batting_policy(policy: ManagerBattingPolicy) -> Tactic {
+    use ManagerBattingPolicy::*;
+    let (name, description) = match policy {
+        LetBatterDecide => (
+            "打者に任せる",
+            "打者がその場の傾向に沿ってコンタクトかライナーを選びます。",
+        ),
+        PutBallInPlay => (
+            "コンタクト優先",
+            "打者の傾向にかかわらず、まずバットに当てることを優先します。",
+        ),
+        SeekLineDrive => (
+            "ライナー狙い",
+            "打者の傾向にかかわらず、ライナー性の打球を狙います。",
+        ),
+        Situational => (
+            "状況に応じて指示",
+            "2ストライクか、2アウト未満で三塁に走者がいればコンタクトを優先します。それ以外では、2ボール以上で0ストライクか、2アウトで得点圏に走者がいればライナーを狙います。ほかの場面では打者に任せます。",
+        ),
+    };
+    Tactic::new(policy, name, description)
+}
+
+fn batter_character(character: BatterCharacter) -> Tactic {
+    use BatterCharacter::*;
+    let (name, description) = match character {
+        ContactOriented => ("コンタクト型", "バットに当てることを優先する打者です。"),
+        LineDriveOriented => ("ライナー型", "ライナー性の打球を優先する打者です。"),
+        Adaptive => (
+            "状況対応型",
+            "カウントや走者に応じて打撃の狙いを大きく変えます。",
+        ),
+        Balanced => ("バランス型", "コンタクトとライナーの基礎の重みが同じです。"),
+    };
+    let tendencies = character.tendencies();
+    Tactic {
+        weights: Some([
+            tendencies.contact_priority,
+            tendencies.line_drive_priority,
+            tendencies.adaptability,
+        ]),
+        ..Tactic::new(character, name, description)
+    }
+}
+
+fn pitching_strategy(strategy: PitchingStrategy) -> Tactic {
+    use PitchingStrategy::*;
+    let (name, description) = match strategy {
+        AttackZone => (
+            "ゾーンで勝負",
+            "制球しやすい球種を使い、四球のリスクを抑えます。",
+        ),
+        HuntStrikeout => (
+            "三振狙い",
+            "空振りを取りやすい球種とゾーンの際を重視します。",
+        ),
+        InduceGroundBall => (
+            "ゴロを打たせる",
+            "低めを使い、ゴロを打たせやすい球種を優先します。",
+        ),
+        AvoidExtraBases => (
+            "長打を防ぐ",
+            "強い打球につながりにくい球種やコースを重視します。",
+        ),
+        PitchAround => (
+            "慎重に攻める",
+            "強い打球を避けるため、ゾーンを外す球も候補として重視します。",
+        ),
+    };
+    Tactic::new(strategy, name, description)
+}
+
+fn pitcher_character(character: PitcherCharacter) -> Tactic {
+    use PitcherCharacter::*;
+    let (name, description) = match character {
+        Aggressive => (
+            "積極型",
+            "四球を避ける意識が強く、得意球と高低の変化を重視します。",
+        ),
+        Cautious => (
+            "慎重型",
+            "強い打球を避ける意識が強く、得意球と内外角の変化を重視します。",
+        ),
+        Flexible => (
+            "柔軟型",
+            "球種を織り交ぜ、前の球のコースに応じて配球を変えます。",
+        ),
+        Balanced => (
+            "バランス型",
+            "四球と強い打球を同程度に警戒し、球速差を使います。",
+        ),
+    };
+    let tendencies = character.tendencies();
+    Tactic {
+        weights: Some([
+            tendencies.walk_aversion,
+            tendencies.hard_contact_aversion,
+            tendencies.pitch_variety,
+        ]),
+        ..Tactic::new(character, name, description)
+    }
+}
+
+fn catcher_style(style: CatcherCallingStyle) -> Tactic {
+    use CatcherCallingStyle::*;
+    let (name, description) = match style {
+        Balanced => (
+            "バランス型",
+            "ゾーンの際を使い、球種と球速を適度に変えます。",
+        ),
+        Aggressive => (
+            "積極型",
+            "ストライクを取りやすいコースで投手の得意球を使い、高低を変えます。",
+        ),
+        Cautious => ("慎重型", "ゾーンの際を重視し、球種と内外角を変えます。"),
+        Adaptive => (
+            "状況対応型",
+            "球種を織り交ぜ、前の球に応じて高低・内外角・球速の変化を使い分けます。",
+        ),
+    };
+    Tactic::new(style, name, description)
+}

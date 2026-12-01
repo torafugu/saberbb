@@ -6,6 +6,7 @@ pub use app::App;
 mod tables;
 mod game;
 mod teams;
+mod tactics;
 
 #[cfg(feature = "desktop")]
 pub fn launch() {

@@ -647,13 +647,16 @@ pub enum PitchingStrategy {
     PitchAround,
 }
 
-const STRATEGY_PRIORITY: [PitchingStrategy; 5] = [
-    PitchingStrategy::AttackZone,
-    PitchingStrategy::HuntStrikeout,
-    PitchingStrategy::InduceGroundBall,
-    PitchingStrategy::AvoidExtraBases,
-    PitchingStrategy::PitchAround,
-];
+impl PitchingStrategy {
+    /// Strategies in tie-break priority order.
+    pub const ALL: [Self; 5] = [
+        Self::AttackZone,
+        Self::HuntStrikeout,
+        Self::InduceGroundBall,
+        Self::AvoidExtraBases,
+        Self::PitchAround,
+    ];
+}
 
 pub fn select_pitching_strategy(
     inning_state: &InningState,
@@ -736,7 +739,7 @@ pub fn select_pitching_strategy(
         }
     }
 
-    STRATEGY_PRIORITY
+    PitchingStrategy::ALL
         .into_iter()
         .enumerate()
         .max_by_key(|(index, strategy)| {
@@ -1533,7 +1536,7 @@ mod pitch_call_reconciliation_tests {
         let pitcher = pitcher_info();
         let batter = batter_info(RL::Right);
         let previous = Some(call(TargetZone::HighInside));
-        for strategy in STRATEGY_PRIORITY {
+        for strategy in PitchingStrategy::ALL {
             let context = PitchEvaluationContext::new(&pitcher, &batter, strategy, previous);
             let pp = pitcher_preferences(
                 pitcher.pitcher_character,
@@ -1727,7 +1730,7 @@ mod pitch_call_shortlist_tests {
                 sequence,
                 strength: 0.8,
             });
-            for strategy in STRATEGY_PRIORITY {
+            for strategy in PitchingStrategy::ALL {
                 let pitcher_calls = pitcher_pitch_call_proposals(
                     &preferences,
                     &pitcher,
