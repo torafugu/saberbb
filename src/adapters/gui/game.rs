@@ -113,7 +113,9 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
     let batter=batting.map(|b|b.batter.full_name()).unwrap_or_else(||"—".into());
     let outcome=batting.and_then(|b|b.outcome().ok()).unwrap_or_else(||{tr("記録なし")}.into());
     let pitching=c.current_pitching_view().ok();
-    let pitcher=pitching.and_then(|p|game.0.player_entries.iter().find(|e|e.player.id==p.pitcher_id).map(|e|e.player.full_name())).unwrap_or_else(||"—".into());
+    let pitcher_id = pitching.map(|p| p.pitcher_id).or_else(|| batting.map(|b| b.pitcher_id));
+    let pitcher = game.0.player_entries.iter().find(|entry| Some(entry.player.id) == pitcher_id)
+        .map(|entry| entry.player.full_name()).unwrap_or_else(|| "—".into());
     let runners=[c.has_runner_on_first(),c.has_runner_on_second(),c.has_runner_on_third()];
     let half=if matches!(c.inning_tb,crate::domain::shared::game::TB::Top){tr("表")}else{tr("裏")};
     rsx!{

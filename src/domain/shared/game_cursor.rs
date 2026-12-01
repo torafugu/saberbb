@@ -697,7 +697,9 @@ impl GameCursor {
                 BattingResult::Foul
                 | BattingResult::StrikeSwung
                 | BattingResult::Take
-                | BattingResult::WildPitch => {}
+                | BattingResult::WildPitch
+                | BattingResult::BalkNoStop
+                | BattingResult::BalkInterruptedDelivery => {}
             }
         }
 
@@ -804,6 +806,11 @@ impl GameCursor {
                     stat.strikeouts += 1;
                 }
                 BattingResult::Walk => stat.walks += 1,
+                result if result.is_balk() => {
+                    if let Some(&(_, points)) = pitch_results.get(&batting.count_seq) {
+                        stat.runs_allowed += u16::from(points);
+                    }
+                }
                 _ => {}
             }
         }

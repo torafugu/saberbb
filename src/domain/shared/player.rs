@@ -758,6 +758,9 @@ pub struct PitcherInfo {
     pub hpp: f64, // NOTE: Home-Away Splitting
     pub platoon_splitting: f64,
     pub delivery_motion_time: f64,
+    /// Set-position stability on a centered scale. Higher values reduce balk risk.
+    #[serde(default)]
+    pub set_position_stability: f64,
     pub consistency: f64, // Ex. 0.03
     pub pitch_skills: Vec<PitchSkill>,
     pub fielder_info: FielderInfo,
@@ -799,6 +802,7 @@ impl PitcherInfo {
             hpp,
             platoon_splitting,
             delivery_motion_time,
+            set_position_stability: 0.0,
             consistency,
             pitch_skills,
             fielder_info,

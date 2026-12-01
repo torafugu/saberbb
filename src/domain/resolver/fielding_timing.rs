@@ -100,14 +100,14 @@ impl DefenseTimeCalculator {
         thrower: &ActiveFielder,
         ball_pos: &PolarPosition,
         target_base: Base,
-        is_force_play: bool,
+        base_touch_is_enough: bool,
         final_fielder_position: Position,
     ) -> DefenseTimeResult {
         self.infield_play_time_with_cover(
             thrower,
             ball_pos,
             target_base,
-            is_force_play,
+            base_touch_is_enough,
             final_fielder_position,
             0.0,
         )
@@ -118,7 +118,7 @@ impl DefenseTimeCalculator {
         thrower: &ActiveFielder,
         ball_pos: &PolarPosition,
         target_base: Base,
-        is_force_play: bool,
+        base_touch_is_enough: bool,
         final_fielder_position: Position,
         receiver_ready_after_pickup: f64,
     ) -> DefenseTimeResult {
@@ -126,16 +126,16 @@ impl DefenseTimeCalculator {
         let throw_time = self
             .direct_throw_time(thrower, ball_pos, &base_pos)
             .max(receiver_ready_after_pickup)
-            + if is_force_play {
+            + if base_touch_is_enough {
                 0.0
             } else {
                 self.touch_penalty_time
             };
 
         let must_carry_ball = final_fielder_position == thrower.position;
-        if is_force_play || must_carry_ball {
+        if base_touch_is_enough || must_carry_ball {
             let mut run_time = self.run_to_base_time(thrower, ball_pos, &base_pos);
-            if !is_force_play {
+            if !base_touch_is_enough {
                 run_time += self.touch_penalty_time;
             }
 

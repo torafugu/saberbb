@@ -338,7 +338,7 @@ impl GameResult {
         time_to_field: f64,
         play_type: PlayType,
         catch_diagnostics: FieldingCatchDiagnostics,
-        tag_up_throw: Option<&DefensePlayResult>,
+        second_out: Option<&DefensePlayResult>,
     ) {
         let player_fielding = PlayerGameFielding {
             count_seq: count_seq,
@@ -346,10 +346,10 @@ impl GameResult {
             catch_diagnostics: Some(catch_diagnostics),
             catch_fielder_id: fielder_id,
             catch_fielder_position: fielder_position,
-            cutoff_fielder_id: tag_up_throw.and_then(|play| play.cutoff_fielder_id),
-            cutoff_fielder_position: tag_up_throw.and_then(|play| play.cutoff_fielder_position),
-            final_fielder_id: tag_up_throw.map(|play| play.final_fielder_id),
-            final_fielder_position: tag_up_throw.map(|play| play.final_fielder_position),
+            cutoff_fielder_id: second_out.and_then(|play| play.cutoff_fielder_id),
+            cutoff_fielder_position: second_out.and_then(|play| play.cutoff_fielder_position),
+            final_fielder_id: second_out.map(|play| play.final_fielder_id),
+            final_fielder_position: second_out.map(|play| play.final_fielder_position),
             time_to_field: time_to_field,
             play_type: play_type,
         };
@@ -541,6 +541,8 @@ pub enum BattingResult {
     Strikeout,
     Walk,
     WildPitch,
+    BalkNoStop,
+    BalkInterruptedDelivery,
     HitByPitch,
     Single,
     Double,
@@ -560,6 +562,8 @@ impl std::fmt::Display for BattingResult {
             BattingResult::Strikeout => write!(f, "{}", t!("strikeout")),
             BattingResult::Walk => write!(f, "{}", t!("walk")),
             BattingResult::WildPitch => write!(f, "{}", t!("wild_pitch")),
+            BattingResult::BalkNoStop => write!(f, "{}", t!("balk_no_stop")),
+            BattingResult::BalkInterruptedDelivery => write!(f, "{}", t!("balk_interrupted_delivery")),
             BattingResult::HitByPitch => write!(f, "{}", t!("hit_by_pitch")),
             BattingResult::Single => write!(f, "{}", t!("single")),
             BattingResult::Double => write!(f, "{}", t!("double")),
@@ -574,6 +578,10 @@ impl std::fmt::Display for BattingResult {
     }
 }
 impl BattingResult {
+    pub fn is_balk(self) -> bool {
+        matches!(self, Self::BalkNoStop | Self::BalkInterruptedDelivery)
+    }
+
     pub fn is_out(&self) -> bool {
         matches!(self, BattingResult::Out | BattingResult::Strikeout)
     }

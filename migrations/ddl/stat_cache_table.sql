@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS game_pitching_stat_cache (
     starts INTEGER NOT NULL, complete_games INTEGER NOT NULL, shutouts INTEGER NOT NULL,
     quality_starts INTEGER NOT NULL, uncertain_starts INTEGER NOT NULL, relief_wins INTEGER NOT NULL,
     hits INTEGER NOT NULL, home_runs INTEGER NOT NULL, hbp INTEGER NOT NULL, wild_pitches INTEGER NOT NULL,
+    balks INTEGER NOT NULL DEFAULT 0,
     earned_runs INTEGER NOT NULL, unclassified_runs INTEGER NOT NULL, at_bats INTEGER NOT NULL,
     PRIMARY KEY(game_id,player_id)
 );
@@ -44,5 +45,6 @@ CREATE TABLE IF NOT EXISTS pitching_stat_totals (
     starts INTEGER NOT NULL, complete_games INTEGER NOT NULL, shutouts INTEGER NOT NULL,
     quality_starts INTEGER NOT NULL, uncertain_starts INTEGER NOT NULL, relief_wins INTEGER NOT NULL,
     hits INTEGER NOT NULL, home_runs INTEGER NOT NULL, hbp INTEGER NOT NULL, wild_pitches INTEGER NOT NULL,
+    balks INTEGER NOT NULL DEFAULT 0,
     earned_runs INTEGER NOT NULL, unclassified_runs INTEGER NOT NULL, at_bats INTEGER NOT NULL
 );

@@ -307,5 +307,28 @@ mod tests {
                 row("Relief", [1, 2, 1, 0, 1, 0])
             ],
         );
+
+        conn.execute_batch(
+            "UPDATE player_game_batting SET result='Out' WHERE game_id=1 AND count_seq IN (3,8);
+             INSERT INTO player_game_fielding
+                (game_id,count_seq,seq,catch_fielder_id,catch_fielder_position,final_fielder_id,
+                 final_fielder_position,time_to_field,play_type)
+             VALUES (1,3,1,14,'FB',14,'FB',0.5,'CatchPlay'),
+                    (1,8,1,12,'SS',14,'FB',0.5,'CatchPlay');
+             INSERT INTO player_game_running
+                (game_id,count_seq,seq,defense_time,runner_time,throw_target_base,event,play_type,ruling,runs_scored)
+             VALUES (1,3,1,0.8,1.2,'First','Retouch','RetouchPlay','Out',0),
+                    (1,8,1,1.8,2.0,'First','Retouch','RetouchPlay','Out',0);",
+        )
+        .unwrap();
+        crate::repositories::fielding_stat_cache::rebuild(&conn).unwrap();
+        assert_eq!(
+            rows(2026, 2, 2, Some(FieldingPosition::Position(Position::FB))),
+            [row("First", [1, 3, 0, 1, 2, 0])]
+        );
+        assert_eq!(
+            rows(2026, 2, 2, Some(FieldingPosition::Position(Position::SS))),
+            [row("Short", [1, 2, 2, 0, 1, 0])]
+        );
     }
 }

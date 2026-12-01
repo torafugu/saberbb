@@ -17,5 +17,6 @@ CREATE TABLE pitcher_info(
     hpp REAL NOT NULL,
     platoon_splitting REAL NOT NULL,
     delivery_motion_time REAL NOT NULL,
+    set_position_stability REAL NOT NULL DEFAULT 0 CHECK (set_position_stability BETWEEN -2 AND 2),
     consistency REAL NOT NULL
 );

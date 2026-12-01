@@ -34,6 +34,13 @@ pub fn ensure_schema(conn:&Connection)->Result<()> {
             ))?;
         }
     }
+    for table in ["game_pitching_stat_cache", "pitching_stat_totals"] {
+        if !super::fielding_scoring::has_column(conn, table, "balks")? {
+            conn.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN balks INTEGER NOT NULL DEFAULT 0"
+            ))?;
+        }
+    }
     super::team_stat_cache::ensure_schema(conn)?;
     Ok(())
 }
@@ -521,6 +528,47 @@ mod tests {
         rebuild_in_transaction(&conn).unwrap();
         assert!(is_ready(&conn).unwrap());
         assert_eq!(counts(), (3, 6, 0, 1));
+    }
+
+    #[test]
+    fn balks_charge_the_acting_pitcher_and_the_run_follows_the_inherited_runner() {
+        let conn = fixture();
+        conn.execute_batch(
+            "DELETE FROM count WHERE game_id=1;
+             DELETE FROM player_game_pitching WHERE game_id=1;
+             DELETE FROM player_game_batting WHERE game_id=1;
+             INSERT INTO count VALUES
+                (1,1,1,'Top',0,0),(1,2,1,'Top',1,0),(1,3,1,'Top',0,0),(1,4,1,'Top',0,0);
+             INSERT INTO player_game_batting VALUES
+                (1,1,11,10,'Triple'),(1,2,12,20,'BalkNoStop'),
+                (1,3,12,20,'Walk'),(1,4,13,20,'BalkInterruptedDelivery');
+             INSERT INTO player_game_pitching(game_id,count_seq,pitcher_id)
+                VALUES (1,1,10),(1,3,20);
+             INSERT INTO player_game_running VALUES
+                (1,2,1,'Balk','Safe',NULL,NULL,NULL,NULL),
+                (1,4,1,'Balk','Safe',NULL,NULL,12,NULL);",
+        ).unwrap();
+        refresh_game(&conn, 1).unwrap();
+        for (id, expected) in [(10, (0, 1, 1)), (20, (2, 0, 0))] {
+            let row = conn.query_row(
+                "SELECT balks,runs,earned_runs FROM pitching_stat_totals WHERE player_id=?1",
+                [id],
+                |row| Ok((row.get::<_, u32>(0)?, row.get::<_, u32>(1)?, row.get::<_, u32>(2)?)),
+            ).unwrap();
+            assert_eq!(row, expected);
+        }
+        let (pa, rbi): (u32, u32) = conn.query_row(
+            "SELECT pa,rbi FROM batting_stat_totals WHERE player_id=12",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!((pa, rbi), (1, 0));
+        assert_eq!(
+            conn.query_row("SELECT runs FROM batting_stat_totals WHERE player_id=11", [], |row| {
+                row.get::<_, u32>(0)
+            }).unwrap(),
+            1,
+        );
     }
 
     #[test]

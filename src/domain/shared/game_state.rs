@@ -17,7 +17,7 @@ use crate::domain::resolver::fielding_physics::{
 use crate::domain::resolver::fielding_resolver::{
     DefensePlayResult, PlayContext, PlayType, ThrowLeg, ThrowPlan, evaluate_base_stealing,
     evaluate_defense_play_from, find_fielder_by_position, plan_double_play, plan_infield_grounder,
-    process_fielding,
+    plan_liner_retouch, process_fielding,
 };
 use crate::domain::resolver::fielding_timing::DefenseTimeCalculator;
 use crate::domain::resolver::pitching_resolver::{
@@ -47,6 +47,7 @@ use std::fmt;
 use strum_macros::{AsRefStr, EnumString};
 use tracing::info;
 
+mod balk;
 mod contact_first_ev_audit;
 pub use contact_first_ev_audit::{
     ContactFirstEvPlay, ContactFirstEvSwing, ContactFirstLaunch, with_contact_first_ev_audit,
@@ -925,13 +926,14 @@ impl GameState {
     ) -> Result<(), GameError> {
         self.inning_state.add_out();
 
+        // Preserve the existing fly-catch draw order for seeded simulations.
         let (mut defense_play_result, throws) =
             evaluate_defense_play_from(ctx, self.rng.as_mut(), None, None)?;
         info!("Defense Play Result: {:#?}", defense_play_result);
 
         let mut point = 0;
-        let mut tag_up_throw = None;
-        let mut tag_up_misplay = None;
+        let mut second_out = None;
+        let mut followup_misplay = None;
 
         if ctx.fielded_ball.fielded_by.is_outfielder() && self.inning_state.allows_tagup() {
             info!("Fly catch out, Tag-up.");
@@ -962,7 +964,7 @@ impl GameState {
                         RL::Right, // The batter is already out.
                     )?;
                 }
-                tag_up_misplay = Some(misplay.score(
+                followup_misplay = Some(misplay.score(
                     before,
                     self.inning_state.out,
                     PlayOutcome::in_play(&ordinary, None),
@@ -995,15 +997,53 @@ impl GameState {
 
             if runner_advance_result.ruling == Ruling::Out {
                 self.inning_state.add_out();
-                tag_up_throw = Some(&defense_play_result);
+                second_out = Some(defense_play_result);
             }
             if runner_advance_result.ruling == Ruling::Safe
-                || (tag_up_misplay.is_some() && self.inning_state.out < MAX_OUT)
+                || (followup_misplay.is_some() && self.inning_state.out < MAX_OUT)
             {
                 point += runner_advance_result.runs_scored;
             }
-        } else {
-            info!("Fly catch out, No tag-up.");
+        } else if self.inning_state.out < MAX_OUT
+            && let Some((mut defense, ordinary, throws)) = plan_liner_retouch(ctx)?
+        {
+            let runners = &self.inning_state.runners;
+            let mut actual = ordinary;
+            if let Some(misplay) = DefenseMisplay::sample(
+                throws,
+                ordinary.ruling,
+                defense.play_type,
+                defense.putout_fielder(),
+                Some(-ordinary.time_difference),
+                self.rng.as_mut(),
+            ) {
+                defense.defense_time += misplay.delay_sec();
+                actual = runners.after_liner_retouch(&defense, ordinary.runner_time)?;
+                followup_misplay = Some(misplay.score(
+                    runners,
+                    self.inning_state.out,
+                    PlayOutcome::in_play(&ordinary, None),
+                    PlayOutcome::in_play(&actual, None),
+                    defense.throw_target_base,
+                    false,
+                ));
+            }
+
+            self.inning_state
+                .runners
+                .commit_unsaved_runners(actual.unsaved_runners);
+            if self.track_position_player_workload {
+                let work = &mut self.game_result.position_player_workloads;
+                work.entry(ctx.try_catch_fielder.id).or_default().fielding += 0.012;
+                if let Some(runner) = actual.target_runner {
+                    work.entry(runner.id).or_default().running += 0.012;
+                }
+            }
+            self.game_result.add_player_running(self.count_seq, 1, RunningEvent::Retouch, &actual);
+            if actual.ruling == Ruling::Out {
+                self.inning_state.add_out();
+                second_out = Some(defense);
+            }
         }
 
         self.game_result.add_player_fielding_from_fly_catch(
@@ -1013,7 +1053,7 @@ impl GameState {
             ctx.fielded_ball.time_to_field,
             PlayType::CatchPlay,
             catch_diagnostics,
-            tag_up_throw,
+            second_out.as_ref(),
         );
 
         self.game_result.add_player_batting(
@@ -1030,7 +1070,7 @@ impl GameState {
             .player_battings
             .last_mut()
             .unwrap()
-            .fielding_misplays = tag_up_misplay.map(|misplay| vec![misplay]);
+            .fielding_misplays = followup_misplay.map(|misplay| vec![misplay]);
         self.add_count(point);
         self.finish_plate_appearance();
 
@@ -1369,9 +1409,32 @@ impl GameState {
         let pitcher_id = active_pitcher.id;
         let pitcher = active_pitcher.pitcher.clone();
         let active_batter = self.active_batter_for_count()?;
+        self.prepare_plate_appearance(active_batter.runner());
+        self.inning_state.active_pitcher = Some(active_pitcher);
+
+        match balk::sample(&pitcher, &self.inning_state.runners, self.rng.as_mut()) {
+            Some(balk::Balk::InterruptedDelivery) => {
+                self.record_balk(pitcher_id, active_batter.id, balk::Balk::InterruptedDelivery);
+                Ok(())
+            }
+            Some(balk::Balk::NoStop) => {
+                self.resolve_pending_balk(pitcher_id, active_batter.id, |game| {
+                    game.deliver_pitch(pitcher_id, &pitcher, active_batter, fatigue)
+                })
+            }
+            None => self.deliver_pitch(pitcher_id, &pitcher, active_batter, fatigue),
+        }
+    }
+
+    fn deliver_pitch(
+        &mut self,
+        pitcher_id: i64,
+        pitcher: &PitcherInfo,
+        active_batter: ActiveBatter,
+        fatigue: PitchExecutionFatigue,
+    ) -> Result<(), GameError> {
         let batter_id = active_batter.id;
-        let batter = active_batter.batter.clone();
-        let batter_runner = active_batter.runner();
+        let batter = active_batter.batter;
 
         let mut batting_selection=if self.batting_strategy_settings.decision_source==crate::domain::strategy::batting_strategy::BattingDecisionSource::PlayerAndManager {
             let situation=super::batting_personnel::BattingSituation {balls:self.inning_state.ball,strikes:self.inning_state.strike,outs:self.inning_state.out,
@@ -1380,9 +1443,6 @@ impl GameState {
             let manager=if self.is_top(){self.away_manager.as_ref()}else{self.home_manager.as_ref()};
             Some(super::batting_personnel::select_batting_intent(batter_id,character,situation,manager).map_err(|s|GameError::BattingStrategy(s.into()))?)
         }else{None};
-
-        self.prepare_plate_appearance(batter_runner);
-        self.inning_state.active_pitcher = Some(active_pitcher);
 
         let catcher = self.current_catcher()?.catcher;
         let count = self.count_status()?;
@@ -1402,7 +1462,7 @@ impl GameState {
             count,
             [&mut pitcher_preferences, &mut catcher_preferences],
         );
-        let context = PitchEvaluationContext::new(&pitcher, &batter, strategy, previous_call)
+        let context = PitchEvaluationContext::new(pitcher, &batter, strategy, previous_call)
             .with_one_two_border_aims(self.pitch_border_1_2, count)
             .with_third_base_risk(
                 self.inning_state.runners.has_runner_on(Base::Third),
@@ -1431,11 +1491,11 @@ impl GameState {
         );
         let pitch_call = decision.pitch_call;
 
-        let hanging_pitch_effect = calculate_hanging_pitch_effect(self.rng.as_mut(), &pitcher);
+        let hanging_pitch_effect = calculate_hanging_pitch_effect(self.rng.as_mut(), pitcher);
 
         let pitched_ball = create_pitch_for_call_with_execution(
             self.rng.as_mut(),
-            &pitcher,
+            pitcher,
             pitch_call,
             hanging_pitch_effect,
             self.base_four_seam_speed,
@@ -1445,7 +1505,7 @@ impl GameState {
         // TODO: expected_pitched_ball should be created by better logic.
         let expected_ball = create_pitch(
             self.rng.as_mut(),
-            &pitcher,
+            pitcher,
             hanging_pitch_effect,
             self.base_four_seam_speed,
         )?;
@@ -1481,7 +1541,7 @@ impl GameState {
         );
 
         let batting_factor = calculate_batting_factor(
-            &pitcher,
+            pitcher,
             &batter,
             pitched_ball.pitch_type,
             expected_ball.pitch_type,
@@ -2424,6 +2484,112 @@ impl InningState {
 mod tests {
     use super::*;
     use crate::domain::test_support::{active_runner as runner, game_state};
+
+    #[test]
+    fn liner_retouch_uses_the_original_base_and_preserves_the_batting_out() {
+        use crate::domain::random_provider::FixedRng;
+        use crate::domain::shared::ball::FieldedBall;
+        use crate::domain::test_support::default_fielders;
+
+        for (outs, fielder, lead, draw, retouch_ruling) in [
+            (0, Position::FB, 4.0, 0.5, Some(Ruling::Out)),
+            (1, Position::SS, 8.0, 0.5, Some(Ruling::Out)),
+            (0, Position::SS, 0.0, 0.5, None),
+            (2, Position::FB, 4.0, 0.5, None),
+            (0, Position::FB, 1.3, 0.0, Some(Ruling::Safe)),
+        ] {
+            let mut game = game_state();
+            game.rng = Box::new(FixedRng::new(draw));
+            game.advance_half_inning().unwrap();
+            game.inning_state.out = outs;
+            let mut first_runner = runner(20);
+            first_runner.skills.lead_distance = lead;
+            game.inning_state.runners.runner_1st = Some(first_runner);
+            game.inning_state.runners.runner_3rd = Some(runner(30));
+            game.prepare_plate_appearance(runner(2));
+
+            let mut fielders = default_fielders();
+            let first_base = Base::First.polar_position();
+            let first_baseman = fielders
+                .iter_mut()
+                .find(|f| f.position == Position::FB)
+                .unwrap();
+            first_baseman.polar_position = first_base;
+            let catch_position = if fielder == Position::FB {
+                PolarPosition::new(first_base.distance + 1.4, first_base.angle)
+            } else {
+                Base::Second.polar_position()
+            };
+            let mut ball = BattedBall::default();
+            ball.launch_angle = 15.0;
+            let fielded_ball = FieldedBall {
+                ball,
+                fielded_by: fielder,
+                catch_position,
+                time_to_field: 0.5,
+                is_fly_catch: true,
+            };
+            let runners = game.inning_state.runners.clone();
+            let ctx = PlayContext {
+                runners: &runners,
+                fielders: &fielders,
+                try_catch_fielder: find_fielder_by_position(&fielders, fielder).unwrap(),
+                fielded_ball: &fielded_ball,
+            };
+            let catch = FieldingCatchDiagnostics {
+                selection_path: FieldingSelectionPath::Interception,
+                fielder_position: fielder,
+                catch_type: CatchType::DirectFly,
+                error_type: None,
+                catch_time_sec: fielded_ball.time_to_field,
+                catch_z_m: 1.0,
+                catch_position: Some(catch_position),
+                waiting_time_sec: 0.0,
+                first_bounce_time: None,
+                pickup: None,
+                right_field_first_base: None,
+            };
+            let metrics = PlayerGameBattingMetrics::from_contact(&SwingContactResult::default());
+            game.resolve_fly_catch(101, 2, metrics, &ctx, catch).unwrap();
+
+            let second_out = retouch_ruling == Some(Ruling::Out);
+            assert_eq!(game.inning.counts[0].out, outs + 1 + u8::from(second_out));
+            assert_eq!(game.inning.counts[0].point, 0);
+            assert_eq!(game.game_result.player_battings[0].result, BattingResult::Out);
+            assert_eq!(
+                game.inning_state.runners.current_runners().runner_id_on(Base::First),
+                (!second_out).then_some(20),
+            );
+            assert_eq!(
+                game.inning_state.runners.current_runners().runner_id_on(Base::Third),
+                Some(30),
+            );
+
+            let running = &game.game_result.player_runnings;
+            assert_eq!(running.len(), usize::from(retouch_ruling.is_some()));
+            if let Some(ruling) = retouch_ruling {
+                assert_eq!(running[0].event, RunningEvent::Retouch);
+                assert_eq!(running[0].play_type, PlayType::RetouchPlay);
+                assert_eq!(running[0].throw_target_base, Base::First);
+                assert_eq!(running[0].ruling, ruling);
+            }
+            let fielding = &game.game_result.player_fieldings[0];
+            assert_eq!(fielding.catch_fielder_position, fielder);
+            assert_eq!(
+                fielding.final_fielder_position,
+                second_out.then_some(Position::FB),
+            );
+            if retouch_ruling == Some(Ruling::Safe) {
+                let misplays = game.game_result.player_battings[0]
+                    .fielding_misplays
+                    .as_ref()
+                    .unwrap();
+                let effect = misplays[0].error.as_ref().unwrap();
+                assert_eq!(effect.missed_outs, [20]);
+                assert!(!effect.prevented_double_play);
+            }
+        }
+    }
 
     #[test]
     fn grounder_double_play_can_end_the_inning_and_cancel_a_run() {
