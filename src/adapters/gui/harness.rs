@@ -328,6 +328,18 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
             && !pitching.contains("Manager batting policies"),
         "The pitching tab must show team strategies and both battery roles"
     );
+    let tab_positions = ["tactics-pitching", "tactics-baserunning", "tactics-player-usage"]
+        .map(|id| pitching.find(&format!("id=\"{id}\"")));
+    anyhow::ensure!(
+        matches!(tab_positions, [Some(pitching), Some(running), Some(usage)]
+            if pitching < running && running < usage),
+        "Baserunning must appear between Pitching and Player usage"
+    );
+    h.click("tactics-baserunning").await?;
+    anyhow::ensure!(
+        h.html().contains("Baserunning tactics are not implemented yet."),
+        "Baserunning must show its implementation status in English"
+    );
     h.click("tactics-player-usage").await?;
     let usage = h.html();
     anyhow::ensure!(
@@ -354,6 +366,11 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
         "Japanese pitching tactics must be available after a language switch"
     );
     h.save(output, "tactics-pitching-japanese")?;
+    h.click("tactics-baserunning").await?;
+    anyhow::ensure!(
+        h.html().contains(">走塁<") && h.html().contains("走塁戦術は未実装です。"),
+        "Baserunning must show its Japanese label and status after a language switch"
+    );
     h.click("tactics-player-usage").await?;
     let usage = h.html();
     anyhow::ensure!(
