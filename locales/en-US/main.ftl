@@ -203,6 +203,7 @@ sweeper =  Sweeper
 swing_power = Swing Power
 swing_speed = Swing Speed
 tag_up = Tag Up
+retouch = Retouch
 take = Take
 target_base = Target Base
 tb = 3B

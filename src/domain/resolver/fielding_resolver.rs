@@ -8,7 +8,7 @@ use crate::domain::resolver::fielding_physics::{
     evaluate_final_pickup_after, probe_airborne_catches, probe_airborne_catches_coarse,
 };
 use crate::domain::resolver::fielding_timing::DefenseTimeCalculator;
-use crate::domain::shared::ball::{BattedBall, FieldedBall};
+use crate::domain::shared::ball::{BattedBall, FieldedBall, TrajectoryType};
 use crate::domain::shared::game_state::{ActiveFielder, GameError, Ruling};
 use crate::domain::shared::game_stats::FieldingCredit;
 use crate::domain::shared::player::{CatcherInfo, PitcherInfo, Position, RL};
@@ -91,7 +91,7 @@ fn double_play_defense_play(
     Ok(double_play_defense_play_result)
 }
 
-fn infield_grounder_defense_play(
+fn infield_base_defense_play(
     ctx: &PlayContext,
     throw_target: &ThrowTarget,
     origin: &PolarPosition,
@@ -103,7 +103,7 @@ fn infield_grounder_defense_play(
         ctx.try_catch_fielder,
         origin,
         throw_target.base,
-        throw_target.play_type == PlayType::ForcePlay,
+        matches!(throw_target.play_type, PlayType::ForcePlay | PlayType::RetouchPlay),
         throw_target.final_fielder_position,
         receiver_ready_after_pickup,
     );
@@ -147,7 +147,7 @@ pub(crate) fn plan_infield_grounder(
         let receiver = find_fielder_by_position(ctx.fielders, target.final_fielder_position)?;
         let receiver_ready =
             DefenseTimeCalculator::default().cover_arrival_time(receiver, target.base);
-        let (defense, throws) = infield_grounder_defense_play(
+        let (defense, throws) = infield_base_defense_play(
             ctx,
             target,
             &origin,
@@ -209,6 +209,74 @@ pub(crate) fn plan_infield_grounder(
     )
 }
 
+pub(crate) fn plan_liner_retouch(
+    ctx: &PlayContext,
+) -> Result<Option<(DefensePlayResult, RunnerAdvanceResult, ThrowPlan)>, GameError> {
+    let ball = ctx.fielded_ball;
+    if !ball.is_fly_catch
+        || !ball.fielded_by.is_infielder()
+        || ball.ball.trajectory() != TrajectoryType::Liner
+    {
+        return Ok(None);
+    }
+
+    let calculator = DefenseTimeCalculator::default();
+    let catcher = ctx.try_catch_fielder.position;
+    let assignments: [(Base, &[Position]); 3] = [
+        (
+            Base::First,
+            if catcher == Position::FB {
+                &[Position::P]
+            } else {
+                &[Position::FB]
+            },
+        ),
+        (Base::Second, &[Position::SB, Position::SS]),
+        (
+            Base::Third,
+            if catcher == Position::TB {
+                &[Position::SS]
+            } else {
+                &[Position::TB]
+            },
+        ),
+    ];
+    let mut best: Option<(DefensePlayResult, RunnerAdvanceResult, ThrowPlan)> = None;
+    for (base, covers) in assignments {
+        let Some(runner_time) = ctx.runners.liner_retouch_time(base, ball.time_to_field) else {
+            continue;
+        };
+        let (receiver, receiver_ready) = ctx
+            .fielders
+            .iter()
+            .filter(|fielder| fielder.position != catcher && covers.contains(&fielder.position))
+            .map(|fielder| (fielder.position, calculator.cover_arrival_time(fielder, base)))
+            .min_by(|(_, first), (_, second)| first.total_cmp(second))
+            .unwrap_or((catcher, 0.0));
+        let target = ThrowTarget {
+            base,
+            play_type: PlayType::RetouchPlay,
+            final_fielder_position: receiver,
+            cutoff_fielder_position: None,
+        };
+        let (defense, throws) = infield_base_defense_play(
+            ctx,
+            &target,
+            &ball.catch_position,
+            (receiver_ready - ball.time_to_field).max(0.0),
+        )?;
+        let advance = ctx.runners.after_liner_retouch(&defense, runner_time)?;
+        if advance.ruling == Ruling::Out
+            && best.as_ref().is_none_or(|(_, current, _)| {
+                advance.time_difference < current.time_difference
+            })
+        {
+            best = Some((defense, advance, throws));
+        }
+    }
+    Ok(best)
+}
+
 fn outfield_hit_tagup_defense_play(
     ctx: &PlayContext,
     throw_target: &ThrowTarget,
@@ -217,7 +285,7 @@ fn outfield_hit_tagup_defense_play(
     let calculator = DefenseTimeCalculator::default();
 
     if throw_target.final_fielder_position == ctx.try_catch_fielder.position {
-        return infield_grounder_defense_play(
+        return infield_base_defense_play(
             ctx,
             &ThrowTarget {
                 cutoff_fielder_position: None,
@@ -317,6 +385,7 @@ impl ThrowLeg {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, EnumString, AsRefStr)]
 pub enum PlayType {
     ForcePlay,
+    RetouchPlay,
     TouchPlay,
     CatchPlay,
     ThrowPlay,
@@ -326,6 +395,7 @@ impl std::fmt::Display for PlayType {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             PlayType::ForcePlay => write!(f, "{}", t!("force_play")),
+            PlayType::RetouchPlay => write!(f, "{}", t!("retouch")),
             PlayType::TouchPlay => write!(f, "{}", t!("touch_play")),
             PlayType::CatchPlay => write!(f, "{}", t!("catch_play")),
             PlayType::ThrowPlay => write!(f, "{}", t!("throw_play")),
@@ -698,7 +768,6 @@ pub(crate) fn plan_double_play(
     Ok(ordinary_relay)
 }
 
-// TODO: Consider double play by picking off
 pub fn evaluate_defense_play(
     ctx: &PlayContext,
     rng: &mut dyn RandomProvider,
@@ -717,7 +786,7 @@ pub(crate) fn evaluate_defense_play_from(
         .unwrap_or(ctx.fielded_ball.ball.final_position);
     if ctx.fielded_ball.ball.is_infield() && pre_fence_pickup.is_none() {
         let throw_target = judge_infield_grounder_throw_target(ctx, rng);
-        infield_grounder_defense_play(ctx, &throw_target, &origin, 0.0)
+        infield_base_defense_play(ctx, &throw_target, &origin, 0.0)
     } else {
         let throw_target = if ctx.fielded_ball.is_fly_catch {
             judge_tagup_throw_target(ctx, rng)

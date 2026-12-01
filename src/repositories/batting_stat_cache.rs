@@ -356,6 +356,7 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
                 }));
                 bases = recorded_bases;
             }
+            (_, "Retouch") => bases = recorded_bases,
             ("Double", "") => {
                 // A ground-rule double has no separate running record.
                 scorers.extend(before[1..].iter().copied().flatten());

@@ -338,7 +338,7 @@ impl GameResult {
         time_to_field: f64,
         play_type: PlayType,
         catch_diagnostics: FieldingCatchDiagnostics,
-        tag_up_throw: Option<&DefensePlayResult>,
+        second_out: Option<&DefensePlayResult>,
     ) {
         let player_fielding = PlayerGameFielding {
             count_seq: count_seq,
@@ -346,10 +346,10 @@ impl GameResult {
             catch_diagnostics: Some(catch_diagnostics),
             catch_fielder_id: fielder_id,
             catch_fielder_position: fielder_position,
-            cutoff_fielder_id: tag_up_throw.and_then(|play| play.cutoff_fielder_id),
-            cutoff_fielder_position: tag_up_throw.and_then(|play| play.cutoff_fielder_position),
-            final_fielder_id: tag_up_throw.map(|play| play.final_fielder_id),
-            final_fielder_position: tag_up_throw.map(|play| play.final_fielder_position),
+            cutoff_fielder_id: second_out.and_then(|play| play.cutoff_fielder_id),
+            cutoff_fielder_position: second_out.and_then(|play| play.cutoff_fielder_position),
+            final_fielder_id: second_out.map(|play| play.final_fielder_id),
+            final_fielder_position: second_out.map(|play| play.final_fielder_position),
             time_to_field: time_to_field,
             play_type: play_type,
         };
