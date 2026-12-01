@@ -13,7 +13,10 @@ use crate::domain::shared::stats::SeasonPitchingStats;
 use crate::domain::strategy::pitcher_evaluation::PitcherAttributeWeights;
 use crate::domain::strategy::pitching_strategy::PitchAroundZeroTwoEdgeScale;
 use crate::domain::strategy::pitching_usage::PitchingStaff;
-use crate::domain::strategy::position_player_usage::{PositionPlayerPregame, PositionPlayers};
+use crate::domain::strategy::position_player_usage::{
+    DEFENSIVE_CHANGE_FIRST_INNING, PINCH_HIT_FIRST_INNING, PINCH_HIT_MAX_RUN_DIFFERENCE,
+    PositionPlayerPregame, PositionPlayers,
+};
 use std::collections::BTreeMap;
 use crate::domain::strategy::batting_strategy::BattingStrategySettings;
 use crate::repositories::game_repository::GameRoundRepository;
@@ -396,7 +399,7 @@ fn play_game(
                     pinch_hit.position,
                 )?;
             }
-            if state.inning_seq >= 4 {
+            if state.inning_seq >= DEFENSIVE_CHANGE_FIRST_INNING {
                 let lineup = if home_defending {
                     &state.home_lineup
                 } else {
@@ -471,7 +474,7 @@ fn manage_pinch_hit(
     offense: &mut PositionPlayers<'_>,
     home: bool,
 ) -> Result<()> {
-    if state.inning_seq < 7 {
+    if state.inning_seq < PINCH_HIT_FIRST_INNING {
         return Ok(());
     }
     let lineup = if home {
@@ -489,7 +492,7 @@ fn manage_pinch_hit(
             let pinch_hit = offense.pending.take().expect("pending pinch hitter");
             state.change_position_player(home, outgoing, pinch_hit.defender, pinch_hit.position)?;
         }
-    } else if state.home_total_point.abs_diff(state.away_total_point) <= 3
+    } else if state.home_total_point.abs_diff(state.away_total_point) <= PINCH_HIT_MAX_RUN_DIFFERENCE
         && let Some(pinch_hit) = offense.pinch_hit(&state.game_result, active)
     {
         state.change_position_player(home, outgoing, pinch_hit.hitter, Position::PH)?;

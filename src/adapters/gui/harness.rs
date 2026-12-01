@@ -328,6 +328,24 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
             && !pitching.contains("Manager batting policies"),
         "The pitching tab must show team strategies and both battery roles"
     );
+    h.click("tactics-player-usage").await?;
+    let usage = h.html();
+    anyhow::ensure!(
+        usage.contains("Pitcher usage criteria")
+            && usage.contains("Batter and fielder usage criteria")
+            && usage.contains("Manager opening lineup strategies")
+            && usage.contains("Starting rotation")
+            && usage.contains("Relief pitching")
+            && usage.contains("Pinch hitting")
+            && usage.contains("once fatigue reaches 100%")
+            && usage.contains("from inning 7 with a score difference of at most 3 runs")
+            && usage.contains("<code>ConditionFirst</code>")
+            && usage.contains(">0.30</td>")
+            && usage.matches("scope=\"row\"").count() == 12
+            && !usage.contains("Player-level calling styles"),
+        "Player usage must show pitching and position-player rules and manager strategies"
+    );
+    h.save(output, "tactics-player-usage-english")?;
     h.language("ja-JP", "nav-7").await?;
     h.click("tactics-pitching").await?;
     anyhow::ensure!(
@@ -336,6 +354,16 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
         "Japanese pitching tactics must be available after a language switch"
     );
     h.save(output, "tactics-pitching-japanese")?;
+    h.click("tactics-player-usage").await?;
+    let usage = h.html();
+    anyhow::ensure!(
+        usage.contains("投手の起用基準")
+            && usage.contains("打者・野手の起用基準")
+            && usage.contains("監督の先発起用方針")
+            && usage.contains("選手起用"),
+        "Player usage must be available in Japanese after a language switch"
+    );
+    h.save(output, "tactics-player-usage-japanese")?;
     h.click("tactics-batting").await?;
     anyhow::ensure!(
         h.html().contains("選手レベルの打撃傾向")

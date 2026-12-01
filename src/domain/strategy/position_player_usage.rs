@@ -8,6 +8,16 @@ use crate::domain::util::sigmoid;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub(crate) const DEFENSIVE_CHANGE_FIRST_INNING: u8 = 4;
+pub(crate) const DEFENSIVE_CHANGE_MIN_FATIGUE: f64 = 0.80;
+pub(crate) const DEFENSIVE_CHANGE_MIN_FATIGUE_DROP: f64 = 0.20;
+pub(crate) const DEFENSIVE_CHANGE_MIN_GAIN: f64 = 0.04;
+pub(crate) const REPLACEMENT_MAX_FATIGUE: f64 = 0.65;
+pub(crate) const PINCH_HIT_FIRST_INNING: u8 = 7;
+pub(crate) const PINCH_HIT_MAX_RUN_DIFFERENCE: u8 = 3;
+pub(crate) const PINCH_HIT_MAX_FATIGUE: f64 = 1.0;
+pub(crate) const PINCH_HIT_MIN_GAIN: f64 = 0.05;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 #[value(rename_all = "snake_case")]
@@ -31,7 +41,7 @@ impl ManagerLineupStrategy {
         *self == Self::Balanced
     }
 
-    fn defensive_weight(self, position: Position) -> f64 {
+    pub(crate) fn defensive_weight(self, position: Position) -> f64 {
         let baseline = match position {
             Position::FB | Position::TB | Position::LF | Position::RF => 0.30,
             Position::C => 0.55,
@@ -174,7 +184,7 @@ impl<'a> PositionPlayers<'a> {
         self.bench(game)
             .filter(|p| p.info.id != exclude)
             .filter(|p| position == Position::DH || p.defense_skills.position == position)
-            .filter(|p| self.fatigue(p.info.id, game) < 0.65)
+            .filter(|p| self.fatigue(p.info.id, game) < REPLACEMENT_MAX_FATIGUE)
             .max_by(|a, b| {
                 replacement_score(a, position, self.fatigue(a.info.id, game))
                     .total_cmp(&replacement_score(
@@ -197,7 +207,7 @@ impl<'a> PositionPlayers<'a> {
             .filter_map(|active| {
                 let position = active.fielding_position?;
                 let fatigue = self.fatigue(active.id, game);
-                if position == Position::P || fatigue < 0.80 {
+                if position == Position::P || fatigue < DEFENSIVE_CHANGE_MIN_FATIGUE {
                     return None;
                 }
                 let outgoing = self.team.players.iter().find(|p| p.info.id == active.id)?;
@@ -205,12 +215,9 @@ impl<'a> PositionPlayers<'a> {
                 let incoming_fatigue = self.fatigue(replacement.info.id, game);
                 let gain = replacement_score(replacement, position, incoming_fatigue)
                     - replacement_score(outgoing, position, fatigue);
-                (incoming_fatigue + 0.20 < fatigue && gain > 0.04).then_some((
-                    active.id,
-                    replacement,
-                    position,
-                    gain,
-                ))
+                (incoming_fatigue + DEFENSIVE_CHANGE_MIN_FATIGUE_DROP < fatigue
+                    && gain > DEFENSIVE_CHANGE_MIN_GAIN)
+                    .then_some((active.id, replacement, position, gain))
             })
             .max_by(|a, b| a.3.total_cmp(&b.3))
             .map(|(id, replacement, position, _)| (id, replacement, position))
@@ -222,8 +229,8 @@ impl<'a> PositionPlayers<'a> {
         let score = |p: &Player| batting_score(p) - 0.12 * self.fatigue(p.info.id, game);
         let hitter = self
             .bench(game)
-            .filter(|p| self.fatigue(p.info.id, game) < 1.0)
-            .filter(|p| score(p) > score(outgoing) + 0.05)
+            .filter(|p| self.fatigue(p.info.id, game) < PINCH_HIT_MAX_FATIGUE)
+            .filter(|p| score(p) > score(outgoing) + PINCH_HIT_MIN_GAIN)
             // A hitter can be rested from defense only if another unused player can take the slot.
             .filter_map(|hitter| {
                 let defender = self.best_replacement(game, position, hitter.info.id)?;

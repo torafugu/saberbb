@@ -7,53 +7,67 @@ use crate::domain::strategy::pitching_strategy::PitchingStrategy;
 use dioxus::prelude::*;
 use strum::IntoEnumIterator;
 
+mod usage;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TacticsTab {
+    Batting,
+    Pitching,
+    PlayerUsage,
+}
+
 #[component]
 pub(super) fn Tactics() -> Element {
-    let mut pitching = use_signal(|| false);
+    use TacticsTab::*;
+    let mut tab = use_signal(|| Batting);
+    let tabs = [
+        (Batting, "tactics-batting", "打撃"),
+        (Pitching, "tactics-pitching", "投球"),
+        (PlayerUsage, "tactics-player-usage", "選手起用"),
+    ];
     rsx! {
         div { class: "tabs", role: "group", aria_label: tr("戦術の種別"),
-            button {
-                id: format!("tactics-batting"),
-                class: if !pitching() { "active" } else { "" },
-                aria_pressed: !pitching(),
-                onclick: move |_| pitching.set(false),
-                {tr("打撃")}
-            }
-            button {
-                id: format!("tactics-pitching"),
-                class: if pitching() { "active" } else { "" },
-                aria_pressed: pitching(),
-                onclick: move |_| pitching.set(true),
-                {tr("投球")}
+            for (choice, id, label) in tabs {
+                button {
+                    id: id.to_owned(),
+                    class: if tab() == choice { "active" } else { "" },
+                    aria_pressed: tab() == choice,
+                    onclick: move |_| tab.set(choice),
+                    {tr(label)}
+                }
             }
         }
-        if pitching() {
-            TacticTable {
-                title: "監督レベルの投球方針",
-                note: "走者・アウト数や投手・打者の能力に応じて、試合中に方針が選ばれます。",
-                rows: PitchingStrategy::ALL.into_iter().map(pitching_strategy).collect::<Vec<_>>(),
-            }
-            TacticTable {
-                title: "選手レベルの投球傾向（投手）",
-                note: "重みは配球候補の評価に使われます。カウントなどに応じて配球の選好が変わります。",
-                weight_labels: Some(["四球回避", "強い打球の回避", "球種の多様性"]),
-                rows: PitcherCharacter::iter().map(pitcher_character).collect::<Vec<_>>(),
-            }
-            TacticTable {
-                title: "選手レベルの配球傾向（捕手）",
-                rows: CatcherCallingStyle::iter().map(catcher_style).collect::<Vec<_>>(),
-            }
-        } else {
-            TacticTable {
-                title: "監督レベルの打撃方針",
-                rows: ManagerBattingPolicy::iter().map(batting_policy).collect::<Vec<_>>(),
-            }
-            TacticTable {
-                title: "選手レベルの打撃傾向",
-                note: "基礎の重みに、カウント・アウト数・走者に応じた補正が加わります。",
-                weight_labels: Some(["コンタクト優先度", "ライナー優先度", "状況への適応度"]),
-                rows: BatterCharacter::iter().map(batter_character).collect::<Vec<_>>(),
-            }
+        match tab() {
+            Pitching => rsx! {
+                TacticTable {
+                    title: "監督レベルの投球方針",
+                    note: "走者・アウト数や投手・打者の能力に応じて、試合中に方針が選ばれます。",
+                    rows: PitchingStrategy::ALL.into_iter().map(pitching_strategy).collect::<Vec<_>>(),
+                }
+                TacticTable {
+                    title: "選手レベルの投球傾向（投手）",
+                    note: "重みは配球候補の評価に使われます。カウントなどに応じて配球の選好が変わります。",
+                    weight_labels: Some(["四球回避", "強い打球の回避", "球種の多様性"]),
+                    rows: PitcherCharacter::iter().map(pitcher_character).collect::<Vec<_>>(),
+                }
+                TacticTable {
+                    title: "選手レベルの配球傾向（捕手）",
+                    rows: CatcherCallingStyle::iter().map(catcher_style).collect::<Vec<_>>(),
+                }
+            },
+            Batting => rsx! {
+                TacticTable {
+                    title: "監督レベルの打撃方針",
+                    rows: ManagerBattingPolicy::iter().map(batting_policy).collect::<Vec<_>>(),
+                }
+                TacticTable {
+                    title: "選手レベルの打撃傾向",
+                    note: "基礎の重みに、カウント・アウト数・走者に応じた補正が加わります。",
+                    weight_labels: Some(["コンタクト優先度", "ライナー優先度", "状況への適応度"]),
+                    rows: BatterCharacter::iter().map(batter_character).collect::<Vec<_>>(),
+                }
+            },
+            PlayerUsage => rsx! { usage::PlayerUsage {} },
         }
     }
 }
