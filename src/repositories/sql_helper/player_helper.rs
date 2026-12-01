@@ -251,6 +251,10 @@ impl FromRow for PitcherInfo {
             hpp: row.get("hpp")?,
             platoon_splitting: row.get("platoon_splitting")?,
             delivery_motion_time: row.get("delivery_motion_time")?,
+            set_position_stability: match row.get("set_position_stability") {
+                Err(rusqlite::Error::InvalidColumnName(_)) => 0.0,
+                value => value?,
+            },
             consistency: row.get("consistency")?,
             pitch_skills: Vec::new(),
             fielder_info: FielderInfo::new_pitcher(),

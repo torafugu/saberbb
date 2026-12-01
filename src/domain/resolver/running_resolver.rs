@@ -28,6 +28,7 @@ pub const ACCELERATION_LAG_FROM_FIRST_TO_THIRD_BASE: f64 = 0.9;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Deserialize, Serialize, EnumString, AsRefStr)]
 pub enum RunningEvent {
+    Balk,
     TagUp,
     Retouch,
     BaseSteal,
@@ -37,6 +38,7 @@ pub enum RunningEvent {
 impl std::fmt::Display for RunningEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
+            RunningEvent::Balk => write!(f, "{}", t!("balk")),
             RunningEvent::TagUp => write!(f, "{}", t!("tag_up")),
             RunningEvent::Retouch => write!(f, "{}", t!("retouch")),
             RunningEvent::BaseSteal => write!(f, "{}", t!("base_steal")),
@@ -388,6 +390,13 @@ impl RunnersOnBase {
         }
 
         runs_scored
+    }
+
+    pub(crate) fn after_balk(&mut self) -> u8 {
+        let runs = u8::from(self.runner_3rd.is_some());
+        self.runner_3rd = self.runner_2nd.take();
+        self.runner_2nd = self.runner_1st.take();
+        runs
     }
 
     pub fn after_walk(&mut self) -> u8 {

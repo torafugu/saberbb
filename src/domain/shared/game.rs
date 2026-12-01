@@ -541,6 +541,8 @@ pub enum BattingResult {
     Strikeout,
     Walk,
     WildPitch,
+    BalkNoStop,
+    BalkInterruptedDelivery,
     HitByPitch,
     Single,
     Double,
@@ -560,6 +562,8 @@ impl std::fmt::Display for BattingResult {
             BattingResult::Strikeout => write!(f, "{}", t!("strikeout")),
             BattingResult::Walk => write!(f, "{}", t!("walk")),
             BattingResult::WildPitch => write!(f, "{}", t!("wild_pitch")),
+            BattingResult::BalkNoStop => write!(f, "{}", t!("balk_no_stop")),
+            BattingResult::BalkInterruptedDelivery => write!(f, "{}", t!("balk_interrupted_delivery")),
             BattingResult::HitByPitch => write!(f, "{}", t!("hit_by_pitch")),
             BattingResult::Single => write!(f, "{}", t!("single")),
             BattingResult::Double => write!(f, "{}", t!("double")),
@@ -574,6 +578,10 @@ impl std::fmt::Display for BattingResult {
     }
 }
 impl BattingResult {
+    pub fn is_balk(self) -> bool {
+        matches!(self, Self::BalkNoStop | Self::BalkInterruptedDelivery)
+    }
+
     pub fn is_out(&self) -> bool {
         matches!(self, BattingResult::Out | BattingResult::Strikeout)
     }

@@ -311,6 +311,12 @@ impl PlayerRepository for SqlPlayerRepository {
     ) -> Result<(), AppError> {
         info!("insert_pitcher_info() started");
 
+        if !super::fielding_scoring::has_column(tx, "pitcher_info", "set_position_stability")? {
+            tx.execute_batch(
+                "ALTER TABLE pitcher_info ADD COLUMN set_position_stability REAL NOT NULL
+                 DEFAULT 0 CHECK (set_position_stability BETWEEN -2 AND 2);",
+            )?;
+        }
         let insert_pitcher_info_sql = "INSERT INTO pitcher_info (
                                                             player_id,
                                                             height,
@@ -328,9 +334,10 @@ impl PlayerRepository for SqlPlayerRepository {
                                                             hpp,
                                                             platoon_splitting,
                                                             delivery_motion_time,
-                                                            consistency
+                                                            consistency,
+                                                            set_position_stability
                                                             ) VALUES (
-                                                            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)";
+                                                            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)";
         self.db_client.execute_tx(
             tx,
             insert_pitcher_info_sql,
@@ -351,7 +358,8 @@ impl PlayerRepository for SqlPlayerRepository {
                 pitcher_info.hpp,
                 pitcher_info.platoon_splitting,
                 pitcher_info.delivery_motion_time,
-                pitcher_info.consistency
+                pitcher_info.consistency,
+                pitcher_info.set_position_stability
             ],
         )?;
 
@@ -1070,6 +1078,7 @@ mod tests {
             hpp: 1.6,
             platoon_splitting: 1.7,
             delivery_motion_time: 1.8,
+            set_position_stability: 0.75,
             consistency: 0.03,
             pitch_skills: Vec::new(),
             fielder_info: fielder_info(FielderType::Pitcher),
@@ -1084,6 +1093,12 @@ mod tests {
             })
             .unwrap();
         assert_eq!(stored, PitcherCharacter::Flexible);
+        assert_eq!(
+            conn.query_row("SELECT set_position_stability FROM pitcher_info", [], |row| {
+                row.get::<_, f64>(0)
+            }).unwrap(),
+            0.75,
+        );
         let row: (
             u32,
             String,
@@ -1158,6 +1173,7 @@ mod tests {
             hpp: 1.6,
             platoon_splitting: 1.7,
             delivery_motion_time: 1.8,
+            set_position_stability: 0.0,
             consistency: 0.03,
             pitch_skills: vec![PitchSkill {
                 pitch_type: PitchType::FourSeamFastball,

@@ -602,9 +602,7 @@ impl GamePlayerReader for SqlGameRepository {
     #[tracing::instrument(skip(self), fields(player_id = %player_id), err)]
     fn load_pitcher_info(&self, player_id: i64) -> Result<PitcherInfo, AppError> {
         info!("load_pitcher_info() started");
-        let query =
-                "SELECT height, extension, throw_side, arm_slot, pitcher_style, pitcher_character, velocity, spin_rate, control, stamina, injury_proneness, clutch, hpp, platoon_splitting, delivery_motion_time, consistency
-                FROM pitcher_info WHERE player_id = ?1";
+        let query = "SELECT * FROM pitcher_info WHERE player_id = ?1";
         let mut pitcher_info = self
             .db_client
             .query_row::<PitcherInfo>(query, params![player_id])?;
@@ -1556,6 +1554,7 @@ mod tests {
             pitcher.pitcher_character,
             crate::domain::shared::player::PitcherCharacter::Cautious
         );
+        assert_eq!(pitcher.set_position_stability, 0.0);
         std::fs::remove_file(path).ok();
     }
 

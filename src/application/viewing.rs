@@ -239,8 +239,7 @@ fn pitching_row(s: &PitchingStats, team: &str) -> Vec<String> {
         s.bb.to_string(),
         s.hbp.to_string(),
         s.wild_pitches.to_string(),
-        // The simulator has no balk outcome.
-        "0".into(),
+        s.balks.to_string(),
         s.runs.to_string(),
         number(s.earned_runs),
         fraction(ratio(s.hits, s.at_bats, 1.0)),
@@ -401,7 +400,7 @@ mod tests {
             batter: Player::from_player_info(PlayerInfo::new_min(1, "First".into(), "Last".into())),
             games: 5, outs: 20, wins: 2, losses: 1, saves: 1, holds: 2, so: 8, bb: 2,
             starts: 2, complete_games: 0, shutouts: 0, quality_starts: Some(1), relief_wins: 1,
-            hits: 5, home_runs: 1, hbp: 1, wild_pitches: 1, runs: 4, earned_runs: Some(3),
+            hits: 5, home_runs: 1, hbp: 1, wild_pitches: 1, balks: 2, runs: 4, earned_runs: Some(3),
             at_bats: 26,
         };
         let row = pitching_row(&stats, "Team A");
@@ -409,7 +408,7 @@ mod tests {
         assert_eq!(&PITCHING_COLUMNS[..3], &["選手名", "チーム", "防御率"]);
         assert_eq!(&row[1..], &[
             "Team A", "4.05", "5", "2", "0", "0", "1", "2", "1", "2", "3", "1", ".667",
-            "6.2", "5", "1", "8", "10.80", "2", "1", "1", "0", "4", "3", ".192", "4.00", "50.0", "1.05",
+            "6.2", "5", "1", "8", "10.80", "2", "1", "1", "2", "4", "3", ".192", "4.00", "50.0", "1.05",
         ]);
         stats.earned_runs = None;
         stats.quality_starts = None;

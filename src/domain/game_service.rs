@@ -433,6 +433,7 @@ fn play_game(
                     !home_defending,
                 )?;
             }
+            let seq = state.count_seq;
             if execution_fatigue && let Some(staffs) = &staffs {
                 let staff = &staffs[usize::from(home_defending)];
                 let pitcher_id = state.current_pitcher()?.id;
@@ -443,9 +444,13 @@ fn play_game(
             } else {
                 state.process_count()?;
             }
-            pitches += 1;
-            if staffs.is_some() && let Some(pitch) = state.game_result.player_pitchings.last() {
-                *pitch_counts.entry(pitch.pitcher_id).or_default() += 1;
+            if let Some(pitch) = state.game_result.player_pitchings.last()
+                .filter(|pitch| pitch.count_seq == seq)
+            {
+                pitches += 1;
+                if staffs.is_some() {
+                    *pitch_counts.entry(pitch.pitcher_id).or_default() += 1;
+                }
             }
             if let GameProgress::WalkOff = state.progress() {
                 break;
@@ -663,6 +668,7 @@ mod tests {
                 hpp: 0.5,
                 platoon_splitting: 0.2,
                 delivery_motion_time: 1.4,
+                set_position_stability: 0.0,
                 consistency: 0.03,
                 pitch_skills: vec![PitchSkill {
                     pitch_type: PitchType::FourSeamFastball,
@@ -762,7 +768,7 @@ mod tests {
         if game.innings.iter().any(|half| half.counts.iter().skip(1).any(|c| c.seq == relief.1)) {
             use crate::domain::shared::game::BattingResult;
             let prior = game.player_battings.iter().find(|play| play.count_seq == relief.1 - 1).unwrap();
-            assert!(!matches!(prior.result, BattingResult::Take | BattingResult::StrikeSwung | BattingResult::Foul | BattingResult::WildPitch));
+            assert!(!prior.result.is_balk() && !matches!(prior.result, BattingResult::Take | BattingResult::StrikeSwung | BattingResult::Foul | BattingResult::WildPitch));
         }
     }
 

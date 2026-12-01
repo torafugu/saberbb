@@ -7,7 +7,7 @@ use anyhow::Result;
 use rusqlite::{Connection, params};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-pub(super) const COUNTS: &str = "games,outs,runs,wins,losses,saves,holds,so,bb,starts,complete_games,shutouts,quality_starts,uncertain_starts,relief_wins,hits,home_runs,hbp,wild_pitches,earned_runs,unclassified_runs,at_bats";
+pub(super) const COUNTS: &str = "games,outs,runs,wins,losses,saves,holds,so,bb,starts,complete_games,shutouts,quality_starts,uncertain_starts,relief_wins,hits,home_runs,hbp,wild_pitches,balks,earned_runs,unclassified_runs,at_bats";
 
 pub(super) fn load_season_before_game(
     conn: &Connection,
@@ -62,6 +62,7 @@ struct Line {
     home_runs: u32,
     hbp: u32,
     wild_pitches: u32,
+    balks: u32,
     unclassified_runs: u32,
     unearned_runs: u32,
     at_bats: u32,
@@ -147,6 +148,7 @@ impl GamePitching {
         line.bb += u32::from(result == "Walk");
         line.hbp += u32::from(result == "HitByPitch");
         line.wild_pitches += u32::from(scored_wild_pitch);
+        line.balks += u32::from(matches!(result, "BalkNoStop" | "BalkInterruptedDelivery"));
 
         if hit
             || matches!(
@@ -210,7 +212,7 @@ impl GamePitching {
         )?;
         let mut insert = conn.prepare_cached(&format!(
             "INSERT INTO game_pitching_stat_cache(game_id,player_id,{COUNTS})
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)"
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)"
         ))?;
         for (player, line) in self.lines {
             let complete_game = completed
@@ -259,6 +261,7 @@ impl GamePitching {
                 line.home_runs,
                 line.hbp,
                 line.wild_pitches,
+                line.balks,
                 earned_runs,
                 line.unclassified_runs,
                 line.at_bats,
