@@ -8,7 +8,8 @@ use crate::domain::shared::{
 };
 use std::collections::BTreeMap;
 
-const MAX_ROTATION_SIZE: usize = 5;
+pub(crate) const MAX_ROTATION_SIZE: usize = 5;
+pub(crate) const RELIEF_FATIGUE_THRESHOLD: f64 = 1.0;
 
 struct Candidate<'a> {
     player: &'a Player,
@@ -117,13 +118,16 @@ impl<'a> PitchingStaff<'a> {
             .candidates
             .iter()
             .find(|c| c.player.info.id == active_id)?;
-        if active.fatigue(pitches) < 1.0 {
+        if active.fatigue(pitches) < RELIEF_FATIGUE_THRESHOLD {
             return None;
         }
 
         self.candidates[self.rotation_size..]
             .iter()
-            .filter(|c| !game_pitches.contains_key(&c.player.info.id) && c.fatigue(0) < 1.0)
+            .filter(|c| {
+                !game_pitches.contains_key(&c.player.info.id)
+                    && c.fatigue(0) < RELIEF_FATIGUE_THRESHOLD
+            })
             .min_by(|a, b| {
                 b.ability_score
                     .total_cmp(&a.ability_score)

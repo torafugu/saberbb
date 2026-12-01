@@ -1,5 +1,15 @@
 use dioxus::prelude::*;
 use crate::I18nManager;
+use crate::domain::strategy::position_player_usage::ManagerLineupStrategy;
+
+pub(super) fn lineup_strategy_name(strategy: ManagerLineupStrategy) -> &'static str {
+    match strategy {
+        ManagerLineupStrategy::Balanced => "標準",
+        ManagerLineupStrategy::BattingFirst => "打撃重視",
+        ManagerLineupStrategy::DefenseFirst => "守備重視",
+        ManagerLineupStrategy::ConditionFirst => "コンディション重視",
+    }
+}
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Language { Japanese, English }
@@ -22,6 +32,29 @@ pub fn translate(source:&str,language:Language)->String {
         "戦術の種別" => "Tactic type",
         "打撃" => "Batting",
         "投球" => "Pitching",
+        "選手起用" => "Player usage",
+        "投手の起用基準" => "Pitcher usage criteria",
+        "打者・野手の起用基準" => "Batter and fielder usage criteria",
+        "監督の先発起用方針" => "Manager opening lineup strategies",
+        "場面" => "Decision",
+        "起用の基準" => "Selection criteria",
+        "先発ローテーション" => "Starting rotation",
+        "当日の先発" => "Starting pitcher",
+        "疲労度の計算" => "Pitcher fatigue",
+        "継投" => "Relief pitching",
+        "先発野手" => "Starting fielders",
+        "指名打者と打順" => "Designated hitter and batting order",
+        "守備交代" => "Defensive substitutions",
+        "代打" => "Pinch hitting",
+        "ローテーションの中で、試合前の疲労度が最も低い投手が先発します。" => "The pitcher with the lowest pregame fatigue in the rotation starts.",
+        "登録守備位置ごとに、打撃・守備能力、試合前の疲労、直近の出塁率と長打率を評価します。監督の方針で各要素の重みが変わります。" => "Ranks players at their registered fielding positions by batting and fielding ability, pregame fatigue, and recent on-base and slugging rates. The manager's strategy sets the emphasis.",
+        "DHは先発守備に選ばれなかった打撃能力を持つ野手から、打撃・疲労・直近成績で選びます。打順は先発打者をスイング速度の高い順に並べます。" => "Chooses a DH from the remaining eligible hitters based on batting ability, fatigue, and recent form. Orders the starting hitters by swing speed, fastest first.",
+        "野手の疲労度は過去の試合からの残存負荷と、当日の守備・走塁・打撃の負荷の合計です。" => "Position-player fatigue combines the workload remaining from past games with today's fielding, baserunning, and batting workload.",
+        "数値は守備能力の重みです。打撃能力には残りの重みを使い、疲労と直近成績を別に加味します。" => "The values are the fielding weights. Batting ability uses the remaining weight, with fatigue and recent form factored in separately.",
+        "守備位置ごとの標準の重みを使います。監督が未配置のチームもこの方針を使います。" => "Uses the standard weights for each position. This is also the default for teams without a manager.",
+        "守備位置ごとの標準から、重みを打撃寄りに調整します。" => "Shifts the standard weights toward batting ability.",
+        "守備位置ごとの標準から、重みを守備寄りに調整します。" => "Shifts the standard weights toward fielding ability.",
+        "能力の重みは標準で、疲労と直近の打撃成績をより重く見ます。DHにも適用します。" => "Uses the standard ability weights and puts more weight on fatigue and recent batting form. This also applies to the DH.",
         "設定" => "Tactic",
         "内容" => "Description",
         "監督レベルの投球方針" => "Manager-level pitching strategies",
