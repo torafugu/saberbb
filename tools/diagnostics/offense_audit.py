@@ -17,8 +17,11 @@ PA_SQL = ','.join("'" + value + "'" for value in PA_RESULTS)
 
 
 def audit(path, season=None, limit=10, extra_base=False, *, batter_id=None, batter_line=None,
-          league_batting=False, hard_contact=False, pitcher_matchups=False, babip_contact_mix=False):
+          league_batting=False, hard_contact=False, pitcher_matchups=False, babip_contact_mix=False,
+          batted_balls=False):
     """Never create, rebuild, or modify the supplied database or its caches."""
+    if batted_balls and (league_batting or extra_base or (batter_id is None and batter_line is None)):
+        raise ValueError('--batted-balls requires --batter-id or --batter-line')
     uri = Path(path).expanduser().resolve().as_uri() + '?mode=ro'
     with sqlite3.connect(uri, uri=True, timeout=30) as conn:
         conn.row_factory = sqlite3.Row
@@ -55,7 +58,8 @@ def audit(path, season=None, limit=10, extra_base=False, *, batter_id=None, batt
             player['ba'] = player['hits'] / player['ab'] if player['ab'] else None
             player['hr_per_pa'] = player['hr'] / player['pa'] if player['pa'] else None
         if batter_id is not None or batter_line is not None:
-            return compare_batters(conn, season, limit, players, batter_id, batter_line)
+            return compare_batters(conn, season, limit, players, batter_id, batter_line,
+                                   batted_balls=batted_balls)
         report = dict(scope=dict(season=season, all_seasons=season is None),
                       definitions=dict(pitches='All saved batting pitch records; not PA or AB',
                                        pa='Terminal batting results, including BB/HBP',
@@ -669,7 +673,7 @@ def hard_contact_audit(conn, season, top_ids):
     )
 
 
-def compare_batters(conn, season, limit, players, batter_id, batter_line):
+def compare_batters(conn, season, limit, players, batter_id, batter_line, *, batted_balls=False):
     """Compare the selected batter with active hitters on their current roster."""
     raw = {player['batter_id']: player for player in players}
     cache_table = 'batting_stat_totals' if season is None else 'game_batting_stat_cache'
@@ -734,7 +738,7 @@ def compare_batters(conn, season, limit, players, batter_id, batter_line):
                     hr_matches_cache=(raw_line['hr'] == line['hr']) if line is not None else None,
                     batting=batting_profile(by_player[pid]))
 
-    return dict(
+    report = dict(
         scope=dict(season=season, all_seasons=season is None, team_id=info['team_id']),
         definitions=dict(
             teammates='Other hitters on the current roster, ordered by raw PA in this scope.',
@@ -747,6 +751,97 @@ def compare_batters(conn, season, limit, players, batter_id, batter_line):
         ),
         selected=profile(batter_id), teammates=[profile(pid) for pid in peers],
         teammate_pool=batting_profile(row for pid in peers for row in by_player[pid]),
+    )
+    if batted_balls:
+        report['batted_balls'] = batted_ball_report(conn, season, batter_id, ids, swung)
+    return report
+
+
+def batted_ball_report(conn, season, batter_id, ids, swung):
+    """Attach saved flight checkpoints and first fielding records to fair contacts."""
+    fielding_table = 'player_game_fielding'
+    fielding_columns = {row['name'] for row in conn.execute(f'PRAGMA table_info({fielding_table})')}
+    fielding_fields = ('catch_fielder_position', 'interception_fielder_position', 'selection_path',
+                       'play_type', 'catch_type', 'error_type', 'time_to_field', 'catch_time_sec',
+                       'catch_z_m', 'waiting_time_sec', 'final_fielder_id', 'final_fielder_position')
+    fielding_select = ', '.join(f'f.{name}' if name in fielding_columns else f'NULL AS {name}'
+                                for name in fielding_fields)
+    fielding_join = (
+        f'LEFT JOIN {fielding_table} f ON f.game_id=b.game_id AND f.count_seq=b.count_seq AND f.seq=1'
+        if fielding_columns else ''
+    )
+    fielding_seq = 'f.seq' if fielding_columns else 'NULL'
+    placeholders = ','.join('?' for _ in ids)
+    game_scope = 'FROM player_game_batting b JOIN game g ON g.id=b.game_id'
+    conditions = f'''WHERE (?1 IS NULL OR g.season=?1) AND b.batter_id IN ({placeholders})
+        AND b.launch_speed>0 AND b.result IN ({FAIR_SQL}) AND b.outbound_result<>'Foul'
+        AND COALESCE({swung},1)<>0'''
+    params = (season, *ids)
+    plays = []
+    for saved in conn.execute(f'''
+        SELECT b.game_id, b.count_seq, b.batter_id, b.pitcher_id, g.season, g.stadium_id,
+               b.result, b.outbound_result, b.adjusted_contact_type,
+               b.launch_speed, b.launch_angle, b.final_hla_deg,
+               b.polar_distance, b.polar_angle, b.total_time,
+               b.first_bounce_distance, b.first_bounce_angle, b.first_bounce_time,
+               b.fence_impact_distance, b.fence_impact_angle, b.fence_impact_time,
+               {fielding_seq} AS fielding_seq, {fielding_select}
+        {game_scope} {fielding_join}
+        {conditions}
+        ORDER BY b.game_id, b.count_seq
+    ''', params):
+        play = dict(saved)
+        play['cohort'] = 'selected' if play['batter_id'] == batter_id else 'teammate'
+        has_fielding = play.pop('fielding_seq') is not None
+        fielding = {name: play.pop(name) for name in fielding_fields}
+        play['first_fielding'] = fielding if has_fielding else None
+        position = fielding['interception_fielder_position'] or fielding['catch_fielder_position']
+        play['outfield_fly_out'] = (
+            play['result'] == 'Out' and position in ('LF', 'CF', 'RF')
+            and (fielding['catch_type'] == 'DirectFly'
+                 or (fielding['catch_type'] is None and fielding['play_type'] == 'CatchPlay'))
+        )
+        plays.append(play)
+
+    candidate_table = 'player_game_fielding_candidate'
+    has_candidates = conn.execute('SELECT 1 FROM sqlite_master WHERE type=\'table\' AND name=?',
+                                  (candidate_table,)).fetchone()
+    candidates = None
+    if has_candidates:
+        candidates = [dict(row) for row in conn.execute(f'''
+            SELECT c.game_id, c.count_seq, c.fielder_position, c.fielder_id, c.lane_eligible, c.distance_eligible,
+                   c.evaluated, c.air_samples, c.reachable_samples, c.risk_ok_samples,
+                   c.max_air_margin_sec, c.required_margin_sec, c.end_reason,
+                   c.interception_catch_type, c.interception_time_sec, c.selected, c.selected_path
+            {game_scope}
+            JOIN {candidate_table} c ON c.game_id=b.game_id AND c.count_seq=b.count_seq
+            {conditions} AND c.fielder_position IN ('LF','CF','RF')
+            ORDER BY c.game_id, c.count_seq, c.fielder_position
+        ''', params)]
+    stadium_ids = sorted({play['stadium_id'] for play in plays if play['stadium_id'] is not None})
+    stadium_columns = {row['name'] for row in conn.execute('PRAGMA table_info(stadium)')}
+    stadium_fields = ('id', 'name', 'foul_pole_distance', 'center_fence_distance', 'fence_height', 'fence_line')
+    stadium_select = ', '.join(name if name in stadium_columns else f'NULL AS {name}'
+                               for name in stadium_fields)
+    stadium_parameters = ','.join('?' for _ in stadium_ids)
+    stadiums = [dict(row) for row in conn.execute(f'''
+        SELECT {stadium_select} FROM stadium WHERE id IN ({stadium_parameters}) ORDER BY id
+    ''', stadium_ids)] if stadium_ids else []
+    return dict(
+        definitions=dict(
+            population='One row per measured terminal fair contact for the selected batter and teammates.',
+            units='Distances and heights are meters, times are seconds, speed is m/s, and angles are degrees. '
+                  'final_hla_deg is the horizontal launch angle. polar_distance and polar_angle are the saved trajectory endpoint.',
+            checkpoints='Bounce and fence checkpoints are saved trajectory projections and can occur after fielding. '
+                        'The database does not store the complete trajectory, batted-ball spin, or fence-crossing height.',
+            fielding='Sequence 1 of the batted-ball play. Outfield fly outs require an Out and a recorded LF/CF/RF direct '
+                     'catch, using CatchPlay when the catch type is unavailable.',
+            candidates='Saved outfielder search records keyed by game_id and count_seq. Null means the table is unavailable.',
+            stadiums='Current saved stadium geometry keyed by ID; fence_line stores the serialized custom boundary, when present.',
+        ),
+        plays=plays,
+        outfield_candidates=candidates,
+        stadiums=stadiums,
     )
 
 
@@ -958,6 +1053,8 @@ def main():
                         help='With --league-batting, split batting by opposing pitcher cohort and report league pitching workload')
     parser.add_argument('--babip-contact-mix', action='store_true',
                         help='With --league-batting, compare each qualified batter with others in the same EV/VLA bands')
+    parser.add_argument('--batted-balls', action='store_true',
+                        help='With --batter-id or --batter-line, include per-ball flight and fielding logs')
     parser.add_argument('--top', type=int, default=10)
     target = parser.add_mutually_exclusive_group()
     target.add_argument('--batter-id', type=int, help='Compare this batter with the --top current teammates by PA')
@@ -982,7 +1079,8 @@ def main():
         report = audit(db_from_env(), options.season, options.top, options.extra_base,
                        batter_id=options.batter_id, batter_line=options.batter_line,
                        league_batting=options.league_batting, hard_contact=options.hard_contact,
-                       pitcher_matchups=options.pitcher_matchups, babip_contact_mix=options.babip_contact_mix)
+                       pitcher_matchups=options.pitcher_matchups, babip_contact_mix=options.babip_contact_mix,
+                       batted_balls=options.batted_balls)
     except (ValueError, sqlite3.Error) as exc:
         parser.exit(1, f'offense audit failed: {exc}\n')
     print(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))

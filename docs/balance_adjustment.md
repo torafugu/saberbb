@@ -186,6 +186,22 @@ plate appearances. The report includes raw and cached totals, batter attributes,
 contact rates per swing, exit speed and launch angle distributions, and home-run
 rates by stadium. It also flags home runs with unexpected saved trajectories.
 
+Add `--batted-balls` to compare home runs, doubles and outfield fly outs for
+a specific batter and their teammates.
+
+```sh
+python3 tools/diagnostics/offense_audit.py --season 2026 --batter-id 627 --batted-balls > batter_627_flight_audit.json
+```
+
+In `batted_balls.plays`, use `cohort`, `result` and `outfield_fly_out` to compare
+the same exit-speed and angle ranges. Each row includes the initial spray angle,
+trajectory endpoint, saved first-bounce and fence-impact checkpoints, and the
+first fielding record when available. Outfielder candidate logs join on
+`game_id` and `count_seq`, and stadium geometry joins on `stadium_id`.
+Check the order of the saved timestamps before treating a projected bounce or
+wall impact as part of the fielded play. Comparing batted-ball spin and
+fence-crossing height requires samples from the live simulation.
+
 To test how much one batter's swing speed contributes, replay swings from
 new seeded games using the same pitch, count, runners, and fielders at each
 candidate speed:
