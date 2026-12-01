@@ -311,6 +311,7 @@ impl<R: PlayerRepository> PlayerFactory<R> {
                 .rng
                 .normal(self.pitcher_info_probs.delivery_motion_time),
             consistency: self.rng.normal(self.pitcher_info_probs.consistency),
+            set_position_stability: self.rng.normal_std(0.60).clamp(-2.0, 2.0),
             pitch_skills: pitch_skills,
             fielder_info: fielder_info.clone(),
         })

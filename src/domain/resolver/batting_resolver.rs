@@ -1879,6 +1879,7 @@ mod tests {
             hpp: 0.5,
             platoon_splitting: 0.5,
             delivery_motion_time: 1.4,
+            set_position_stability: 0.0,
             consistency: 0.03,
             pitch_skills: vec![
                 PitchSkill {

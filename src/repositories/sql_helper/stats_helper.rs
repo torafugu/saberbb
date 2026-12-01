@@ -119,6 +119,7 @@ impl FromRow for PitchingStats {
             home_runs: row.get("home_runs")?,
             hbp: row.get("hbp")?,
             wild_pitches: row.get("wild_pitches")?,
+            balks: row.get("balks")?,
             runs: row.get("runs")?,
             earned_runs: if row.get::<_, u32>("unclassified_runs")? == 0 {
                 Some(row.get("earned_runs")?)

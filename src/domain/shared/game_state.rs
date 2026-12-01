@@ -47,6 +47,7 @@ use std::fmt;
 use strum_macros::{AsRefStr, EnumString};
 use tracing::info;
 
+mod balk;
 mod contact_first_ev_audit;
 pub use contact_first_ev_audit::{
     ContactFirstEvPlay, ContactFirstEvSwing, ContactFirstLaunch, with_contact_first_ev_audit,
@@ -1408,9 +1409,32 @@ impl GameState {
         let pitcher_id = active_pitcher.id;
         let pitcher = active_pitcher.pitcher.clone();
         let active_batter = self.active_batter_for_count()?;
+        self.prepare_plate_appearance(active_batter.runner());
+        self.inning_state.active_pitcher = Some(active_pitcher);
+
+        match balk::sample(&pitcher, &self.inning_state.runners, self.rng.as_mut()) {
+            Some(balk::Balk::InterruptedDelivery) => {
+                self.record_balk(pitcher_id, active_batter.id, balk::Balk::InterruptedDelivery);
+                Ok(())
+            }
+            Some(balk::Balk::NoStop) => {
+                self.resolve_pending_balk(pitcher_id, active_batter.id, |game| {
+                    game.deliver_pitch(pitcher_id, &pitcher, active_batter, fatigue)
+                })
+            }
+            None => self.deliver_pitch(pitcher_id, &pitcher, active_batter, fatigue),
+        }
+    }
+
+    fn deliver_pitch(
+        &mut self,
+        pitcher_id: i64,
+        pitcher: &PitcherInfo,
+        active_batter: ActiveBatter,
+        fatigue: PitchExecutionFatigue,
+    ) -> Result<(), GameError> {
         let batter_id = active_batter.id;
-        let batter = active_batter.batter.clone();
-        let batter_runner = active_batter.runner();
+        let batter = active_batter.batter;
 
         let mut batting_selection=if self.batting_strategy_settings.decision_source==crate::domain::strategy::batting_strategy::BattingDecisionSource::PlayerAndManager {
             let situation=super::batting_personnel::BattingSituation {balls:self.inning_state.ball,strikes:self.inning_state.strike,outs:self.inning_state.out,
@@ -1419,9 +1443,6 @@ impl GameState {
             let manager=if self.is_top(){self.away_manager.as_ref()}else{self.home_manager.as_ref()};
             Some(super::batting_personnel::select_batting_intent(batter_id,character,situation,manager).map_err(|s|GameError::BattingStrategy(s.into()))?)
         }else{None};
-
-        self.prepare_plate_appearance(batter_runner);
-        self.inning_state.active_pitcher = Some(active_pitcher);
 
         let catcher = self.current_catcher()?.catcher;
         let count = self.count_status()?;
@@ -1441,7 +1462,7 @@ impl GameState {
             count,
             [&mut pitcher_preferences, &mut catcher_preferences],
         );
-        let context = PitchEvaluationContext::new(&pitcher, &batter, strategy, previous_call)
+        let context = PitchEvaluationContext::new(pitcher, &batter, strategy, previous_call)
             .with_one_two_border_aims(self.pitch_border_1_2, count)
             .with_third_base_risk(
                 self.inning_state.runners.has_runner_on(Base::Third),
@@ -1470,11 +1491,11 @@ impl GameState {
         );
         let pitch_call = decision.pitch_call;
 
-        let hanging_pitch_effect = calculate_hanging_pitch_effect(self.rng.as_mut(), &pitcher);
+        let hanging_pitch_effect = calculate_hanging_pitch_effect(self.rng.as_mut(), pitcher);
 
         let pitched_ball = create_pitch_for_call_with_execution(
             self.rng.as_mut(),
-            &pitcher,
+            pitcher,
             pitch_call,
             hanging_pitch_effect,
             self.base_four_seam_speed,
@@ -1484,7 +1505,7 @@ impl GameState {
         // TODO: expected_pitched_ball should be created by better logic.
         let expected_ball = create_pitch(
             self.rng.as_mut(),
-            &pitcher,
+            pitcher,
             hanging_pitch_effect,
             self.base_four_seam_speed,
         )?;
@@ -1520,7 +1541,7 @@ impl GameState {
         );
 
         let batting_factor = calculate_batting_factor(
-            &pitcher,
+            pitcher,
             &batter,
             pitched_ball.pitch_type,
             expected_ball.pitch_type,

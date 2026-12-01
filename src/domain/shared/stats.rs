@@ -67,6 +67,7 @@ pub struct PitchingStats {
     pub home_runs: u32,
     pub hbp: u32,
     pub wild_pitches: u32,
+    pub balks: u32,
     pub runs: u32,
     pub earned_runs: Option<u32>,
     pub at_bats: u32,

@@ -357,6 +357,10 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
                 bases = recorded_bases;
             }
             (_, "Retouch") => bases = recorded_bases,
+            (_, "Balk") => {
+                scorers.extend(before[2]);
+                bases = recorded_bases;
+            }
             ("Double", "") => {
                 // A ground-rule double has no separate running record.
                 scorers.extend(before[1..].iter().copied().flatten());
@@ -422,7 +426,7 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
                 line.risp_hits += u32::from(hit);
             }
             if !grounded_into_double_play
-                && result != "WildPitch"
+                && !matches!(result, "WildPitch" | "BalkNoStop" | "BalkInterruptedDelivery")
                 && (!wild_ball_four || before.iter().all(Option::is_some))
             {
                 line.rbi += points.saturating_sub(runs_scored_on_error);
