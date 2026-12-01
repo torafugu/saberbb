@@ -545,6 +545,7 @@ mod tests {
              INSERT INTO player_game_pitching(game_id,count_seq,pitcher_id)
                 VALUES (1,1,10),(1,3,20);
              INSERT INTO player_game_running VALUES
+                (1,1,1,'GrounderPlay','Safe',NULL,NULL,NULL,11),
                 (1,2,1,'Balk','Safe',NULL,NULL,NULL,NULL),
                 (1,4,1,'Balk','Safe',NULL,NULL,12,NULL);",
         ).unwrap();

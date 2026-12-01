@@ -170,20 +170,28 @@ mod tests {
     fn balk_risk_uses_occupied_bases_stability_and_a_steal_lane() {
         let mut pitcher = pitcher_info();
         let mut runners = RunnersOnBase::default();
-        let check = |pitcher, runners, draw| sample(pitcher, runners, &mut FixedRng::new(draw));
-        assert_eq!(check(&pitcher, &runners, 0.0), None);
+        let check = |pitcher: &PitcherInfo, runners: &RunnersOnBase, draw: f64| {
+            sample(pitcher, runners, &mut FixedRng::new(draw))
+        };
+
+        let result = check(&pitcher, &runners, 0.0);
+        assert_eq!(result, None);
+
         runners.runner_1st = Some(active_runner(11));
-        assert_eq!(check(&pitcher, &runners, 0.0005), Some(Balk::NoStop));
-        assert_eq!(
-            check(&pitcher, &runners, 0.0006),
-            Some(Balk::InterruptedDelivery),
-        );
+        let result = check(&pitcher, &runners, 0.0005);
+        assert_eq!(result, Some(Balk::NoStop));
+        let result = check(&pitcher, &runners, 0.0006);
+        assert_eq!(result, Some(Balk::InterruptedDelivery));
+
         pitcher.set_position_stability = 2.0;
-        assert_eq!(check(&pitcher, &runners, 0.0005), None);
+        let result = check(&pitcher, &runners, 0.0005);
+        assert_eq!(result, None);
+
         pitcher.set_position_stability = 0.0;
         runners.runner_2nd = Some(active_runner(12));
         runners.runner_3rd = Some(active_runner(13));
-        assert_eq!(check(&pitcher, &runners, 0.0006), None);
+        let result = check(&pitcher, &runners, 0.0006);
+        assert_eq!(result, None);
     }
 
     #[test]
