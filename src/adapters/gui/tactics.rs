@@ -74,7 +74,7 @@ pub(super) fn Tactics() -> Element {
             Baserunning => rsx! {
                 TacticTable {
                     title: "監督の二盗方針",
-                    note: "二塁が空いているとき、アウト数と塁状況から二盗の損益分岐点を求めます。走者の走速・リード・スタート反応と、投手のクイック・捕手の送球に応じて企図を判断します。",
+                    note: "二塁が空いているとき、アウト数と塁状況から二盗の損益分岐点を求めます。走者の走速・リード・スタート反応で仕掛けやすさが変わり、投手のクイックと捕手の送球も成功見込みに影響します。",
                     rows: ManagerStealPolicy::ALL.into_iter().map(steal_policy).collect::<Vec<_>>(),
                 }
             },
@@ -279,9 +279,11 @@ fn steal_policy(policy: ManagerStealPolicy) -> Tactic {
     let description = match policy {
         ManagerStealPolicy::Hold => "二盗を仕掛けません。",
         ManagerStealPolicy::Conservative => {
-            "損益分岐点を十分に上回る見込みのとき、走者に任せます。"
+            "有利な場面をより厳しく選び、際どい場面では企図を控えます。"
         }
-        ManagerStealPolicy::Balanced => "見込みが損益分岐点に達したとき、走者に任せます。",
+        ManagerStealPolicy::Balanced => {
+            "損益分岐点を基準に、成功の見込みが高いほど仕掛けやすくなります。"
+        }
         ManagerStealPolicy::Aggressive => {
             "僅差の見込みでも走者に任せ、十分に有利なときは二盗を促します。"
         }
