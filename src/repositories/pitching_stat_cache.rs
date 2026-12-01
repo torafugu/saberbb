@@ -347,10 +347,10 @@ mod tests {
     }
 
     #[test]
-    fn passed_balls_keep_runs_uncertain() {
+    fn legacy_errors_keep_runs_uncertain() {
         let mut pitching = GamePitching::default();
         pitching.start_half();
-        // A passed ball cannot be replayed without its effect.
+        // A legacy fielding error cannot be replayed without its effect.
         pitching.record_pitch(Some(10), Some(1), Some("Top"), Some(0), true);
         pitching.record_batter(10, 11, "Single", true, true, false, None);
         pitching.record_runs(10, 1, &[11]);

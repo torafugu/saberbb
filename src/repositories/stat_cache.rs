@@ -9,7 +9,7 @@ use std::sync::Mutex;
 // Serialize cold backfills across repositories so switching tabs cannot start
 // another writer that times out while the first backfill is still running.
 static CACHE_BUILD: Mutex<()> = Mutex::new(());
-const CACHE_VERSION: u32 = 10;
+const CACHE_VERSION: u32 = 11;
 
 pub fn ensure_schema(conn:&Connection)->Result<()> {
     // Version 5 counted each touched half-inning as a full inning. Replace only derived tables.
@@ -429,6 +429,46 @@ mod tests {
         };
         // The run driven in by the error is unearned, never uncertain, so the
         // earned-run total stays calculated instead of blanking out.
+        assert_eq!(counts("runs,earned_runs,unclassified_runs"), [1, 0, 0]);
+    }
+
+    #[test]
+    fn passed_balls_charge_runs_as_unearned_instead_of_uncertain() {
+        let conn = fixture();
+        super::batting_stat_cache::ensure_catcher_pitch_columns(&conn).unwrap();
+        conn.execute_batch(
+            r#"DELETE FROM count;
+               DELETE FROM player_game_batting;
+               DELETE FROM player_game_pitching;
+               DELETE FROM player_game_pitching_decision;
+               INSERT INTO player_info VALUES (10,1),(11,1),(12,1),(13,1),(14,1);
+               INSERT INTO count VALUES
+                   (1,1,1,'Top',0,0),(1,2,1,'Top',0,0),(1,3,1,'Top',0,0),(1,4,1,'Top',1,0);
+               INSERT INTO player_game_pitching(game_id,count_seq,pitcher_id) VALUES
+                   (1,1,10),(1,2,10),(1,3,10),(1,4,10);
+               INSERT INTO player_game_batting(game_id,count_seq,batter_id,pitcher_id,result,catcher_passed_ball) VALUES
+                   (1,1,11,10,'Walk',NULL),
+                   (1,2,12,10,'Walk',NULL),
+                   (1,3,13,10,'Walk',NULL),
+                   (1,4,14,10,'WildPitch',1);"#,
+        )
+        .unwrap();
+        rebuild_in_transaction(&conn).unwrap();
+        let counts = |columns| {
+            conn.query_row(
+                &format!(
+                    "SELECT {columns} FROM game_pitching_stat_cache WHERE game_id=1 AND player_id=10"
+                ),
+                [],
+                |row| {
+                    (0..row.as_ref().column_count())
+                        .map(|i| row.get::<_, u32>(i))
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                },
+            )
+            .unwrap()
+        };
+        // The run driven in by the passed ball is unearned, never uncertain.
         assert_eq!(counts("runs,earned_runs,unclassified_runs"), [1, 0, 0]);
     }
 

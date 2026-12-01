@@ -203,15 +203,14 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
             tainted.entry(seq).or_default().push(runner);
         }
     }
-    let replayable = if has_misplays {
-        "replayable AS MATERIALIZED (
-            SELECT f.count_seq FROM player_game_batting f
-            JOIN json_each(f.fielding_misplays) m
-            WHERE f.game_id=?1 AND json_type(m.value, '$.error')='object'
-            GROUP BY f.count_seq
-        )"
+    // Only databases that predate fielding_misplays have unreplayable legacy
+    // errors. Newer records always record their fielding outcome (or lack of one)
+    // in fielding_misplays, so a fumble with no scored effect must not be treated
+    // as an uncertain legacy error.
+    let legacy_error = if has_misplays {
+        "0"
     } else {
-        "replayable AS MATERIALIZED (SELECT NULL AS count_seq WHERE 0)"
+        "errors.count_seq IS NOT NULL"
     };
     let mut plays = conn.prepare_cached(&format!(
         "WITH counts AS MATERIALIZED (
@@ -224,7 +223,7 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
          ), errors AS MATERIALIZED (
             SELECT count_seq, SUM(runs_scored_on_error) AS runs
             FROM ({error_credits}) GROUP BY count_seq
-         ), {replayable}, running AS (
+         ), running AS (
             SELECT *,
                 ROW_NUMBER() OVER(PARTITION BY count_seq ORDER BY seq DESC) AS last
             FROM player_game_running WHERE game_id=?1
@@ -234,12 +233,11 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
                 s.target_runner_id,s.ruling,s.runner_1st_id,s.runner_2nd_id,s.runner_3rd_id,
                 first.target_runner_id,first.ruling,p.actual_location_x,p.actual_location_y,
                 COALESCE(p.pitcher_id,b.pitcher_id),c.out,
-                errors.count_seq IS NOT NULL AND replayable.count_seq IS NULL, {blocked}, {passed},
+                {legacy_error}, {blocked}, {passed},
                 COALESCE(errors.runs, 0), {tag_up_snapshot}, {prevented_double_play}, k.seq
          FROM pitch k
          LEFT JOIN counts c ON c.seq=k.seq
          LEFT JOIN errors ON errors.count_seq=k.seq
-         LEFT JOIN replayable ON replayable.count_seq=k.seq
          LEFT JOIN player_game_batting b ON b.game_id=?1 AND b.count_seq=k.seq
          LEFT JOIN player_game_pitching p ON p.game_id=?1 AND p.count_seq=k.seq
          LEFT JOIN running r ON r.count_seq=k.seq AND r.last=1
@@ -265,7 +263,7 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
             half.0,
             half.1.as_deref(),
             row.get(21)?,
-            row.get::<_, bool>(22)? || row.get::<_, Option<bool>>(24)? == Some(true),
+            row.get::<_, bool>(22)?,
         );
         if let Some(runners) = tainted.get(&row.get::<_, u32>(28)?) {
             pitching.record_tainted(runners);
@@ -319,6 +317,24 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
         let scored_wild_pitch = row.get::<_, Option<bool>>(24)? != Some(true)
             && (wild_ball_four || result == "WildPitch")
             && loose_pitch_advances_runner(before.map(|runner| runner.is_some()), wild_ball_four);
+        // A loose pitch (wild pitch or passed ball) advances runners beyond the
+        // ordinary outcome, so those runners' eventual runs are unearned.
+        let loose_pitch = (wild_ball_four || result == "WildPitch")
+            && loose_pitch_advances_runner(before.map(|runner| runner.is_some()), wild_ball_four);
+        if loose_pitch {
+            let mut advanced = Vec::new();
+            if wild_ball_four {
+                if before[1].is_some() && before[0].is_none() {
+                    advanced.extend(before[1]);
+                }
+                if before[2].is_some() && !(before[0].is_some() && before[1].is_some()) {
+                    advanced.extend(before[2]);
+                }
+            } else {
+                advanced.extend(before.into_iter().flatten());
+            }
+            pitching.record_tainted(&advanced);
+        }
         let mut scorers = Vec::new();
         match (result, event) {
             ("HomeRun", _) => {
