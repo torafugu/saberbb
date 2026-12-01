@@ -1,6 +1,7 @@
 //! Persistent people and pre-pitch decision inputs. Coefficients are diagnostic hypotheses.
 use serde::{Serialize,Deserialize};
 use crate::domain::strategy::position_player_usage::ManagerLineupStrategy;
+use crate::domain::strategy::baserunning_strategy::ManagerStealPolicy;
 use crate::domain::strategy::batting_strategy::{BattingStrategy,BattedBallIntent,BattingPreferences,BattingIntentDecision,decide_batting_intent};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, strum_macros::EnumIter)]
@@ -50,6 +51,8 @@ pub struct Manager {
     pub batting_policy: ManagerBattingPolicy,
     #[serde(default, skip_serializing_if = "ManagerLineupStrategy::is_balanced")]
     pub lineup_strategy: ManagerLineupStrategy,
+    #[serde(default, skip_serializing_if = "ManagerStealPolicy::is_balanced")]
+    pub steal_policy: ManagerStealPolicy,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(rename_all="snake_case")]
@@ -105,6 +108,7 @@ mod tests {
             name: "Coach".into(),
             batting_policy: ManagerBattingPolicy::PutBallInPlay,
             lineup_strategy: ManagerLineupStrategy::Balanced,
+            steal_policy: Default::default(),
         };
         let trace=select_batting_intent(7,BatterCharacter::LineDriveOriented,hitter,Some(&manager)).unwrap();
         assert_eq!(trace.preferences.preferred_intent,BattedBallIntent::LineDrive);assert_eq!(trace.decision.selected_intent,BattedBallIntent::ContactFirst);
@@ -119,6 +123,7 @@ mod tests {
             name: "Manager".into(),
             batting_policy: ManagerBattingPolicy::Situational,
             lineup_strategy: ManagerLineupStrategy::Balanced,
+            steal_policy: Default::default(),
         };
         let s=situation();assert_eq!(manager.instruction(s).unwrap().strategy,BattingStrategy::LetBatterDecide);
         assert_eq!(manager.instruction(BattingSituation {strikes:2,..s}).unwrap().reason,ManagerInstructionReason::TwoStrikeProtection);

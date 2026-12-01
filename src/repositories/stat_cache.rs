@@ -9,7 +9,7 @@ use std::sync::Mutex;
 // Serialize cold backfills across repositories so switching tabs cannot start
 // another writer that times out while the first backfill is still running.
 static CACHE_BUILD: Mutex<()> = Mutex::new(());
-const CACHE_VERSION: u32 = 11;
+const CACHE_VERSION: u32 = 12;
 
 pub fn ensure_schema(conn:&Connection)->Result<()> {
     // Version 5 counted each touched half-inning as a full inning. Replace only derived tables.

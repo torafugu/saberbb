@@ -8,7 +8,8 @@ CREATE TABLE IF NOT EXISTS manager (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
     batting_policy TEXT NOT NULL,
-    lineup_strategy TEXT
+    lineup_strategy TEXT,
+    steal_policy TEXT
 );
 CREATE TABLE IF NOT EXISTS team_manager (
     team_id INTEGER PRIMARY KEY REFERENCES team(id),

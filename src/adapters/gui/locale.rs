@@ -1,6 +1,17 @@
 use dioxus::prelude::*;
 use crate::I18nManager;
 use crate::domain::strategy::position_player_usage::ManagerLineupStrategy;
+use crate::domain::strategy::baserunning_strategy::ManagerStealPolicy;
+
+pub(super) fn steal_policy_name(policy: ManagerStealPolicy) -> &'static str {
+    match policy {
+        ManagerStealPolicy::Hold => "盗塁禁止",
+        ManagerStealPolicy::Conservative => "慎重",
+        ManagerStealPolicy::Balanced => "標準",
+        ManagerStealPolicy::Aggressive => "積極",
+    }
+}
+
 
 pub(super) fn lineup_strategy_name(strategy: ManagerLineupStrategy) -> &'static str {
     match strategy {
@@ -33,7 +44,16 @@ pub fn translate(source:&str,language:Language)->String {
         "打撃" => "Batting",
         "投球" => "Pitching",
         "走塁" => "Baserunning",
-        "走塁戦術は未実装です。" => "Baserunning tactics are not implemented yet.",
+        "二盗方針" => "Steal policy",
+        "監督の二盗方針" => "Manager second-base steal policies",
+        "二塁が空いているとき、アウト数と塁状況から二盗の損益分岐点を求めます。走者の走速・リード・スタート反応と、投手のクイック・捕手の送球に応じて企図を判断します。" => "With second base open, the model uses the outs and occupied bases to calculate the break-even chance. The runner's speed, lead, and reaction, the pitcher's delivery, and the catcher's throw influence the attempt.",
+        "盗塁禁止" => "Hold",
+        "慎重" => "Conservative",
+        "積極" => "Aggressive",
+        "二盗を仕掛けません。" => "Skips second-base steal attempts.",
+        "損益分岐点を十分に上回る見込みのとき、走者に任せます。" => "Delegates when the estimated chance comfortably exceeds break-even.",
+        "見込みが損益分岐点に達したとき、走者に任せます。" => "Delegates when the estimated chance reaches break-even.",
+        "僅差の見込みでも走者に任せ、十分に有利なときは二盗を促します。" => "Delegates borderline opportunities and calls the steal when the matchup is favorable.",
         "選手起用" => "Player usage",
         "投手の起用基準" => "Pitcher usage criteria",
         "打者・野手の起用基準" => "Batter and fielder usage criteria",

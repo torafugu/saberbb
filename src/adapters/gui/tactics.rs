@@ -1,9 +1,11 @@
-use super::locale::tr;
+use super::locale::{steal_policy_name, tr};
 use crate::domain::shared::{
     batting_personnel::{BatterCharacter, ManagerBattingPolicy},
     player::{CatcherCallingStyle, PitcherCharacter},
 };
-use crate::domain::strategy::pitching_strategy::PitchingStrategy;
+use crate::domain::strategy::{
+    baserunning_strategy::ManagerStealPolicy, pitching_strategy::PitchingStrategy,
+};
 use dioxus::prelude::*;
 use strum::IntoEnumIterator;
 
@@ -70,7 +72,11 @@ pub(super) fn Tactics() -> Element {
                 }
             },
             Baserunning => rsx! {
-                p { class: "empty", {tr("走塁戦術は未実装です。")} }
+                TacticTable {
+                    title: "監督の二盗方針",
+                    note: "二塁が空いているとき、アウト数と塁状況から二盗の損益分岐点を求めます。走者の走速・リード・スタート反応と、投手のクイック・捕手の送球に応じて企図を判断します。",
+                    rows: ManagerStealPolicy::ALL.into_iter().map(steal_policy).collect::<Vec<_>>(),
+                }
             },
             PlayerUsage => rsx! { usage::PlayerUsage {} },
         }
@@ -267,4 +273,18 @@ fn catcher_style(style: CatcherCallingStyle) -> Tactic {
         ),
     };
     Tactic::new(style, name, description)
+}
+
+fn steal_policy(policy: ManagerStealPolicy) -> Tactic {
+    let description = match policy {
+        ManagerStealPolicy::Hold => "二盗を仕掛けません。",
+        ManagerStealPolicy::Conservative => {
+            "損益分岐点を十分に上回る見込みのとき、走者に任せます。"
+        }
+        ManagerStealPolicy::Balanced => "見込みが損益分岐点に達したとき、走者に任せます。",
+        ManagerStealPolicy::Aggressive => {
+            "僅差の見込みでも走者に任せ、十分に有利なときは二盗を促します。"
+        }
+    };
+    Tactic::new(policy, steal_policy_name(policy), description)
 }

@@ -321,6 +321,13 @@ cargo run --bin batting_personnel -- set-manager --id 1 --name "Manager Name" --
 Omit `--team-id` to keep the manager's team assignment. Omitting
 `--lineup-strategy` also preserves the current strategy.
 
+Use `--steal-policy` with `set-manager` to set the second-base steal policy
+to `hold`, `conservative`, `balanced`, or `aggressive`. Existing managers
+and unassigned teams use `balanced` by default. Omitting the option preserves
+an explicitly saved policy. The desktop Tactics screen describes the available
+policies, and the Teams screen shows the policy for the assigned manager.
+
+
 ## Desktop GUI and management TUI
 
 Dioxus provides both results/statistics and management in one desktop app. The

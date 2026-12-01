@@ -34,6 +34,7 @@ use crate::domain::shared::game::{GameResult, GameSchedule};
 use crate::domain::shared::game_stats::{PlayerGameBattingMetrics, PlayerGameFieldingCandidate};
 use crate::domain::shared::pitcher_fatigue::PitchExecutionFatigue;
 use crate::domain::shared::stadium::{Base, Stadium};
+use crate::domain::strategy::baserunning_strategy::{SecondBaseSteal, plan_second_base_steal};
 use crate::domain::strategy::batting_strategy::{BattedBallIntent, BattingStrategySettings, SwingExecution};
 use crate::domain::strategy::pitching_strategy::{
     PitchCall, PitchEvaluationContext, catcher_preferences, pitcher_preferences,
@@ -277,7 +278,6 @@ fn record_lift_swing(intent: BattedBallIntent, contact_type: SwingContactType) {
 }
 
 // TODO: Move to running strategy
-const TEMP_ATTEMPT_STEAL_BASE_WEIGHT: f64 = 0.3;
 
 #[derive(thiserror::Error, Debug)]
 pub enum GameError {
@@ -1077,60 +1077,86 @@ impl GameState {
         Ok(())
     }
 
-    // TODO: stolen base should cover hit-and-run case
-    fn try_steal_base(&mut self, fielders: &[ActiveFielder]) -> Result<Ruling, GameError> {
-        let pitcher = self.current_pitcher()?.pitcher.clone();
-        let active_catcher = self.current_catcher()?;
-        let catcher = active_catcher.catcher;
-        let steal_defense_play_result =
-            evaluate_base_stealing(Base::Second, &pitcher, &catcher, self.rng.as_mut());
-        let covering_position = steal_defense_play_result.final_fielder_position;
+    fn resolve_second_base_steal(
+        &mut self,
+        pitch_seq: u16,
+        attempt: SecondBaseSteal,
+        pitcher: &PitcherInfo,
+        pitch_flight_time: f64,
+    ) -> Result<(), GameError> {
+        let live_pitch = self
+            .game_result
+            .player_battings
+            .last()
+            .is_some_and(|batting| {
+                batting.count_seq == pitch_seq
+                    && matches!(
+                        batting.result,
+                        BattingResult::Take | BattingResult::StrikeSwung | BattingResult::Strikeout
+                    )
+            });
+        if !live_pitch || self.inning_state.out >= MAX_OUT {
+            return Ok(());
+        }
 
-        info!(
-            "Steal Defense Play Result: {:#?}",
-            steal_defense_play_result
+        let catcher = self.current_catcher()?;
+        let defense = evaluate_base_stealing(
+            Base::Second,
+            pitcher,
+            &catcher.catcher,
+            pitch_flight_time,
+            self.rng.as_mut(),
         );
-
-        let steal_runner_advance_result = self
+        let covering_position = defense.final_fielder_position;
+        let result = self
             .inning_state
             .runners
-            .after_base_stealing(steal_defense_play_result)?;
-
+            .after_base_stealing(defense, attempt.jump_offset_seconds)?;
         if self.track_position_player_workload {
             let work = &mut self.game_result.position_player_workloads;
-            work.entry(active_catcher.id).or_default().fielding += 0.018;
-            if let Some(runner) = steal_runner_advance_result.target_runner {
+            work.entry(catcher.id).or_default().fielding += 0.018;
+            if let Some(runner) = result.target_runner {
                 work.entry(runner.id).or_default().running += 0.018;
             }
         }
-
-        info!(
-            "Steal Runner Advance Result: {:#?}",
-            steal_runner_advance_result
-        );
-
         self.game_result.add_player_running_from_stolen_base(
-            self.count_seq,
+            pitch_seq,
             self.inning_state.runners.current_runners(),
-            &steal_runner_advance_result,
+            &result,
         );
 
-        let ruling = steal_runner_advance_result.ruling;
-        if ruling == Ruling::Out {
-            if let Some(covering_fielder) =
-                fielders.iter().find(|f| f.position == covering_position)
+        if result.ruling == Ruling::Out {
+            if let Some(cover) = self
+                .current_fielders()
+                .iter()
+                .find(|f| f.position == covering_position)
             {
-                self.game_result.add_player_fielding_from_caught_stealing(
-                    self.count_seq,
-                    active_catcher.id,
-                    covering_fielder,
-                );
+                self.game_result
+                    .add_player_fielding_from_caught_stealing(pitch_seq, catcher.id, cover);
             }
             self.inning_state.add_out();
-            self.add_count(0);
-        };
-
-        Ok(ruling)
+            // The pitch and the tag share a single count and both count as outs when applicable.
+            if let Some(count) = self
+                .inning
+                .counts
+                .last_mut()
+                .filter(|count| count.seq == pitch_seq)
+            {
+                count.out = self.inning_state.out;
+            }
+            if self.inning_state.out == MAX_OUT
+                && let Some(batter) = self.inning_state.active_batter.as_ref()
+            {
+                let lineup = if self.inning_tb == TB::Top {
+                    &mut self.away_lineup
+                } else {
+                    &mut self.home_lineup
+                };
+                lineup.current_index = usize::from(batter.index.saturating_sub(1));
+                self.finish_plate_appearance();
+            }
+        }
+        Ok(())
     }
 
     fn resolve_ball_in_play(
@@ -1445,6 +1471,22 @@ impl GameState {
         }else{None};
 
         let catcher = self.current_catcher()?.catcher;
+        let offense = if self.is_top() {
+            &self.away_manager
+        } else {
+            &self.home_manager
+        };
+        let steal = plan_second_base_steal(
+            &self.inning_state.runners,
+            self.inning_state.out,
+            offense
+                .as_ref()
+                .map(|manager| manager.steal_policy)
+                .unwrap_or_default(),
+            pitcher,
+            &catcher,
+            self.rng.as_mut(),
+        );
         let count = self.count_status()?;
         let previous_call = self.inning_state.previous_pitch_call;
         let score_diff = if self.is_top() {
@@ -1651,6 +1693,15 @@ impl GameState {
                 intent,
             )?;
         };
+
+        if let Some(attempt) = steal {
+            self.resolve_second_base_steal(
+                decision_count_seq,
+                attempt,
+                pitcher,
+                pitched_ball.flight_time,
+            )?;
+        }
 
         if let Some(record) = self.game_result.player_battings.iter_mut()
             .rev().find(|record| record.count_seq == decision_count_seq) {
@@ -2007,12 +2058,10 @@ impl GameState {
         metrics: PlayerGameBattingMetrics,
         batted_ball: BattedBall,
     ) -> Result<(), GameError> {
-        let mut running_seq = 1;
-
         let fielders = self.current_fielders();
         let field_play_result = process_fielding(self.rng.as_mut(), &fielders, &batted_ball)?;
         intent_aim_audit::record_infield(&batted_ball, &fielders, &field_play_result);
-        // Save before any fly/foul/steal early return can advance count_seq.
+        // Save before any fly/foul early return can advance count_seq.
         self.record_fielding_candidates(&field_play_result);
         let mut catch_diagnostics = field_play_result.diagnostics();
         let fielder = field_play_result.result().fielder;
@@ -2046,32 +2095,6 @@ impl GameState {
                 fielding_scoring::dropped_foul(&field_play_result);
             return Ok(());
         }
-
-        let mut runners_after_steal = None;
-
-        if self.inning_state.can_steal_base(&mut *self.rng) {
-            let steal_result = self.try_steal_base(&fielders)?;
-
-            running_seq += 1;
-
-            if steal_result == Ruling::Out {
-                return Ok(());
-            }
-
-            runners_after_steal = Some(self.inning_state.runners.clone());
-        }
-
-        // NOTE: This logic is needed to update runners after stolen base case.
-        let ctx = if let Some(runners) = &runners_after_steal {
-            PlayContext {
-                runners,
-                fielders: &fielders,
-                try_catch_fielder: fielder,
-                fielded_ball: &fielded_ball,
-            }
-        } else {
-            ctx
-        };
 
         let replay_rng = if field_play_result.primary_interception.is_error()
             || field_play_result.result().is_error()
@@ -2232,14 +2255,14 @@ impl GameState {
                 .map_or(0, |play| play.actual.runs_scored);
         self.game_result.add_player_running(
             self.count_seq,
-            running_seq,
+            1,
             RunningEvent::GrounderPlay,
             &runner_advance_result,
         );
         if let Some(play) = &second_play {
             self.game_result.add_player_running_from_double_play(
                 self.count_seq,
-                running_seq + 1,
+                2,
                 &play.actual,
             );
             if play.actual.ruling == Ruling::Out {
@@ -2460,19 +2483,6 @@ impl InningState {
 
     pub fn in_play_score_chance(&self) -> bool {
         self.out < 2 && self.runners.has_runner_on(Base::Third)
-    }
-
-    // TODO: Consider running attitude (early start, hit and run, etc)
-    pub fn can_steal_base(&self, rng: &mut dyn RandomProvider) -> bool {
-        if self.runners.has_runner_on(Base::First) {
-            if rng.random() < TEMP_ATTEMPT_STEAL_BASE_WEIGHT {
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        }
     }
 
     pub fn add_out(&mut self) {
@@ -3171,6 +3181,103 @@ mod tests {
         assert_eq!(game.inning_state.runners.runner_3rd.unwrap().id, 20);
         assert!(game.inning_state.active_batter.is_none());
         assert!(game.inning_state.runners.batter_runner.is_none());
+    }
+
+    #[test]
+    fn second_base_steal_shares_the_pitch_and_retains_an_unfinished_batter() {
+        for (speed, safe) in [(11.0, true), (5.0, false)] {
+            let mut game = game_state();
+            game.advance_half_inning().unwrap();
+            let batter = game.active_batter_for_count().unwrap();
+            game.prepare_plate_appearance(batter.runner());
+            game.inning_state.out = 2;
+            let mut runner = runner(20);
+            runner.skills.speed = speed;
+            runner.skills.lead_distance = 4.0;
+            game.inning_state.runners.runner_1st = Some(runner);
+            let catcher = game.current_catcher().unwrap().catcher;
+            let pitcher = game.current_pitcher().unwrap().pitcher;
+            let mut pitch = create_pitch(game.rng.as_mut(), &pitcher, None, 40.833).unwrap();
+            pitch.actual_location = BallLocation { x: 0.0, y: 1.2 };
+            let seq = game.count_seq;
+
+            game.resolve_take(101, batter.id, &pitch, RL::Right, &catcher);
+            game.resolve_second_base_steal(
+                seq,
+                SecondBaseSteal {
+                    jump_offset_seconds: 0.0,
+                },
+                &pitcher,
+                pitch.flight_time,
+            )
+            .unwrap();
+
+            let play = &game.game_result.player_runnings[0];
+            assert_eq!(play.event, RunningEvent::BaseSteal);
+            assert_eq!(
+                play.count_seq,
+                game.game_result.player_battings[0].count_seq
+            );
+            assert_eq!(play.ruling == Ruling::Safe, safe);
+            assert_eq!(game.inning.counts.len(), 1);
+            assert_eq!(game.inning.counts[0].ball, 1);
+            assert_eq!(game.inning.counts[0].out, if safe { 2 } else { 3 });
+            assert!(game.inning_state.runners.runner_1st.is_none());
+            assert_eq!(
+                game.inning_state.runners.runner_2nd.map(|r| r.id),
+                safe.then_some(20)
+            );
+            if !safe {
+                game.advance_half_inning().unwrap();
+                game.advance_half_inning().unwrap();
+                assert_eq!(game.active_batter_for_count().unwrap().id, batter.id);
+            }
+        }
+    }
+
+    #[test]
+    fn second_base_steal_respects_awards_and_the_batters_third_out() {
+        for (outs, ball_four, expected_outs) in [(2, true, 2), (1, false, 3), (2, false, 3)] {
+            let mut game = game_state();
+            game.advance_half_inning().unwrap();
+            let batter = game.active_batter_for_count().unwrap();
+            game.prepare_plate_appearance(batter.runner());
+            game.inning_state.out = outs;
+            game.inning_state.strike = 2;
+            game.inning_state.ball = if ball_four { 3 } else { 0 };
+            let mut runner = runner(20);
+            runner.skills.speed = 5.0;
+            game.inning_state.runners.runner_1st = Some(runner);
+            let catcher = game.current_catcher().unwrap().catcher;
+            let pitcher = game.current_pitcher().unwrap().pitcher;
+            let mut pitch = create_pitch(game.rng.as_mut(), &pitcher, None, 40.833).unwrap();
+            pitch.actual_location = BallLocation {
+                x: 0.0,
+                y: if ball_four { 1.2 } else { 0.0 },
+            };
+            let seq = game.count_seq;
+
+            game.resolve_take(101, batter.id, &pitch, RL::Right, &catcher);
+            game.resolve_second_base_steal(
+                seq,
+                SecondBaseSteal {
+                    jump_offset_seconds: 0.0,
+                },
+                &pitcher,
+                pitch.flight_time,
+            )
+            .unwrap();
+
+            assert_eq!(game.inning.counts[0].out, expected_outs);
+            assert_eq!(
+                game.game_result.player_runnings.len(),
+                usize::from(!ball_four && outs == 1)
+            );
+            assert_eq!(game.away_lineup.current_index, 1);
+            if ball_four {
+                assert_eq!(game.inning_state.runners.runner_2nd.unwrap().id, 20);
+            }
+        }
     }
 
     #[test]
