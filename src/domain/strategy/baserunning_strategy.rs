@@ -10,7 +10,7 @@ use crate::domain::shared::{
 };
 use serde::{Deserialize, Serialize};
 
-const JUMP_VARIATION_SECONDS: f64 = 0.28;
+const JUMP_VARIATION_SECONDS: f64 = 0.55;
 const DELEGATED_START_WINDOW: f64 = 0.04;
 const CALLED_START_WINDOW: f64 = 0.06;
 
