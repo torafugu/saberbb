@@ -308,6 +308,9 @@ struct Args {
     /// Limit the paired bat-control report to one batter and their team's games.
     #[arg(long, requires = "paired_bat_control")]
     paired_bat_control_batter_id: Option<i64>,
+    /// Use scheduled-game settings and saved pregame history for paired bat control.
+    #[arg(long, requires = "paired_bat_control", conflicts_with = "legacy_flight_drag")]
+    paired_bat_control_live: bool,
     /// Replay live swings with attack angle shifted by -5, +5 and +10 degrees.
     #[arg(long, conflicts_with_all = [
         "paired_bat_control", "swing_speed_batter_id", "batting_ability_batter_id", "pitch_bat_timing_comparison",
@@ -1065,7 +1068,7 @@ fn schedules(
             .or(args.batting_ability_batter_id)
             .or(args.paired_bat_control_batter_id)
             .or(args.paired_attack_angle_batter_id),
-        args.batting_balance_comparison || args.pitch_call_audit
+        args.batting_balance_comparison || args.pitch_call_audit || args.paired_bat_control_live
     ])?;
     let mut teams = BTreeMap::<u16, Team>::new();
     let mut games = Vec::new();
@@ -1313,7 +1316,7 @@ fn run(args: Args) -> Result<()> {
     } else if args.batting_balance_comparison {
         output["batting_balance_comparison"] = batting_balance_comparison::run(&conn, &args, &games)?;
     } else if args.paired_bat_control {
-        output["paired_bat_control"] = intent_aim_comparison::run_bat_control(&args, &games)?;
+        output["paired_bat_control"] = intent_aim_comparison::run_bat_control(&args, &games, &repo)?;
     } else if args.paired_attack_angle {
         output["paired_attack_angle"] = intent_aim_comparison::run_attack_angle(&args, &games)?;
     } else if args.contact_approach_comparison {
@@ -1897,6 +1900,20 @@ fn simulate_reports_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_bat_control_live_requires_the_paired_mode() {
+        let base = ["check", "--season", "2026", "--paired-bat-control-live"];
+        assert!(Args::try_parse_from(base).is_err());
+        let flags = ["--paired-bat-control", "--paired-bat-control-batter-id", "627"];
+        let args = Args::try_parse_from(base.into_iter().chain(flags)).unwrap();
+        assert!(args.paired_bat_control_live);
+        assert_eq!(args.paired_bat_control_batter_id, Some(627));
+        assert!(
+            Args::try_parse_from(base.into_iter().chain(flags).chain(["--legacy-flight-drag"]))
+                .is_err()
+        );
+    }
 
     #[test]
     fn batter_contact_audit_accepts_eye_or_cap_sweeps() {

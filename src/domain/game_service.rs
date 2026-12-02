@@ -1,4 +1,5 @@
 use super::shared::game_state::{GameProgress, GameState, InningProgress};
+use crate::config::SimulationConfig;
 use crate::domain::random_provider::RealRng;
 use crate::domain::random_provider::RandomProvider;
 use crate::domain::resolver::batting_calibration::with_calibrated_batting;
@@ -19,7 +20,7 @@ use crate::domain::strategy::position_player_usage::{
 };
 use std::collections::BTreeMap;
 use crate::domain::strategy::batting_strategy::BattingStrategySettings;
-use crate::repositories::game_repository::GameRoundRepository;
+use crate::repositories::game_repository::{GameRoundRepository, GameScheduleReader};
 use crate::t;
 use anyhow::{Context, Result, ensure};
 use tracing::info;
@@ -28,7 +29,7 @@ use tracing::info;
 pub const GAME_SWING_SPEED_BONUS_MS: f64 = 2.0;
 pub const GAME_BATTING_EYE_REDUCTION: f64 = 0.25;
 const OPENING_LINEUP_SWING_SPEED_CAP_MS: f64 = 35.5;
-const LIVE_COLLISION_POWER_RETAINED_FRACTION: f64 = 0.25;
+pub const LIVE_COLLISION_POWER_RETAINED_FRACTION: f64 = 0.25;
 
 struct LiveSwingSpeed {
     bonus_ms: f64,
@@ -65,6 +66,103 @@ pub fn roster_swing_power_median(mut powers: Vec<f64>) -> Result<f64> {
     Ok(powers[(count - 1) / 2].midpoint(powers[count / 2]))
 }
 
+/// The settings and simulation path shared by scheduled games and read-only replays.
+pub struct ScheduledGameSimulation {
+    settings: SimulationConfig,
+    execution_model: SwingExecutionModel,
+    pitch_location_settings: PitchLocationSettings,
+    edge_scale: PitchAroundZeroTwoEdgeScale,
+}
+
+impl ScheduledGameSimulation {
+    pub fn new(settings: SimulationConfig) -> Result<Self> {
+        let execution_model = settings.swing_execution_model()?;
+        let pitch_location_error_floor = settings.pitch_location_error_floor;
+        let pitch_location_irreducible_error = settings.pitch_location_irreducible_error;
+        let control_cap = settings.pitch_control_cap;
+        let control_above_cap_scale = settings.pitch_control_above_cap_scale;
+        let pitch_location_settings = PitchLocationSettings {
+            error_floor: pitch_location_error_floor,
+            irreducible_error: pitch_location_irreducible_error,
+            control_cap,
+            control_above_cap_scale,
+        };
+        let edge_scale = settings.pitch_around_0_2_edge_scale.to_string()
+            .parse::<PitchAroundZeroTwoEdgeScale>()
+            .map_err(anyhow::Error::msg)?;
+        Ok(Self {
+            settings,
+            execution_model,
+            pitch_location_settings,
+            edge_scale,
+        })
+    }
+
+    pub fn settings(&self) -> &SimulationConfig {
+        &self.settings
+    }
+
+    /// Read the history before this game and simulate it without saving the result.
+    pub fn simulate(
+        &self,
+        repo: &impl GameScheduleReader,
+        mut schedule: GameSchedule,
+        rng: Box<dyn RandomProvider>,
+        roster_power_median: f64,
+        pitch_budget: Option<u32>,
+        record_contact_states: bool,
+    ) -> Result<GameResult> {
+        let loads = repo.load_pitcher_workload(&schedule)?;
+        let season_stats = repo.load_pitcher_season_stats(&schedule)?;
+        let position_fatigue = repo.load_position_player_fatigue(&schedule)?;
+        let batting_form = repo.load_recent_batting_form(&schedule)?;
+        let settings = &self.settings;
+        let mut lineup_source = schedule.clone();
+        apply_live_batting_abilities(
+            &mut lineup_source,
+            &LiveSwingSpeed {
+                bonus_ms: settings.swing_speed_bonus_ms,
+                cap_ms: Some(OPENING_LINEUP_SWING_SPEED_CAP_MS),
+            },
+        );
+        apply_live_batting_abilities(
+            &mut schedule,
+            &LiveSwingSpeed {
+                bonus_ms: settings.swing_speed_bonus_ms,
+                cap_ms: Some(settings.swing_speed_cap_ms),
+            },
+        );
+        with_collision_power_trial(
+            roster_power_median,
+            LIVE_COLLISION_POWER_RETAINED_FRACTION,
+            || {
+                self.edge_scale.with(|| {
+                    simulate_staffed_game(
+                        schedule,
+                        rng,
+                        &loads,
+                        &season_stats,
+                        Some(PositionPlayerPregame {
+                            fatigue: &position_fatigue,
+                            batting_form: Some(&batting_form),
+                        }),
+                        pitch_budget,
+                        record_contact_states,
+                        Some(&lineup_source),
+                        self.execution_model,
+                        self.pitch_location_settings,
+                        settings.pitch_execution_fatigue,
+                        settings.pitch_border_1_2,
+                        settings.pitch_third_base_risk_weight,
+                        settings.catcher_blocking,
+                        settings.observe_pitch_timing,
+                    )
+                })
+            },
+        )
+    }
+}
+
 pub struct GameService<R: GameRoundRepository> {
     pub repo: R,
 }
@@ -80,50 +178,24 @@ impl<R: GameRoundRepository> GameService<R> {
     }
 
     fn run_game_round(&mut self, record_contact_states: bool) -> Result<()> {
-        let settings = crate::config::load_app_config()?.simulation;
-        let swing_speed = LiveSwingSpeed {
-            bonus_ms: settings.swing_speed_bonus_ms,
-            cap_ms: Some(settings.swing_speed_cap_ms),
-        };
-        let lineup_speed = LiveSwingSpeed {
-            bonus_ms: swing_speed.bonus_ms,
-            cap_ms: Some(OPENING_LINEUP_SWING_SPEED_CAP_MS),
-        };
-        let execution_model = settings.swing_execution_model()?;
-        let catcher_blocking = settings.catcher_blocking;
-        let observe_pitch_timing = settings.observe_pitch_timing;
-        let pitch_border_1_2 = settings.pitch_border_1_2;
-        let third_base_pitch_risk_weight = settings.pitch_third_base_risk_weight;
-        let pitch_location_error_floor = settings.pitch_location_error_floor;
-        let pitch_location_irreducible_error = settings.pitch_location_irreducible_error;
-        let control_cap = settings.pitch_control_cap;
-        let control_above_cap_scale = settings.pitch_control_above_cap_scale;
-        let pitch_location_settings = PitchLocationSettings {
-            error_floor: pitch_location_error_floor,
-            irreducible_error: pitch_location_irreducible_error,
-            control_cap,
-            control_above_cap_scale,
-        };
-        let edge_scale = settings.pitch_around_0_2_edge_scale.to_string()
-            .parse::<PitchAroundZeroTwoEdgeScale>()
-            .map_err(anyhow::Error::msg)?;
-        let execution_fatigue = settings.pitch_execution_fatigue;
+        let simulation = ScheduledGameSimulation::new(crate::config::load_app_config()?.simulation)?;
+        let settings = simulation.settings();
         let master_seed = settings.scheduled_game_seed;
         info!(
-            swing_speed_bonus_ms = swing_speed.bonus_ms,
-            swing_speed_cap_ms = ?swing_speed.cap_ms,
+            swing_speed_bonus_ms = settings.swing_speed_bonus_ms,
+            swing_speed_cap_ms = settings.swing_speed_cap_ms,
             collision_power_retained_fraction = LIVE_COLLISION_POWER_RETAINED_FRACTION,
-            ?execution_model,
-            observe_pitch_timing,
-            pitch_border_1_2,
-            third_base_pitch_risk_weight,
-            pitch_location_error_floor,
-            pitch_location_irreducible_error,
-            ?control_cap,
-            control_above_cap_scale,
-            execution_fatigue,
-            catcher_blocking,
-            ?edge_scale,
+            execution_model = ?simulation.execution_model,
+            observe_pitch_timing = settings.observe_pitch_timing,
+            pitch_border_1_2 = settings.pitch_border_1_2,
+            third_base_pitch_risk_weight = settings.pitch_third_base_risk_weight,
+            pitch_location_error_floor = settings.pitch_location_error_floor,
+            pitch_location_irreducible_error = settings.pitch_location_irreducible_error,
+            control_cap = ?settings.pitch_control_cap,
+            control_above_cap_scale = settings.pitch_control_above_cap_scale,
+            execution_fatigue = settings.pitch_execution_fatigue,
+            catcher_blocking = settings.catcher_blocking,
+            edge_scale = ?simulation.edge_scale,
             ?master_seed,
             "process_game_round() started"
         );
@@ -145,46 +217,22 @@ impl<R: GameRoundRepository> GameService<R> {
         }
 
         // TODO: Check postponement
-        for mut game_schedule in game_schedules {
+        for game_schedule in game_schedules {
             info!("new game started");
 
-            let loads = self.repo.load_pitcher_workload(&game_schedule)?;
-            let season_stats = self.repo.load_pitcher_season_stats(&game_schedule)?;
-            let position_fatigue = self.repo.load_position_player_fatigue(&game_schedule)?;
-            let batting_form = self.repo.load_recent_batting_form(&game_schedule)?;
             let median = medians[&game_schedule.season];
-            let mut lineup_source = game_schedule.clone();
-            apply_live_batting_abilities(&mut lineup_source, &lineup_speed);
-            apply_live_batting_abilities(&mut game_schedule, &swing_speed);
             let rng = match master_seed {
                 Some(seed) => RealRng::from_seed(derived_seed(seed, game_schedule.id)),
                 None => RealRng::new(),
             };
-            let result =
-                with_collision_power_trial(median, LIVE_COLLISION_POWER_RETAINED_FRACTION, || {
-                    edge_scale.with(|| {
-                        simulate_staffed_game(
-                            game_schedule,
-                            Box::new(rng),
-                            &loads,
-                            &season_stats,
-                            Some(PositionPlayerPregame {
-                                fatigue: &position_fatigue,
-                                batting_form: Some(&batting_form),
-                            }),
-                            None,
-                            record_contact_states,
-                            Some(&lineup_source),
-                            execution_model,
-                            pitch_location_settings,
-                            execution_fatigue,
-                            pitch_border_1_2,
-                            third_base_pitch_risk_weight,
-                            catcher_blocking,
-                            observe_pitch_timing,
-                        )
-                    })
-                })?;
+            let result = simulation.simulate(
+                &self.repo,
+                game_schedule,
+                Box::new(rng),
+                median,
+                None,
+                record_contact_states,
+            )?;
             if let Err(e) = self.repo.update_game_result(&result) {
                 eprintln!("{}:{}", t!("error", "function" => "save_game_result"), e);
                 return Err(e.into());
