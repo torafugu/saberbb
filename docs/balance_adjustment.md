@@ -566,6 +566,28 @@ Missing fielding records reduce catch coverage. The conditional double
 comparison excludes recorded ground-rule doubles, and the remaining
 double rate reflects the play and the runner.
 
+Add a repeatable `--outfield-air-batter-id` to inspect why the outfielders
+could or could not catch balls in that same window.
+
+```sh
+python3 tools/diagnostics/offense_audit.py --league-batting --season 2026 --outfield-air-batter-id 627 --outfield-air-batter-id 584 > outfield_air_2026.json
+```
+
+`outfield_air_audit` reports league totals and each selected batter's hits,
+recorded outfield catches, and other outcomes. Shared EV/VLA and signed
+direction bands compare the selected batter with the other hitters.
+Compare `complete_balls` first. Each search needs records for all three
+outfielders. Older games can have normal search records without fine or
+coarse probe records. Missing records carry no diagnosis.
+
+For hits with complete logs, check the deepest stage reached by any
+outfielder. The candidate may have been filtered out, missed the height or
+arrival window, or failed the reaction margin. Compare the saved normal
+search with the [air probe](fielding_air_probe.md) to find opportunities
+missed by the ordinary search. Probe flags can overlap. The saved best
+arrival margin and ball time give fielder preparation plus travel time.
+`example_hits` gives game and pitch keys for up to ten flagged plays per batter.
+
 Add `--pitcher-matchups` to count qualified batters by batting-average band and
 compare each qualified batter against the recorded opposing pitchers.
 

@@ -19,7 +19,7 @@ PA_SQL = ','.join("'" + value + "'" for value in PA_RESULTS)
 
 def audit(path, season=None, limit=10, extra_base=False, *, batter_id=None, batter_line=None,
           league_batting=False, hard_contact=False, pitcher_matchups=False, babip_contact_mix=False,
-          batted_balls=False, contact_ev=None, outfield_hit_batter_id=None):
+          batted_balls=False, contact_ev=None, outfield_hit_batter_id=None, outfield_air_batter_ids=()):
     """Never create, rebuild, or modify the supplied database or its caches."""
     if batted_balls and (league_batting or extra_base or (batter_id is None and batter_line is None)):
         raise ValueError('--batted-balls requires --batter-id or --batter-line')
@@ -41,6 +41,8 @@ def audit(path, season=None, limit=10, extra_base=False, *, batter_id=None, batt
             raise ValueError('--babip-contact-mix requires --league-batting')
         if outfield_hit_batter_id is not None and not league_batting:
             raise ValueError('--outfield-hit-batter-id requires --league-batting')
+        if outfield_air_batter_ids and not league_batting:
+            raise ValueError('--outfield-air-batter-id requires --league-batting')
         if league_batting:
             report = league_batting_audit(
                 conn, season, limit, pitcher_matchups=pitcher_matchups,
@@ -52,6 +54,10 @@ def audit(path, season=None, limit=10, extra_base=False, *, batter_id=None, batt
             if outfield_hit_batter_id is not None:
                 report['outfield_hit_audit'] = outfield_hit_audit(
                     conn, report['scope']['season'], outfield_hit_batter_id,
+                )
+            if outfield_air_batter_ids:
+                report['outfield_air_audit'] = outfield_air_audit(
+                    conn, report['scope']['season'], outfield_air_batter_ids,
                 )
             return report
         def rows(sql, args=()):
@@ -548,8 +554,9 @@ def outfield_window_rows(conn, season):
         if field_columns else ''
     )
     return conn.execute(f'''
-        SELECT b.batter_id, b.result, b.outbound_result, g.stadium_id,
+        SELECT b.game_id, b.count_seq, b.batter_id, b.result, b.outbound_result, g.stadium_id,
                b.launch_speed, b.launch_angle, b.final_hla_deg,
+               b.first_bounce_time, b.fence_impact_time,
                {field_record} AS fielding_recorded, {field_select}
         FROM game g JOIN player_game_batting b ON b.game_id=g.id
         {field_join}
@@ -559,6 +566,12 @@ def outfield_window_rows(conn, season):
           AND b.outbound_result IN ({FAIR_TRAJECTORY_SQL})
     ''', (season, OUTFIELD_EV_EDGES[0], OUTFIELD_EV_EDGES[-1],
           OUTFIELD_VLA_EDGES[0], OUTFIELD_VLA_EDGES[-1]))
+
+
+def outfield_geometry(play):
+    return (measured_band(OUTFIELD_EV_EDGES, play['launch_speed']),
+            measured_band(OUTFIELD_VLA_EDGES, play['launch_angle']),
+            measured_band(HLA_EDGES, play['final_hla_deg']))
 
 
 def outfield_rates(counts):
@@ -626,13 +639,11 @@ def outfield_hit_audit(conn, season, batter_id):
             fielding_records=int(play['fielding_recorded']),
             recorded_outfield_catches=int(is_outfield_fly_out(result, play)),
         )
-        geometry = (measured_band(OUTFIELD_EV_EDGES, play['launch_speed']),
-                    measured_band(OUTFIELD_VLA_EDGES, play['launch_angle']))
+        ev, vla, hla = outfield_geometry(play)
         totals[cohort].update(counts)
-        by_ev_vla[geometry][cohort].update(counts)
-        hla = measured_band(HLA_EDGES, play['final_hla_deg'])
+        by_ev_vla[ev, vla][cohort].update(counts)
         if hla >= 0:
-            direction = (*geometry, hla)
+            direction = (ev, vla, hla)
             by_direction[direction][cohort].update(counts)
             if play['stadium_id'] is not None:
                 by_stadium[(*direction, play['stadium_id'])][cohort].update(counts)
@@ -656,6 +667,149 @@ def outfield_hit_audit(conn, season, batter_id):
             ev_vla_direction=matched_outfield_rates(by_direction),
             ev_vla_direction_stadium=matched_outfield_rates(by_stadium),
         ),
+    )
+
+
+AIR_SAMPLE_FIELDS = ('air_samples', 'height_ok_samples', 'reachable_samples', 'risk_ok_samples')
+AIR_STAGE_LABELS = (
+    'all_filtered', 'no_air_samples', 'no_catchable_height', 'too_late', 'risk_rejected', 'passed_risk',
+)
+AIR_OUTCOMES = ('hit', 'recorded_outfield_catch', 'other')
+
+
+def outfield_candidate_rows(conn, season):
+    columns = {row['name'] for row in conn.execute('PRAGMA table_info(player_game_fielding_candidate)')}
+    if not columns:
+        return ()
+    fields = ('evaluated', 'interception_error_type', 'air_probe_max_margin_sec', 'air_probe_max_margin_time_sec')
+    fields += tuple(prefix + name for prefix in ('', 'air_probe_', 'air_probe_coarse_')
+                    for name in AIR_SAMPLE_FIELDS)
+    selected = ', '.join(f'c.{name}' if name in columns else f'NULL AS {name}' for name in fields)
+    return conn.execute(f'''
+        SELECT c.game_id, c.count_seq, c.fielder_position, {selected}
+        FROM player_game_fielding_candidate c JOIN game g ON g.id=c.game_id
+        WHERE g.season=? AND {COMPLETED_REGULAR_SQL} AND c.fielder_position IN ('LF','CF','RF')
+    ''', (season,))
+
+
+def air_search_stage(candidate, prefix):
+    if not prefix and candidate['evaluated'] == 0:
+        return 0
+    counts = [candidate[prefix + name] for name in AIR_SAMPLE_FIELDS]
+    if any(count is None for count in counts):
+        return None
+    return 1 + sum(count > 0 for count in counts)
+
+
+def classify_outfield_air_play(play, candidates):
+    searches = {}
+    for key, prefix in (('normal', ''), ('fine_probe', 'air_probe_'), ('coarse_probe', 'air_probe_coarse_')):
+        stages = [air_search_stage(candidate, prefix) for candidate in candidates]
+        if len(stages) == 3 and all(stage is not None for stage in stages):
+            searches[key] = stages
+    best_margin = None
+    if 'fine_probe' in searches:
+        measured = [c for c in candidates if observed_number(c['air_probe_max_margin_sec'])]
+        best_margin = max(measured, key=lambda c: c['air_probe_max_margin_sec'], default=None)
+    margin = best_margin['air_probe_max_margin_sec'] if best_margin is not None else None
+    point_time = best_margin['air_probe_max_margin_time_sec'] if best_margin is not None else None
+    end_sec = min((play[key] for key in ('first_bounce_time', 'fence_impact_time')
+                   if observed_number(play[key]) and play[key] > 0), default=None)
+    flags = []
+    if 'normal' in searches and 'fine_probe' in searches and max(searches['normal']) < 5:
+        possible = [s for s, p in zip(searches['normal'], searches['fine_probe']) if p == 5]
+        if 0 in possible:
+            flags.append('filtered_fielder_passed_fine_probe')
+        if any(s > 0 for s in possible):
+            flags.append('evaluated_fielder_passed_fine_probe_after_normal_failed')
+    if ('fine_probe' in searches and 'coarse_probe' in searches
+            and max(searches['fine_probe']) == 5 and max(searches['coarse_probe']) < 5):
+        flags.append('fine_probe_passed_but_coarse_probe_failed')
+    if 'normal' in searches and any(
+        stage == 5 and candidate['interception_error_type'] is not None
+        for stage, candidate in zip(searches['normal'], candidates)
+    ):
+        flags.append('normal_air_error_recorded')
+    return dict(
+        game_id=play['game_id'], count_seq=play['count_seq'], result=play['result'],
+        stages={key: AIR_STAGE_LABELS[max(stages)] for key, stages in searches.items()},
+        flags=flags, projected_air_window_end_sec=end_sec, best_fine_margin_sec=margin,
+        ball_time_at_best_margin_sec=point_time,
+        fielder_needed_sec_at_best_margin=(point_time - margin if observed_number(point_time) else None),
+    )
+
+
+def air_outcome_profiles(rows):
+    profiles = {}
+    for outcome in AIR_OUTCOMES:
+        plays = [classified for _, result, classified in rows if result == outcome]
+        profiles[outcome] = dict(
+            balls=len(plays),
+            searches={key: dict(
+                complete_balls=sum(key in play['stages'] for play in plays),
+                deepest_stage_counts=Counter(play['stages'][key] for play in plays if key in play['stages']),
+            ) for key in ('normal', 'fine_probe', 'coarse_probe')},
+            flags=Counter(flag for play in plays for flag in play['flags']),
+            timing={key: summary(play[key] for play in plays) for key in (
+                'projected_air_window_end_sec', 'best_fine_margin_sec', 'ball_time_at_best_margin_sec',
+                'fielder_needed_sec_at_best_margin',
+            )},
+        )
+    return profiles
+
+
+def outfield_air_audit(conn, season, batter_ids):
+    players = {row['id']: dict(row) for row in conn.execute(
+        'SELECT id, team_id, first_name, last_name FROM player_info',
+    )}
+    ids = list(dict.fromkeys(batter_ids))
+    for pid in ids:
+        if pid not in players:
+            raise ValueError(f'unknown batter ID {pid}')
+    plays = [play for play in outfield_window_rows(conn, season) if play['result'] in IN_PLAY_RESULTS]
+    candidates = {(play['game_id'], play['count_seq']): [] for play in plays}
+    for row in outfield_candidate_rows(conn, season):
+        key = row['game_id'], row['count_seq']
+        if key in candidates:
+            candidates[key].append(row)
+    league = []
+    by_batter = defaultdict(list)
+    for play in plays:
+        outcome = ('hit' if play['result'] in NON_HR_HITS else
+                   'recorded_outfield_catch' if is_outfield_fly_out(play['result'], play) else 'other')
+        classified = classify_outfield_air_play(play, candidates[play['game_id'], play['count_seq']])
+        row = (outfield_geometry(play), outcome, classified)
+        league.append(row)
+        by_batter[play['batter_id']].append(row)
+    comparisons = []
+    for pid in ids:
+        target = by_batter[pid]
+        reference = [row for other, rows in by_batter.items() if other != pid for row in rows]
+        reference_counts = Counter(geometry for geometry, _, _ in reference)
+        shared = {geometry for geometry, _, _ in target
+                  if geometry[-1] >= 0 and reference_counts[geometry] >= OUTFIELD_MIN_REFERENCE_BALLS}
+        example_hits = [play for _, outcome, play in target if outcome == 'hit' and play['flags']]
+        comparisons.append(dict(
+            player=players[pid], target=air_outcome_profiles(target),
+            shared_geometry=dict(
+                cells=len(shared),
+                target=air_outcome_profiles([row for row in target if row[0] in shared]),
+                reference=air_outcome_profiles([row for row in reference if row[0] in shared]),
+            ),
+            example_hits=sorted(example_hits, key=lambda p: (p['game_id'], p['count_seq']))[:10],
+        ))
+    return dict(
+        definitions=dict(
+            population='Non-HR balls in play with EV [40,47.5) m/s and vertical angle [15,50) degrees.',
+            coverage='Each search needs records for all three outfielders. Missing searches have no stage.',
+            stages='Deepest stage reached by any outfielder. Probe bypasses filters and omits live errors.',
+            geometry='Common EV/VLA and signed direction bands with at least 20 reference balls. '
+                     'Counts within the shared bands are pooled without reweighting.',
+            timing='Air window ends at the first saved bounce or wall impact. The probe margin is ball time '
+                   'minus fielder needed time, including preparation and travel. The distance is not logged.',
+            flags='Flags may overlap. Probe opportunities are geometric and do not guarantee a catch.',
+        ),
+        league=air_outcome_profiles(league), comparisons=comparisons,
     )
 
 
@@ -1202,6 +1356,8 @@ def main():
                         help='With --league-batting, compare each qualified batter with others in the same EV/VLA bands')
     parser.add_argument('--outfield-hit-batter-id', type=int,
                         help='With --league-batting, compare a batter’s hit and double rates on matched balls in play')
+    parser.add_argument('--outfield-air-batter-id', type=int, action='append', default=[],
+                        help='With --league-batting, audit outfield catch opportunities for a batter. Repeat for more batters.')
     parser.add_argument('--batted-balls', action='store_true',
                         help='With --batter-id or --batter-line, include per-ball flight and fielding logs')
     parser.add_argument('--contact-ev', type=float, metavar='BAT_SPEED_MS',
@@ -1228,13 +1384,16 @@ def main():
         parser.error('--babip-contact-mix requires --league-batting')
     if options.outfield_hit_batter_id is not None and not options.league_batting:
         parser.error('--outfield-hit-batter-id requires --league-batting')
+    if options.outfield_air_batter_id and not options.league_batting:
+        parser.error('--outfield-air-batter-id requires --league-batting')
     try:
         report = audit(db_from_env(), options.season, options.top, options.extra_base,
                        batter_id=options.batter_id, batter_line=options.batter_line,
                        league_batting=options.league_batting, hard_contact=options.hard_contact,
                        pitcher_matchups=options.pitcher_matchups, babip_contact_mix=options.babip_contact_mix,
                        batted_balls=options.batted_balls, contact_ev=options.contact_ev,
-                       outfield_hit_batter_id=options.outfield_hit_batter_id)
+                       outfield_hit_batter_id=options.outfield_hit_batter_id,
+                       outfield_air_batter_ids=options.outfield_air_batter_id)
     except (ValueError, sqlite3.Error) as exc:
         parser.exit(1, f'offense audit failed: {exc}\n')
     print(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))
