@@ -8,7 +8,9 @@ use saberbb::{
             roster_swing_power_median,
         },
         random_provider::RealRng,
-        resolver::batting_resolver::{with_bat_control_correction_trial, with_bat_transfer_trial},
+        resolver::batting_resolver::{
+            SCHEDULED_BAT_TRANSFER_SCALE, with_bat_control_correction_trial, with_bat_transfer_trial,
+        },
         shared::{game::BattingResult, game_stats::PlayerGameBatting},
     },
     repositories::game_repository::{GameScheduleReader, SqlGameRepository},
@@ -190,6 +192,7 @@ pub(super) fn run(
         "simulation_settings": simulation.settings(),
         "roster_swing_power_median": power_median,
         "collision_power_retained_fraction": LIVE_COLLISION_POWER_RETAINED_FRACTION,
+        "scheduled_bat_transfer_scale": SCHEDULED_BAT_TRANSFER_SCALE,
         "definition": format!(
             "Reuse the same regular-season games, diagnostic seeds and saved pregame history. \
              {intervention} A full game follows its own outcomes. Subsequent games use source DB history. \
