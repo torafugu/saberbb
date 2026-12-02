@@ -303,6 +303,23 @@ swings. It also reports those offsets for the fixed set of zero-delta fair
 contacts with exit speed at least 40 m/s and vertical launch angle in
 [30°, 40°). Both offset comparisons include swings that miss in a trial.
 
+Compare the upper part of the bat-control correction over a regular season:
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 7 --bat-control-correction-comparison --bat-control-correction-batter-id 627 > bat_control_correction_2026.json
+```
+
+The three arms retain 100%, 75%, or 50% of the correction above the 50%
+midpoint in `adapt_to_pitch`. They use the scheduled-game settings, the same
+game IDs and seeds, and the source database's pregame history for each game.
+Each simulated game follows the outcomes in its own arm. The selected batter
+ID adds a report for that hitter to the league-wide sample.
+
+Under `arms[].pooled`, compare league batting average, strikeouts per plate
+appearance, and home runs per plate appearance. For the selected hitter, also
+compare fair launches at EV ≥45 m/s and fair launches at EV ≥40 m/s with
+VLA in [30°, 40°). Use `--seeds 7,42,20261108` for three replications.
+
 To replay how attack angle changes launch outcomes, set `SABERBB_DB` and run:
 
 ```sh
