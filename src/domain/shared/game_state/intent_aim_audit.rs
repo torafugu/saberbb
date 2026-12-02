@@ -202,6 +202,19 @@ thread_local! {
     static INFIELD_CAPTURE: Cell<InfieldCapture> = const { Cell::new(InfieldCapture::Inactive) };
 }
 
+pub(super) fn discard_pitch(count_seq: u16) {
+    AUDIT.with_borrow_mut(|slot| {
+        if let Some(audit) = slot {
+            audit.swings.retain(|swing| swing.count_seq != count_seq);
+        }
+    });
+    TWO_STRIKE_PITCHES.with_borrow_mut(|slot| {
+        if let Some(pitches) = slot {
+            pitches.retain(|pitch| pitch.count_seq != count_seq);
+        }
+    });
+}
+
 #[derive(Clone, Copy)]
 enum InfieldCapture {
     Inactive,
