@@ -23,14 +23,15 @@ pub const CONTACT_LENGTH_LIMIT_M: f64 = 0.16;
 pub const CONTACT_THICKNESS_LIMIT_M: f64 = 0.070;
 /// Trial setting: change to 1.0 for the unscaled control; recorded on every swing.
 pub const CONTACT_TIMING_POSITION_SCALE: f64 = 0.75;
+/// Fraction of the bat-side exit-speed contribution used in scheduled games.
+pub const SCHEDULED_BAT_TRANSFER_SCALE: f64 = 0.98;
 
 thread_local! {
     static CONTACT_GEOMETRY_SCALE: std::cell::Cell<f64> =
         const { std::cell::Cell::new(CONTACT_TIMING_POSITION_SCALE) };
     static BAT_CONTROL_CORRECTION_RETENTION: std::cell::Cell<f64> =
         const { std::cell::Cell::new(1.0) };
-    static BAT_TRANSFER_TRIAL_SCALE: std::cell::Cell<f64> =
-        const { std::cell::Cell::new(1.0) };
+    static BAT_TRANSFER_SCALE: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
 }
 
 /// Retain this fraction of the pitch-displacement correction above 50%.
@@ -52,14 +53,22 @@ pub fn with_bat_control_correction_trial<T>(
 /// Scale the final bat-side exit-speed contribution in a synchronous game diagnostic.
 pub fn with_bat_transfer_trial<T>(scale: f64, run: impl FnOnce() -> T) -> T {
     assert!(scale.is_finite() && scale > 0.0);
-    struct Restore(f64);
+    struct Restore(Option<f64>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            BAT_TRANSFER_TRIAL_SCALE.set(self.0);
+            BAT_TRANSFER_SCALE.set(self.0);
         }
     }
-    let _restore = Restore(BAT_TRANSFER_TRIAL_SCALE.replace(scale));
+    let _restore = Restore(BAT_TRANSFER_SCALE.replace(Some(scale)));
     run()
+}
+
+pub(crate) fn with_scheduled_bat_transfer<T>(run: impl FnOnce() -> T) -> T {
+    if BAT_TRANSFER_SCALE.get().is_some() {
+        run()
+    } else {
+        with_bat_transfer_trial(SCHEDULED_BAT_TRANSFER_SCALE, run)
+    }
 }
 
 /// Set the timing-to-position scale for a synchronous full-game diagnostic.
@@ -1653,7 +1662,7 @@ pub(crate) fn calculate_batted_ball_with_length_loss(
     if max_loss != 0.0 {
         terms.length_retention *= off_center_length_retention(contact.length_offset_m, max_loss);
     }
-    terms.swing_term_ms *= BAT_TRANSFER_TRIAL_SCALE.get();
+    terms.swing_term_ms *= BAT_TRANSFER_SCALE.get().unwrap_or(1.0);
     let retention = terms.thickness_retention * terms.length_retention;
     let batted_ball = calculate_batted_ball_from_speed(
         batter,
@@ -2209,7 +2218,7 @@ mod tests {
     }
 
     #[test]
-    fn bat_transfer_trial_scales_only_final_swing_term() -> TestResult {
+    fn scheduled_bat_transfer_scales_only_final_swing_term() -> TestResult {
         let batter = batter(RL::Right);
         let stadium = Stadium::default();
         let pitch = center_pitch();
@@ -2239,18 +2248,24 @@ mod tests {
         };
         let baseline = launch()?;
         assert_eq!(baseline.0.launch_speed, terms.exit_speed_ms());
-        for scale in [0.99, 0.98] {
-            let (ball, metrics) = with_bat_transfer_trial(scale, || {
-                assert_eq!(
-                    pre_trial_exit_speed_ms(&batter, pitch.speed, &offset, &execution),
-                    Some(terms.exit_speed_ms()),
-                );
-                launch()
-            })?;
-            let expected = (terms.pitch_term_ms + scale * terms.swing_term_ms)
+        let expected_speed = |scale| {
+            (terms.pitch_term_ms + scale * terms.swing_term_ms)
                 * terms.thickness_retention
-                * terms.length_retention;
-            assert_eq!(ball.launch_speed, expected);
+                * terms.length_retention
+        };
+        let (scheduled, _) = with_scheduled_bat_transfer(&launch)?;
+        assert_eq!(scheduled.launch_speed, expected_speed(0.98));
+        for scale in [1.0, 0.99, 0.98] {
+            let (ball, metrics) = with_bat_transfer_trial(scale, || {
+                with_scheduled_bat_transfer(|| {
+                    assert_eq!(
+                        pre_trial_exit_speed_ms(&batter, pitch.speed, &offset, &execution),
+                        Some(terms.exit_speed_ms()),
+                    );
+                    launch()
+                })
+            })?;
+            assert_eq!(ball.launch_speed, expected_speed(scale));
             assert_eq!(ball.launch_angle, baseline.0.launch_angle);
             assert_eq!(ball.spin_rate, baseline.0.spin_rate);
             assert_eq!(metrics.final_hla_deg, baseline.1.final_hla_deg);

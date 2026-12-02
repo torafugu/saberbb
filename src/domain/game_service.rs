@@ -4,7 +4,8 @@ use crate::domain::random_provider::RealRng;
 use crate::domain::random_provider::RandomProvider;
 use crate::domain::resolver::batting_calibration::with_calibrated_batting;
 use crate::domain::resolver::batting_resolver::{
-    SwingExecutionModel, with_collision_power_trial, with_swing_execution_model,
+    SwingExecutionModel, with_collision_power_trial, with_scheduled_bat_transfer,
+    with_swing_execution_model,
 };
 use crate::domain::resolver::pitching_resolver::PitchLocationSettings;
 use crate::domain::seeded_diagnostic::derived_seed;
@@ -132,33 +133,32 @@ impl ScheduledGameSimulation {
                 cap_ms: Some(settings.swing_speed_cap_ms),
             },
         );
+        let simulate = || {
+            simulate_staffed_game(
+                schedule,
+                rng,
+                &loads,
+                &season_stats,
+                Some(PositionPlayerPregame {
+                    fatigue: &position_fatigue,
+                    batting_form: Some(&batting_form),
+                }),
+                pitch_budget,
+                record_contact_states,
+                Some(&lineup_source),
+                self.execution_model,
+                self.pitch_location_settings,
+                settings.pitch_execution_fatigue,
+                settings.pitch_border_1_2,
+                settings.pitch_third_base_risk_weight,
+                settings.catcher_blocking,
+                settings.observe_pitch_timing,
+            )
+        };
         with_collision_power_trial(
             roster_power_median,
             LIVE_COLLISION_POWER_RETAINED_FRACTION,
-            || {
-                self.edge_scale.with(|| {
-                    simulate_staffed_game(
-                        schedule,
-                        rng,
-                        &loads,
-                        &season_stats,
-                        Some(PositionPlayerPregame {
-                            fatigue: &position_fatigue,
-                            batting_form: Some(&batting_form),
-                        }),
-                        pitch_budget,
-                        record_contact_states,
-                        Some(&lineup_source),
-                        self.execution_model,
-                        self.pitch_location_settings,
-                        settings.pitch_execution_fatigue,
-                        settings.pitch_border_1_2,
-                        settings.pitch_third_base_risk_weight,
-                        settings.catcher_blocking,
-                        settings.observe_pitch_timing,
-                    )
-                })
-            },
+            || with_scheduled_bat_transfer(|| self.edge_scale.with(simulate)),
         )
     }
 }

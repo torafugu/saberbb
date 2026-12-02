@@ -327,9 +327,10 @@ scheduled games.
 cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 7 --bat-transfer-comparison --bat-transfer-batter-id 627 > bat_transfer_2026.json
 ```
 
-The three arms set `bat_transfer_scale` to 1.00, 0.99, and 0.98. The scale
-multiplies the bat term after contact evaluation. The pitch contribution,
-contact retention, and spin formulas use their regular-game settings.
+Scheduled games use a bat-transfer scale of 0.98 by default. The comparison
+arms explicitly select 1.00, 0.99, and 0.98. The scale multiplies the bat term
+after contact evaluation. The pitch contribution, contact retention, and
+spin formulas use their regular-game settings.
 Every arm uses the same schedule, seeds, and source pregame history.
 Each simulated game follows its own outcomes, including later plate
 appearances after the first differing batted-ball result.
@@ -339,6 +340,12 @@ Under `arms[].pooled.league`, compare `ba` and `hr_per_pa` and check
 compare total home runs and the fair-ball count and home-run count for
 EV ≥40 m/s and VLA in [30°, 40°). Use `--seeds 7,42,20261108` to compare
 per-seed results and pooled counts across three replications.
+
+Across those three seeds in the 2026 comparison, the 0.98 arm reduced
+league batting average from .321 to .311 and home runs per plate
+appearance from 1.77% to 1.16%. Strikeouts per plate appearance went
+from 33.17% to 32.88%. Batter 627 hit 123 home runs over the three
+replications, down from 190 in the 1.00 arm.
 
 To replay how attack angle changes launch outcomes, set `SABERBB_DB` and run:
 
