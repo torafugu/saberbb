@@ -246,7 +246,7 @@ class OffenseAuditTest(unittest.TestCase):
         self.assertIsNone(unmatched['within_band_difference'])
         json.dumps(unmatched, allow_nan=False)
 
-    def test_outfield_hit_audit_matches_geometry_and_counts_doubles_per_hit(self):
+    def test_outfield_audits_match_geometry_and_report_air_search_coverage(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'test.db'
             with sqlite3.connect(path) as conn:
@@ -262,6 +262,18 @@ class OffenseAuditTest(unittest.TestCase):
                     CREATE TABLE count(game_id,seq,point);
                     CREATE TABLE player_game_fielding(game_id,count_seq,seq,time_to_field,catch_fielder_position,
                         play_type,catch_type);
+                    CREATE TABLE player_game_fielding_candidate(
+                        game_id,count_seq,fielder_position,evaluated,interception_error_type,
+                        air_samples,height_ok_samples,reachable_samples,risk_ok_samples,
+                        air_probe_air_samples,air_probe_height_ok_samples,air_probe_reachable_samples,
+                        air_probe_risk_ok_samples,air_probe_max_margin_sec,air_probe_max_margin_time_sec,
+                        air_probe_coarse_air_samples,air_probe_coarse_height_ok_samples,
+                        air_probe_coarse_reachable_samples,air_probe_coarse_risk_ok_samples);
+                    INSERT INTO player_game_fielding_candidate VALUES
+                        (1,1,'LF',0,NULL,NULL,NULL,NULL,NULL,20,5,2,1,.25,3,4,1,0,0),
+                        (1,1,'CF',1,NULL,20,5,0,0,20,5,1,1,.1,2,4,1,0,0),
+                        (1,1,'RF',1,NULL,20,0,0,0,20,0,0,0,NULL,NULL,4,0,0,0),
+                        (1,2,'LF',0,NULL,NULL,NULL,NULL,NULL,20,5,2,1,.25,3,4,1,0,0);
                 ''')
                 plays = [
                     (1, 1, 7, 'Double', 40, 15, 12, 'InField'),
@@ -285,10 +297,12 @@ class OffenseAuditTest(unittest.TestCase):
                 ])
             before = path.read_bytes()
             command = [sys.executable, offense_audit.__file__, '--season', '2026', '--league-batting',
-                       '--outfield-hit-batter-id', '7']
+                       '--outfield-hit-batter-id', '7', '--outfield-air-batter-id', '7',
+                       '--outfield-air-batter-id', '8']
             proc = subprocess.run(command, env=dict(os.environ, SABERBB_DB=str(path)), text=True,
                                   capture_output=True, check=True)
-            report = json.loads(proc.stdout)['outfield_hit_audit']
+            data = json.loads(proc.stdout)
+            report = data['outfield_hit_audit']
             self.assertEqual(report['raw']['target']['balls'], 4)
             self.assertEqual(report['raw']['target']['ground_rule_doubles'], 1)
             self.assertEqual(report['matched']['ev_vla']['target']['balls'], 4)
@@ -301,6 +315,24 @@ class OffenseAuditTest(unittest.TestCase):
             self.assertEqual(matched['target_hits_compared_for_doubles'], 1)
             self.assertEqual(matched['target_double_rate_on_compared_hits'], 1)
             self.assertAlmostEqual(matched['expected_target_double_rate_on_compared_hits'], 0.2)
+            air = data['outfield_air_audit']
+            self.assertEqual([target['player']['id'] for target in air['comparisons']], [7, 8])
+            target = air['comparisons'][0]
+            hits = target['target']['hit']
+            self.assertEqual(hits['balls'], 3)
+            self.assertEqual(hits['searches']['normal']['complete_balls'], 1)
+            self.assertEqual(hits['searches']['normal']['deepest_stage_counts'], {'too_late': 1})
+            self.assertEqual(hits['searches']['fine_probe']['deepest_stage_counts'], {'passed_risk': 1})
+            self.assertEqual(hits['searches']['coarse_probe']['deepest_stage_counts'], {'too_late': 1})
+            self.assertEqual(hits['flags'], {
+                'filtered_fielder_passed_fine_probe': 1,
+                'evaluated_fielder_passed_fine_probe_after_normal_failed': 1,
+                'fine_probe_passed_but_coarse_probe_failed': 1,
+            })
+            self.assertEqual(hits['timing']['fielder_needed_sec_at_best_margin']['mean'], 2.75)
+            self.assertEqual(target['target']['recorded_outfield_catch']['searches']['normal']['complete_balls'], 0)
+            self.assertEqual(target['shared_geometry']['target']['hit']['balls'], 2)
+            self.assertEqual([play['count_seq'] for play in target['example_hits']], [1])
             self.assertEqual(path.read_bytes(), before)
 
     def test_hard_contact_uses_shared_geometry_and_observed_first_base_clocks(self):
