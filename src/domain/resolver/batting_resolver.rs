@@ -27,6 +27,24 @@ pub const CONTACT_TIMING_POSITION_SCALE: f64 = 0.75;
 thread_local! {
     static CONTACT_GEOMETRY_SCALE: std::cell::Cell<f64> =
         const { std::cell::Cell::new(CONTACT_TIMING_POSITION_SCALE) };
+    static BAT_CONTROL_CORRECTION_RETENTION: std::cell::Cell<f64> =
+        const { std::cell::Cell::new(1.0) };
+}
+
+/// Retain this fraction of the pitch-displacement correction above 50%.
+pub fn with_bat_control_correction_trial<T>(
+    retained_fraction: f64,
+    run: impl FnOnce() -> T,
+) -> T {
+    assert!((0.0..=1.0).contains(&retained_fraction));
+    struct Restore(f64);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BAT_CONTROL_CORRECTION_RETENTION.set(self.0);
+        }
+    }
+    let _restore = Restore(BAT_CONTROL_CORRECTION_RETENTION.replace(retained_fraction));
+    run()
 }
 
 /// Set the timing-to-position scale for a synchronous full-game diagnostic.
@@ -246,6 +264,9 @@ pub fn adapt_to_pitch(
     batting_factor: &BattingFactor,
 ) -> PitchDisplacement {
     let residual = uncorrected_fraction(bat_control, BAT_CONTROL_CORRECTION_MIDPOINT);
+    // Correction above 50% is equivalent to a residual below 50%.
+    let retained = BAT_CONTROL_CORRECTION_RETENTION.get();
+    let residual = residual + (0.5 - residual).max(0.0) * (1.0 - retained);
     let total_modifier = ((residual + batting_factor.total_modifier) / 2.0).clamp(0.1, 1.2);
     // 1. Absorb spatial offset with contact skill (e.g. reduce 0.10m offset to 0.05m)
     let adapted_x = offset.horizontal_offset_m * total_modifier;
@@ -1657,6 +1678,42 @@ mod tests {
     use crate::domain::util::Vector3D;
 
     type TestResult = Result<(), GameError>;
+
+    #[test]
+    fn bat_control_trial_only_compresses_the_upper_correction() {
+        use crate::domain::resolver::batting_calibration::with_calibrated_batting;
+
+        let offset = PitchDisplacement {
+            horizontal_offset_m: 1.0,
+            vertical_offset_m: -0.5,
+            timing_offset_sec: 0.02,
+            ..Default::default()
+        };
+        let factor = BattingFactor {
+            distance_from_zone_edge: 0.0,
+            zone_similarity: 0.0,
+            pitch_similarity: 0.0,
+            zone_aptitude: 0.0,
+            total_modifier: 0.5,
+        };
+        let adapted = |control| adapt_to_pitch(&offset, control, &factor);
+        with_calibrated_batting(|| {
+            let low = adapted(0.0);
+            let midpoint = adapted(0.5);
+            let high = adapted(1.65);
+            with_bat_control_correction_trial(0.75, || {
+                assert_eq!(adapted(0.0), low);
+                assert_eq!(adapted(0.5), midpoint);
+                let trial = adapted(1.65);
+                let expected = midpoint.horizontal_offset_m
+                    + 0.75 * (high.horizontal_offset_m - midpoint.horizontal_offset_m);
+                assert!((trial.horizontal_offset_m - expected).abs() < 1e-12);
+                assert!((trial.vertical_offset_m + 0.5 * expected).abs() < 1e-12);
+                assert!((trial.timing_offset_sec - 0.02 * expected).abs() < 1e-12);
+            });
+            assert_eq!(adapted(1.65), high);
+        });
+    }
 
     #[test]
     fn collision_power_trial_interpolates_the_coefficient_at_each_depth() {

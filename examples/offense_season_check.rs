@@ -47,6 +47,8 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 #[path = "support/batting_balance_comparison.rs"]
 mod batting_balance_comparison;
+#[path = "support/bat_control_correction_comparison.rs"]
+mod bat_control_correction_comparison;
 #[path = "support/bip_audit.rs"]
 mod bip_audit;
 #[path = "support/contact_direction_audit.rs"]
@@ -311,6 +313,16 @@ struct Args {
     /// Use scheduled-game settings and saved pregame history for paired bat control.
     #[arg(long, requires = "paired_bat_control", conflicts_with = "legacy_flight_drag")]
     paired_bat_control_live: bool,
+    /// Compare full regular-season games with 100%, 75%, and 50% of the upper correction retained.
+    #[arg(long, conflicts_with_all = [
+        "batting_balance_comparison", "pitch_call_audit", "paired_bat_control", "paired_attack_angle",
+        "batting_ability_batter_id", "swing_speed_batter_id", "legacy_flight_drag",
+        "vertical_contact_sweep"
+    ])]
+    bat_control_correction_comparison: bool,
+    /// Include this batter's batting and launches in the league-wide comparison.
+    #[arg(long, requires = "bat_control_correction_comparison")]
+    bat_control_correction_batter_id: Option<i64>,
     /// Replay live swings with attack angle shifted by -5, +5 and +10 degrees.
     #[arg(long, conflicts_with_all = [
         "paired_bat_control", "swing_speed_batter_id", "batting_ability_batter_id", "pitch_bat_timing_comparison",
@@ -1068,7 +1080,10 @@ fn schedules(
             .or(args.batting_ability_batter_id)
             .or(args.paired_bat_control_batter_id)
             .or(args.paired_attack_angle_batter_id),
-        args.batting_balance_comparison || args.pitch_call_audit || args.paired_bat_control_live
+        args.batting_balance_comparison
+            || args.pitch_call_audit
+            || args.paired_bat_control_live
+            || args.bat_control_correction_comparison
     ])?;
     let mut teams = BTreeMap::<u16, Team>::new();
     let mut games = Vec::new();
@@ -1252,6 +1267,11 @@ fn run(args: Args) -> Result<()> {
     let games = schedules(&conn, &repo, &args)?;
     let input_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&games)?));
     I18nManager::init("en-US");
+    if args.bat_control_correction_comparison {
+        let report = bat_control_correction_comparison::run(&args, &games, &repo, &input_hash)?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
     if args.pitch_call_audit {
         use saberbb::domain::strategy::pitching_strategy::audit::with_pitch_call_audit;
         let edge_scale = args.pitch_around_0_2_edge_scale.unwrap_or_default();
