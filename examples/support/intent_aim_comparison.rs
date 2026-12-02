@@ -4,6 +4,10 @@ use super::{
 };
 use anyhow::{Context, Result, ensure};
 use saberbb::domain::{
+    game_service::{
+        GAME_BATTING_EYE_REDUCTION, LIVE_COLLISION_POWER_RETAINED_FRACTION,
+        ScheduledGameSimulation, roster_swing_power_median,
+    },
     random_provider::RealRng,
     resolver::batting_resolver::SwingContactType,
     shared::{
@@ -20,6 +24,7 @@ use saberbb::domain::{
     },
     strategy::batting_strategy::{BattedBallIntent, BattingStrategySettings},
 };
+use saberbb::repositories::game_repository::{GameScheduleReader, SqlGameRepository};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -694,6 +699,39 @@ struct PairedAttributeCounts {
     hard_low_destinations: HardLowDestinations,
     #[serde(skip)]
     contact_quality: ContactQualityCounts,
+    #[serde(skip)]
+    geometry: ContactGeometry,
+    #[serde(skip)]
+    baseline_hard_lift_geometry: ContactGeometry,
+    #[serde(skip)]
+    home_runs_gained: u64,
+    #[serde(skip)]
+    home_runs_lost: u64,
+}
+
+#[derive(Default)]
+struct ContactGeometry {
+    swings: u64,
+    length_sum_m: f64,
+    thickness_sum_m: f64,
+}
+
+impl ContactGeometry {
+    fn observe(&mut self, play: SwingReplay) {
+        self.swings += 1;
+        self.length_sum_m += play.length_offset_m;
+        self.thickness_sum_m += play.thickness_offset_m;
+    }
+
+    fn report(&self) -> Value {
+        json!({
+            "swings": self.swings,
+            "mean_abs_length_offset_mm": (self.swings > 0)
+                .then(|| 1000.0 * self.length_sum_m / self.swings as f64),
+            "mean_abs_thickness_offset_mm": (self.swings > 0)
+                .then(|| 1000.0 * self.thickness_sum_m / self.swings as f64),
+        })
+    }
 }
 
 #[derive(Default, serde::Serialize)]
@@ -732,7 +770,15 @@ impl PairedAttributeCounts {
         self.power_window_contacts += u64::from(candidate);
         self.power_window_gained += u64::from(candidate && !original);
         self.power_window_lost += u64::from(original && !candidate);
-        self.home_runs += u64::from(play.outcome == Some(BattingResult::HomeRun));
+        let home_run = play.outcome == Some(BattingResult::HomeRun);
+        let baseline_home_run = baseline.outcome == Some(BattingResult::HomeRun);
+        self.home_runs += u64::from(home_run);
+        self.home_runs_gained += u64::from(home_run && !baseline_home_run);
+        self.home_runs_lost += u64::from(!home_run && baseline_home_run);
+        self.geometry.observe(play);
+        if baseline_launch.is_some_and(|(ev, vla)| ev >= 40.0 && (30.0..40.0).contains(&vla)) {
+            self.baseline_hard_lift_geometry.observe(play);
+        }
         match play.contact_type {
             SwingContactType::SolidContact => self.contact_quality.solid += 1,
             SwingContactType::WeakContact => self.contact_quality.weak += 1,
@@ -767,8 +813,20 @@ impl PairedAttributeCounts {
     }
 }
 
-pub(super) fn run_bat_control(args: &Args, games: &[GameSchedule]) -> Result<Value> {
-    run_paired_attribute(
+pub(super) fn run_bat_control(
+    args: &Args,
+    games: &[GameSchedule],
+    repo: &SqlGameRepository,
+) -> Result<Value> {
+    let live = if args.paired_bat_control_live {
+        let simulation =
+            ScheduledGameSimulation::new(saberbb::config::load_app_config()?.simulation)?;
+        let median = roster_swing_power_median(repo.load_season_roster_swing_powers(args.season)?)?;
+        Some((simulation, median))
+    } else {
+        None
+    };
+    let mut report = run_paired_attribute(
         args,
         games,
         args.paired_bat_control_batter_id,
@@ -776,10 +834,40 @@ pub(super) fn run_bat_control(args: &Args, games: &[GameSchedule]) -> Result<Val
         "bat_control_delta",
         false,
         |deltas, run| with_bat_control_audit(deltas, run),
-    )
+        |game, seed| {
+            if let Some((simulation, median)) = &live {
+                simulation.simulate(
+                    repo,
+                    game.clone(),
+                    Box::new(RealRng::from_seed(derived_seed(seed, game.id))),
+                    *median,
+                    Some(args.max_pitches),
+                    false,
+                )
+            } else {
+                simulate_paired_game(game, seed, args.max_pitches)
+            }
+        },
+    )?;
+    if let Some((simulation, median)) = live {
+        report["simulation"] = json!({
+            "mode": "scheduled_game",
+            "settings": simulation.settings(),
+            "batting_eye_reduction": GAME_BATTING_EYE_REDUCTION,
+            "roster_swing_power_median": median,
+            "collision_power_retained_fraction": LIVE_COLLISION_POWER_RETAINED_FRACTION,
+            "history": "Read the saved pregame history for each scheduled game.",
+            "seed_source": "The diagnostic seeds; the configured scheduled-game seed is informational.",
+        });
+        report["contact_geometry_definition"] = json!(
+            "Absolute distance from the sweet spot along the bat and along its thickness. Both cohorts keep the same swings in every arm, including misses. The baseline hard-lift cohort is fixed at the zero-delta fair contacts with EV >=40 m/s and VLA [30,40)."
+        );
+    }
+    Ok(report)
 }
 
 pub(super) fn run_attack_angle(args: &Args, games: &[GameSchedule]) -> Result<Value> {
+    let simulate = |game: &GameSchedule, seed| simulate_paired_game(game, seed, args.max_pitches);
     if args.line_drive_attack_timing {
         let trials = [(0.0, false), (5.0, false), (0.0, true), (5.0, true)].map(
             |(attack_delta_deg, timing_height)| LineDriveAttackTimingTrial {
@@ -795,6 +883,7 @@ pub(super) fn run_attack_angle(args: &Args, games: &[GameSchedule]) -> Result<Va
             "line_drive_trial",
             true,
             |trials, run| with_line_drive_attack_timing_audit(trials, run),
+            simulate,
         );
     }
     run_paired_attribute(
@@ -805,6 +894,17 @@ pub(super) fn run_attack_angle(args: &Args, games: &[GameSchedule]) -> Result<Va
         "attack_angle_delta_deg",
         true,
         |deltas, run| with_attack_angle_audit(deltas, run),
+        simulate,
+    )
+}
+
+fn simulate_paired_game(game: &GameSchedule, seed: u64, max_pitches: u32) -> Result<GameResult> {
+    simulate_game(
+        game.clone(),
+        Box::new(RealRng::from_seed(derived_seed(seed, game.id))),
+        BattingStrategySettings::player_driven(),
+        Some(max_pitches),
+        false,
     )
 }
 
@@ -819,6 +919,7 @@ fn run_paired_attribute<A: serde::Serialize, const N: usize>(
         &[A],
         &mut dyn FnMut() -> Result<GameResult>,
     ) -> (Result<GameResult>, Vec<IntentAimSwing>),
+    mut simulate: impl FnMut(&GameSchedule, u64) -> Result<GameResult>,
 ) -> Result<Value>
 where
     [[PairedAttributeCounts; 3]; N]: Default,
@@ -832,7 +933,15 @@ where
             .zip(counts)
             .map(|(trial, [all, contact_first, line_drive])| {
                 let counts = |group: &PairedAttributeCounts| {
-                    group.report(attack_angle, args.line_drive_attack_timing)
+                    let mut report = group.report(attack_angle, args.line_drive_attack_timing);
+                    if args.paired_bat_control_live {
+                        report["all_swings_geometry"] = group.geometry.report();
+                        report["baseline_hard_lift_geometry"] =
+                            group.baseline_hard_lift_geometry.report();
+                        report["home_runs_gained"] = json!(group.home_runs_gained);
+                        report["home_runs_lost"] = json!(group.home_runs_lost);
+                    }
+                    report
                 };
                 json!({
                     (trial_key): trial, "all": counts(all),
@@ -844,15 +953,7 @@ where
     for &seed in &args.seeds {
         let mut per_seed: [[PairedAttributeCounts; 3]; N] = Default::default();
         for game in games {
-            let (result, swings) = audit(trials, &mut || {
-                simulate_game(
-                    game.clone(),
-                    Box::new(RealRng::from_seed(derived_seed(seed, game.id))),
-                    BattingStrategySettings::player_driven(),
-                    Some(args.max_pitches),
-                    false,
-                )
-            });
+            let (result, swings) = audit(trials, &mut || simulate(game, seed));
             let result = result.with_context(|| {
                 format!("{trial_key} replay failed in game {}, seed {seed}", game.id)
             })?;

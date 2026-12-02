@@ -286,6 +286,23 @@ to see how many individual swings moved into or out of the window. Results
 are shown for all swings and by intent. The scheduled games and actual
 swing decisions follow the baseline roster.
 
+Add `--paired-bat-control-live` to use the application's scheduled-game settings
+and the saved pregame history for each regular-season game. The diagnostic
+seeds control the replay. With default settings, the bat-speed cap is 34 m/s
+and the collision calculation retains 25% of each batter's power-coefficient
+difference from the season roster median. The report records the applied
+settings under `paired_bat_control.simulation`.
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 36 --paired-bat-control --paired-bat-control-live --paired-bat-control-batter-id 627 > batter_627_paired_bat_control_live.json
+```
+
+Compare each arm with the zero-delta arm. The live report includes home runs
+gained and lost and the mean absolute length and thickness offsets for all
+swings. It also reports those offsets for the fixed set of zero-delta fair
+contacts with exit speed at least 40 m/s and vertical launch angle in
+[30°, 40°). Both offset comparisons include swings that miss in a trial.
+
 To replay how attack angle changes launch outcomes, set `SABERBB_DB` and run:
 
 ```sh
