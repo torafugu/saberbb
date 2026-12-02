@@ -442,6 +442,57 @@ class OffenseAuditTest(unittest.TestCase):
             self.assertEqual(report['selected']['batting']['fair_contacts'], 2)
             self.assertEqual(path.read_bytes(), before)
 
+    def test_contact_ev_checks_the_saved_model_and_intent_on_same_speed_balls(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'test.db'
+            self.fixture(path)
+            with sqlite3.connect(path) as conn:
+                conn.executescript('''
+                    ALTER TABLE game ADD COLUMN stadium_id DEFAULT 1;
+                    ALTER TABLE game ADD COLUMN game_type DEFAULT 'Regular';
+                    ALTER TABLE game ADD COLUMN away_team_id DEFAULT 1;
+                    ALTER TABLE game ADD COLUMN home_team_id DEFAULT 2;
+                    CREATE TABLE stadium(id PRIMARY KEY,name);
+                    INSERT INTO stadium VALUES(1,'Test');
+                    CREATE TABLE player_info(id PRIMARY KEY,team_id,first_name,last_name);
+                    INSERT INTO player_info VALUES(7,1,'Selected','Batter'),(8,1,'Team','Mate');
+                    ALTER TABLE batter_info ADD COLUMN swing_power REAL DEFAULT 0;
+                    UPDATE batter_info SET swing_power=1.0986122886681098 WHERE player_id=7;
+                    INSERT INTO batter_info VALUES(8,'ClassicAnalyst',-1.0986122886681098);
+                    CREATE TABLE defense_skills(player_id PRIMARY KEY,position);
+                    INSERT INTO defense_skills VALUES(7,'RF'),(8,'LF');
+                    ALTER TABLE player_game_batting ADD COLUMN outbound_result DEFAULT 'InField';
+                    ALTER TABLE player_game_batting ADD COLUMN pitcher_id DEFAULT 11;
+                    ALTER TABLE player_game_batting ADD COLUMN bat_speed DEFAULT 34.0;
+                    ALTER TABLE player_game_batting ADD COLUMN timing_impact_x_m DEFAULT 0;
+                    CREATE TABLE player_game_pitching(game_id,count_seq,pitcher_id,speed);
+                    INSERT INTO player_game_pitching VALUES(1,3,11,40),(1,7,11,40);
+                    CREATE TABLE player_game_contact_state(game_id,count_seq,state_json);
+                    INSERT INTO player_game_contact_state VALUES(1,3,
+                        '{"observed_intent_plans":{"decision":{"selected_intent":"LineDrive"}}}');
+                    UPDATE player_game_batting
+                    SET launch_speed=48.1105,launch_angle=30,timing_impact_x_m=.10,length_offset_m=0
+                    WHERE game_id=1 AND count_seq=3;
+                    INSERT INTO player_game_batting VALUES
+                        (1,7,8,'Double',46.64,35,'SolidContact',0,0,NULL,0,100,'InField',11,34,0),
+                        (1,8,8,'Out',43,39,'SolidContact',0,0,NULL,0,100,'InField',11,34,0),
+                        (1,9,8,'Out',43,39,'SolidContact',0,0,NULL,0,100,'InField',11,33,0);
+                ''')
+            before = path.read_bytes()
+            report = offense_audit.audit(path, 2026, batter_id=7, contact_ev=34)['contact_ev']
+            self.assertEqual(report['current_season_roster_power_median'], 0)
+            selected = report['cohorts']['selected']['matched_bat_speed_hard_lift']
+            teammate = report['cohorts']['teammate']['matched_bat_speed_hard_lift']
+            self.assertEqual(selected['by_intent']['LineDrive']['home_runs'], 1)
+            live = selected['reconstruction']['roster_median_25pct']
+            self.assertEqual(live['coverage']['matched'], 1)
+            self.assertAlmostEqual(sum(live['mean_terms'].values()), 48.1105)
+            self.assertEqual(selected['reconstruction']['uncompressed']['coverage']['reconstruction_mismatch'], 1)
+            self.assertEqual(teammate['by_intent']['Unknown']['fair_contacts'], 2)
+            raw = teammate['reconstruction']['uncompressed']['coverage']
+            self.assertEqual((raw['matched'], raw['missing_or_invalid_inputs']), (1, 1))
+            self.assertEqual(path.read_bytes(), before)
+
     def test_cli_requires_database_environment(self):
         env = dict(os.environ)
         env.pop('SABERBB_DB', None)

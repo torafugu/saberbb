@@ -229,6 +229,27 @@ cargo run --locked --release --example long_hit_audit -- --season 2026 --batter-
   those timing observations and throw destinations by cohort and hit result
   for singles and doubles that reached the fence before the outfielder.
 
+To compare exit velocity for saved contacts at the same effective bat speed:
+
+```sh
+python3 tools/diagnostics/offense_audit.py --season 2026 --batter-id 627 --contact-ev 34 > batter_627_contact_ev.json
+```
+
+Under `contact_ev.cohorts`, compare the selected hitter with their active
+teammates. `matched_bat_speed_hard_lift` filters to EV at least 40 m/s and
+launch angles from 30° inclusive to 40° exclusive. The adjacent 30°–40°
+section includes the slower contacts in the same angle band. `by_intent`
+uses the saved contact-state decision and reports unavailable records as
+`Unknown`.
+
+`geometry_from_saved_ev` separates the estimated pre-loss EV and the
+signed length and thickness losses. `reconstruction` compares two power
+profiles using the uncompressed current roster value and the current
+season roster median with 25% of the power difference retained in the
+collision coefficient. Check each cohort's replay coverage before
+comparing the pitch, power, depth and contact terms. Current roster values
+or the live collision model may differ from the original game inputs.
+
 To test how much one batter's swing speed contributes, replay swings from
 new seeded games using the same pitch, count, runners, and fielders at each
 candidate speed:

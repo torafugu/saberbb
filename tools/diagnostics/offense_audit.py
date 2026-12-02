@@ -8,6 +8,7 @@ from math import isfinite
 from pathlib import Path
 import sqlite3
 
+from contact_ev_audit import contact_ev_report
 from diagnostic_db import db_from_env
 
 AB_RESULTS = ('Single', 'Double', 'Triple', 'HomeRun', 'Strikeout', 'Out', 'FieldersChoice', 'ReachedOnError', 'DoublePlay')
@@ -18,10 +19,15 @@ PA_SQL = ','.join("'" + value + "'" for value in PA_RESULTS)
 
 def audit(path, season=None, limit=10, extra_base=False, *, batter_id=None, batter_line=None,
           league_batting=False, hard_contact=False, pitcher_matchups=False, babip_contact_mix=False,
-          batted_balls=False):
+          batted_balls=False, contact_ev=None):
     """Never create, rebuild, or modify the supplied database or its caches."""
     if batted_balls and (league_batting or extra_base or (batter_id is None and batter_line is None)):
         raise ValueError('--batted-balls requires --batter-id or --batter-line')
+    if contact_ev is not None:
+        if season is None or (batter_id is None and batter_line is None) or league_batting or extra_base:
+            raise ValueError('--contact-ev requires --season and --batter-id or --batter-line')
+        if not isfinite(contact_ev) or contact_ev <= 0:
+            raise ValueError('--contact-ev must be a positive, finite bat speed')
     uri = Path(path).expanduser().resolve().as_uri() + '?mode=ro'
     with sqlite3.connect(uri, uri=True, timeout=30) as conn:
         conn.row_factory = sqlite3.Row
@@ -59,7 +65,7 @@ def audit(path, season=None, limit=10, extra_base=False, *, batter_id=None, batt
             player['hr_per_pa'] = player['hr'] / player['pa'] if player['pa'] else None
         if batter_id is not None or batter_line is not None:
             return compare_batters(conn, season, limit, players, batter_id, batter_line,
-                                   batted_balls=batted_balls)
+                                   batted_balls=batted_balls, contact_ev=contact_ev)
         report = dict(scope=dict(season=season, all_seasons=season is None),
                       definitions=dict(pitches='All saved batting pitch records; not PA or AB',
                                        pa='Terminal batting results, including BB/HBP',
@@ -673,7 +679,8 @@ def hard_contact_audit(conn, season, top_ids):
     )
 
 
-def compare_batters(conn, season, limit, players, batter_id, batter_line, *, batted_balls=False):
+def compare_batters(conn, season, limit, players, batter_id, batter_line, *, batted_balls=False,
+                    contact_ev=None):
     """Compare the selected batter with active hitters on their current roster."""
     raw = {player['batter_id']: player for player in players}
     cache_table = 'batting_stat_totals' if season is None else 'game_batting_stat_cache'
@@ -754,6 +761,9 @@ def compare_batters(conn, season, limit, players, batter_id, batter_line, *, bat
     )
     if batted_balls:
         report['batted_balls'] = batted_ball_report(conn, season, batter_id, ids, swung)
+    if contact_ev is not None:
+        fair_results = tuple(result for result in AB_RESULTS if result != 'Strikeout')
+        report['contact_ev'] = contact_ev_report(conn, season, batter_id, ids, swung, fair_results, contact_ev)
     return report
 
 
@@ -1055,6 +1065,8 @@ def main():
                         help='With --league-batting, compare each qualified batter with others in the same EV/VLA bands')
     parser.add_argument('--batted-balls', action='store_true',
                         help='With --batter-id or --batter-line, include per-ball flight and fielding logs')
+    parser.add_argument('--contact-ev', type=float, metavar='BAT_SPEED_MS',
+                        help='With --season and a selected batter, audit EV at this effective bat speed')
     parser.add_argument('--top', type=int, default=10)
     target = parser.add_mutually_exclusive_group()
     target.add_argument('--batter-id', type=int, help='Compare this batter with the --top current teammates by PA')
@@ -1080,7 +1092,7 @@ def main():
                        batter_id=options.batter_id, batter_line=options.batter_line,
                        league_batting=options.league_batting, hard_contact=options.hard_contact,
                        pitcher_matchups=options.pitcher_matchups, babip_contact_mix=options.babip_contact_mix,
-                       batted_balls=options.batted_balls)
+                       batted_balls=options.batted_balls, contact_ev=options.contact_ev)
     except (ValueError, sqlite3.Error) as exc:
         parser.exit(1, f'offense audit failed: {exc}\n')
     print(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))
