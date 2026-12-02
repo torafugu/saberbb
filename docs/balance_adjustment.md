@@ -320,6 +320,26 @@ appearance, and home runs per plate appearance. For the selected hitter, also
 compare fair launches at EV ≥45 m/s and fair launches at EV ≥40 m/s with
 VLA in [30°, 40°). Use `--seeds 7,42,20261108` for three replications.
 
+Set `SABERBB_DB` to compare the bat-side contribution to exit speed in
+scheduled games.
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 7 --bat-transfer-comparison --bat-transfer-batter-id 627 > bat_transfer_2026.json
+```
+
+The three arms set `bat_transfer_scale` to 1.00, 0.99, and 0.98. The scale
+multiplies the bat term after contact evaluation. The pitch contribution,
+contact retention, and spin formulas use their regular-game settings.
+Every arm uses the same schedule, seeds, and source pregame history.
+Each simulated game follows its own outcomes, including later plate
+appearances after the first differing batted-ball result.
+
+Under `arms[].pooled.league`, compare `ba` and `hr_per_pa` and check
+`strikeouts_per_pa` and `babip`. Under `arms[].pooled.selected_batter`,
+compare total home runs and the fair-ball count and home-run count for
+EV ≥40 m/s and VLA in [30°, 40°). Use `--seeds 7,42,20261108` to compare
+per-seed results and pooled counts across three replications.
+
 To replay how attack angle changes launch outcomes, set `SABERBB_DB` and run:
 
 ```sh

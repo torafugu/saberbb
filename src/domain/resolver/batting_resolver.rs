@@ -29,6 +29,8 @@ thread_local! {
         const { std::cell::Cell::new(CONTACT_TIMING_POSITION_SCALE) };
     static BAT_CONTROL_CORRECTION_RETENTION: std::cell::Cell<f64> =
         const { std::cell::Cell::new(1.0) };
+    static BAT_TRANSFER_TRIAL_SCALE: std::cell::Cell<f64> =
+        const { std::cell::Cell::new(1.0) };
 }
 
 /// Retain this fraction of the pitch-displacement correction above 50%.
@@ -44,6 +46,19 @@ pub fn with_bat_control_correction_trial<T>(
         }
     }
     let _restore = Restore(BAT_CONTROL_CORRECTION_RETENTION.replace(retained_fraction));
+    run()
+}
+
+/// Scale the final bat-side exit-speed contribution in a synchronous game diagnostic.
+pub fn with_bat_transfer_trial<T>(scale: f64, run: impl FnOnce() -> T) -> T {
+    assert!(scale.is_finite() && scale > 0.0);
+    struct Restore(f64);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BAT_TRANSFER_TRIAL_SCALE.set(self.0);
+        }
+    }
+    let _restore = Restore(BAT_TRANSFER_TRIAL_SCALE.replace(scale));
     run()
 }
 
@@ -1638,6 +1653,7 @@ pub(crate) fn calculate_batted_ball_with_length_loss(
     if max_loss != 0.0 {
         terms.length_retention *= off_center_length_retention(contact.length_offset_m, max_loss);
     }
+    terms.swing_term_ms *= BAT_TRANSFER_TRIAL_SCALE.get();
     let retention = terms.thickness_retention * terms.length_retention;
     let batted_ball = calculate_batted_ball_from_speed(
         batter,
@@ -2177,11 +2193,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn full_game_geometry_scope_keeps_default_exit_speed_depth() -> TestResult {
-        let batter = batter(RL::Right);
-        let stadium = Stadium::default();
-        let pitch = PitchedBall {
+    fn center_pitch() -> PitchedBall {
+        PitchedBall {
             pitch_type: PitchType::FourSeamFastball,
             speed: 41.67,
             spin_rate: 2300.0,
@@ -2192,7 +2205,65 @@ mod tests {
             aim_zone: TargetZone::Center,
             aim_location: BallLocation { x: 0.0, y: 0.0 },
             actual_location: BallLocation { x: 0.0, y: 0.0 },
+        }
+    }
+
+    #[test]
+    fn bat_transfer_trial_scales_only_final_swing_term() -> TestResult {
+        let batter = batter(RL::Right);
+        let stadium = Stadium::default();
+        let pitch = center_pitch();
+        let offset = PitchDisplacement::default();
+        let execution = SwingExecutionError {
+            actual_attack_angle_deg: 20.0,
+            ..Default::default()
         };
+        let contact =
+            evaluate_swing_contact(&mut FixedRng::new(0.5), &batter, &offset, &execution);
+        let terms = launch_speed_terms(
+            pitch.speed,
+            batter.swing_speed,
+            batter.swing_power,
+            contact.timing_impact_x_m,
+            contact.thickness_offset_m,
+            contact.length_offset_m,
+        );
+        let launch = || {
+            calculate_batted_ball_with_metrics(
+                &mut FixedRng::new(0.5),
+                &batter,
+                pitch,
+                &contact,
+                &stadium,
+            )
+        };
+        let baseline = launch()?;
+        assert_eq!(baseline.0.launch_speed, terms.exit_speed_ms());
+        for scale in [0.99, 0.98] {
+            let (ball, metrics) = with_bat_transfer_trial(scale, || {
+                assert_eq!(
+                    pre_trial_exit_speed_ms(&batter, pitch.speed, &offset, &execution),
+                    Some(terms.exit_speed_ms()),
+                );
+                launch()
+            })?;
+            let expected = (terms.pitch_term_ms + scale * terms.swing_term_ms)
+                * terms.thickness_retention
+                * terms.length_retention;
+            assert_eq!(ball.launch_speed, expected);
+            assert_eq!(ball.launch_angle, baseline.0.launch_angle);
+            assert_eq!(ball.spin_rate, baseline.0.spin_rate);
+            assert_eq!(metrics.final_hla_deg, baseline.1.final_hla_deg);
+        }
+        assert_eq!(launch()?.0.launch_speed, baseline.0.launch_speed);
+        Ok(())
+    }
+
+    #[test]
+    fn full_game_geometry_scope_keeps_default_exit_speed_depth() -> TestResult {
+        let batter = batter(RL::Right);
+        let stadium = Stadium::default();
+        let pitch = center_pitch();
         let offset = PitchDisplacement {
             timing_offset_sec: 0.003,
             ..Default::default()

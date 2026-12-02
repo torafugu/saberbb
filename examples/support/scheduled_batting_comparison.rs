@@ -8,7 +8,7 @@ use saberbb::{
             roster_swing_power_median,
         },
         random_provider::RealRng,
-        resolver::batting_resolver::with_bat_control_correction_trial,
+        resolver::batting_resolver::{with_bat_control_correction_trial, with_bat_transfer_trial},
         shared::{game::BattingResult, game_stats::PlayerGameBatting},
     },
     repositories::game_repository::{GameScheduleReader, SqlGameRepository},
@@ -17,13 +17,27 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-const RETAINED_FRACTIONS: [f64; 3] = [1.0, 0.75, 0.50];
+#[derive(Clone, Copy)]
+pub(super) enum Comparison {
+    BatControlCorrection,
+    BatTransfer,
+}
+
+impl Comparison {
+    fn simulate<T>(self, factor: f64, run: impl FnOnce() -> T) -> T {
+        match self {
+            Self::BatControlCorrection => with_bat_control_correction_trial(factor, run),
+            Self::BatTransfer => with_bat_transfer_trial(factor, run),
+        }
+    }
+}
 
 #[derive(Default, Serialize)]
 struct LaunchCounts {
     fair_launches: u64,
     hard_fair_ev_ge_45: u64,
     hard_lift_ev_ge_40_vla_30_to_40: u64,
+    home_runs_in_hard_lift_ev_ge_40_vla_30_to_40: u64,
 }
 
 impl LaunchCounts {
@@ -37,14 +51,19 @@ impl LaunchCounts {
         }
         self.fair_launches += 1;
         self.hard_fair_ev_ge_45 += u64::from(ball.launch_speed >= 45.0);
-        self.hard_lift_ev_ge_40_vla_30_to_40 +=
-            u64::from(ball.launch_speed >= 40.0 && (30.0..40.0).contains(&ball.launch_angle));
+        if ball.launch_speed >= 40.0 && (30.0..40.0).contains(&ball.launch_angle) {
+            self.hard_lift_ev_ge_40_vla_30_to_40 += 1;
+            self.home_runs_in_hard_lift_ev_ge_40_vla_30_to_40 +=
+                u64::from(batting.result == BattingResult::HomeRun);
+        }
     }
 
     fn merge(&mut self, other: Self) {
         self.fair_launches += other.fair_launches;
         self.hard_fair_ev_ge_45 += other.hard_fair_ev_ge_45;
         self.hard_lift_ev_ge_40_vla_30_to_40 += other.hard_lift_ev_ge_40_vla_30_to_40;
+        self.home_runs_in_hard_lift_ev_ge_40_vla_30_to_40 +=
+            other.home_runs_in_hard_lift_ev_ge_40_vla_30_to_40;
     }
 }
 
@@ -82,8 +101,22 @@ pub(super) fn run(
     games: &[GameSchedule],
     repo: &SqlGameRepository,
     input_hash: &str,
+    comparison: Comparison,
 ) -> Result<Value> {
-    let batter_id = args.bat_control_correction_batter_id;
+    let (batter_id, factors, factor_key, intervention) = match comparison {
+        Comparison::BatControlCorrection => (
+            args.bat_control_correction_batter_id,
+            [1.0, 0.75, 0.50],
+            "retained_fraction_above_half_correction",
+            "Each arm scales only the part of the adapt_to_pitch correction above 50%.",
+        ),
+        Comparison::BatTransfer => (
+            args.bat_transfer_batter_id,
+            [1.0, 0.99, 0.98],
+            "bat_transfer_scale",
+            "Each arm scales the bat contribution to final exit speed after contact evaluation.",
+        ),
+    };
     if let Some(id) = batter_id {
         ensure!(
             games.iter().any(|game| {
@@ -99,7 +132,7 @@ pub(super) fn run(
     let simulation = ScheduledGameSimulation::new(load_app_config()?.simulation)?;
     let power_median = roster_swing_power_median(repo.load_season_roster_swing_powers(args.season)?)?;
     let mut arms = Vec::new();
-    for retained in RETAINED_FRACTIONS {
+    for factor in factors {
         let mut pooled = Summary::default();
         let mut reports = Vec::new();
         for &seed in &args.seeds {
@@ -107,7 +140,7 @@ pub(super) fn run(
             let mut teams = BTreeMap::new();
             let mut players = BTreeMap::new();
             for game in games {
-                let result = with_bat_control_correction_trial(retained, || {
+                let result = comparison.simulate(factor, || {
                     simulation.simulate(
                         repo,
                         game.clone(),
@@ -119,7 +152,7 @@ pub(super) fn run(
                 })
                 .with_context(|| {
                     format!(
-                        "bat-control correction retention {retained}, seed {seed}, game {}",
+                        "{factor_key}={factor}, seed {seed}, game {}",
                         game.id
                     )
                 })?;
@@ -139,12 +172,12 @@ pub(super) fn run(
             reports.push(report);
             pooled.merge(summary);
             eprintln!(
-                "bat-control correction retention {retained}, seed {seed}: {} games complete",
+                "{factor_key}={factor}, seed {seed}: {} games complete",
                 games.len()
             );
         }
         arms.push(json!({
-            "retained_fraction_above_half_correction": retained,
+            (factor_key): factor,
             "pooled": pooled.report(batter_id),
             "reports": reports,
         }));
@@ -157,7 +190,12 @@ pub(super) fn run(
         "simulation_settings": simulation.settings(),
         "roster_swing_power_median": power_median,
         "collision_power_retained_fraction": LIVE_COLLISION_POWER_RETAINED_FRACTION,
-        "definition": "Reuse the same regular-season games, diagnostic seeds and saved pregame history. Each arm scales only the part of the adapt_to_pitch correction above 50%. A full game follows its own outcomes. Subsequent games use source DB history. Fair launch counts include recorded home runs and fair balls in play with positive exit speed. Launch angle bounds are inclusive below and exclusive above.",
+        "definition": format!(
+            "Reuse the same regular-season games, diagnostic seeds and saved pregame history. \
+             {intervention} A full game follows its own outcomes. Subsequent games use source DB history. \
+             Fair launch counts include recorded home runs and fair balls in play with positive exit speed. \
+             Launch angle bounds are inclusive below and exclusive above."
+        ),
         "arms": arms,
     }))
 }

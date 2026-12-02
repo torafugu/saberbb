@@ -47,8 +47,6 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 #[path = "support/batting_balance_comparison.rs"]
 mod batting_balance_comparison;
-#[path = "support/bat_control_correction_comparison.rs"]
-mod bat_control_correction_comparison;
 #[path = "support/bip_audit.rs"]
 mod bip_audit;
 #[path = "support/contact_direction_audit.rs"]
@@ -69,6 +67,8 @@ mod popup_zone;
 mod moving_collision_audit;
 #[path = "support/pickup_timing_audit.rs"]
 mod pickup_timing_audit;
+#[path = "support/scheduled_batting_comparison.rs"]
+mod scheduled_batting_comparison;
 #[path = "support/selected_intent_audit.rs"]
 mod selected_intent_audit;
 #[path = "support/swing_attribute_flight.rs"]
@@ -323,6 +323,26 @@ struct Args {
     /// Include this batter's batting and launches in the league-wide comparison.
     #[arg(long, requires = "bat_control_correction_comparison")]
     bat_control_correction_batter_id: Option<i64>,
+    /// Compare full regular-season games with bat-side exit-speed transfer at 100%, 99%, and 98%.
+    #[arg(long, conflicts_with_all = [
+        "bat_control_correction_comparison", "batting_balance_comparison", "pitch_call_audit",
+        "paired_bat_control", "paired_attack_angle", "batting_ability_batter_id",
+        "swing_speed_batter_id", "legacy_flight_drag", "pitch_around_0_2_edge_scale",
+        "contact_approach_comparison", "count_intent_comparison", "vertical_bat_control_comparison",
+        "pitch_bat_timing_comparison", "contact_length_comparison", "contact_first_swing_speed_comparison",
+        "contact_first_ev_terms", "contact_first_ev_comparison", "intent_aim_comparison",
+        "vertical_contact_sweep", "vertical_contact_paired_fielding", "vertical_contact_comparison",
+        "popup_vla_deflection_comparison", "popup_live_z_sweep", "popup_live_hla_sweep",
+        "popup_contact_zone", "pre_fence_pickup_comparison", "line_drive_lift_comparison",
+        "no_bounce_margin_comparison", "right_field_first_comparison", "timing_geometry_sweep",
+        "bip_diagnostics", "fair_launch_diagnostics", "contact_direction_diagnostics",
+        "moving_collision_diagnostics", "selected_intent_diagnostics", "timing_scale_diagnostics",
+        "infield_opportunity_diagnostics", "outfield_advance_diagnostics", "no_bounce_catch_diagnostics"
+    ])]
+    bat_transfer_comparison: bool,
+    /// Include this batter's batting and launches in the league-wide comparison.
+    #[arg(long, requires = "bat_transfer_comparison")]
+    bat_transfer_batter_id: Option<i64>,
     /// Replay live swings with attack angle shifted by -5, +5 and +10 degrees.
     #[arg(long, conflicts_with_all = [
         "paired_bat_control", "swing_speed_batter_id", "batting_ability_batter_id", "pitch_bat_timing_comparison",
@@ -1084,6 +1104,7 @@ fn schedules(
             || args.pitch_call_audit
             || args.paired_bat_control_live
             || args.bat_control_correction_comparison
+            || args.bat_transfer_comparison
     ])?;
     let mut teams = BTreeMap::<u16, Team>::new();
     let mut games = Vec::new();
@@ -1267,8 +1288,16 @@ fn run(args: Args) -> Result<()> {
     let games = schedules(&conn, &repo, &args)?;
     let input_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&games)?));
     I18nManager::init("en-US");
-    if args.bat_control_correction_comparison {
-        let report = bat_control_correction_comparison::run(&args, &games, &repo, &input_hash)?;
+    let comparison = if args.bat_control_correction_comparison {
+        Some(scheduled_batting_comparison::Comparison::BatControlCorrection)
+    } else if args.bat_transfer_comparison {
+        Some(scheduled_batting_comparison::Comparison::BatTransfer)
+    } else {
+        None
+    };
+    if let Some(comparison) = comparison {
+        let report =
+            scheduled_batting_comparison::run(&args, &games, &repo, &input_hash, comparison)?;
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
