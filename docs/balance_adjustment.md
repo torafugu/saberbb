@@ -199,8 +199,35 @@ trajectory endpoint, saved first-bounce and fence-impact checkpoints, and the
 first fielding record when available. Outfielder candidate logs join on
 `game_id` and `count_seq`, and stadium geometry joins on `stadium_id`.
 Check the order of the saved timestamps before treating a projected bounce or
-wall impact as part of the fielded play. Comparing batted-ball spin and
-fence-crossing height requires samples from the live simulation.
+wall impact as part of the fielded play.
+
+Use the original season database in `SABERBB_DB` to reconstruct spin and
+inspect the difference between singles and doubles. This reads the database
+without creating or modifying records.
+
+```sh
+cargo run --locked --release --example long_hit_audit -- --season 2026 --batter-id 627 > batter_627_long_hit_audit.json
+```
+
+- `flight_replay_coverage` counts cases with matching trajectories, missing
+  inputs, and reconstruction mismatches. The replay uses saved bat speed,
+  contact offsets and incoming pitch spin with the current flight model and
+  stadium geometry. It checks the flight category, endpoint and duration.
+- `spin_comparison` swaps only the backspin of each verified target contact
+  with each verified teammate contact at the same stadium within 1 m/s EV,
+  2° VLA and 5° HLA. Each matched target contact contributes its own average
+  fence-clearance rate. Compare the resulting expected fence clearances with
+  verified baseline clearances on the same subset. The replay varies flight
+  only, so it reports fence clearances separately from scored home runs.
+- `plays` links to the flight audit by `game_id` and `count_seq`. The first
+  defensive play records completion time, throw destination and any targeted
+  runner. The logged batter-to-second time is available only when the throw
+  targeted the batter at second. The roster estimate applies the running model
+  to current speed and batting side. Comparing it with recorded defense time
+  uses the actual defensive play, which can end at another base.
+- `running_comparison_ev_40_to_50_vla_20_to_30_after_outfield_wall` summarizes
+  those timing observations and throw destinations by cohort and hit result
+  for singles and doubles that reached the fence before the outfielder.
 
 To test how much one batter's swing speed contributes, replay swings from
 new seeded games using the same pitch, count, runners, and fielders at each
