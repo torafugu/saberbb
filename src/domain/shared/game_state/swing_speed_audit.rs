@@ -124,6 +124,14 @@ thread_local! {
     static AUDIT: RefCell<Option<Audit>> = const { RefCell::new(None) };
 }
 
+pub(super) fn discard_pitch(count_seq: u16) {
+    AUDIT.with_borrow_mut(|slot| {
+        if let Some(audit) = slot {
+            audit.swings.retain(|(seq, _)| *seq != count_seq);
+        }
+    });
+}
+
 /// Record each selected batter's realized swing and counterfactuals in order.
 /// Trials fork the live RNG and discard all changes to the game state.
 pub fn with_swing_speed_audit<T>(

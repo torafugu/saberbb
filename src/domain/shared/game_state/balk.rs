@@ -108,6 +108,8 @@ impl GameState {
         game.player_fieldings.retain(|row| row.count_seq < seq);
         game.player_fielding_candidates.retain(|row| row.count_seq < seq);
         game.player_contact_states.retain(|row| row.count_seq < seq);
+        super::intent_aim_audit::discard_pitch(seq);
+        super::swing_speed_audit::discard_pitch(seq);
         result?;
         self.record_balk(pitcher_id, batter_id, Balk::NoStop);
         Ok(())
@@ -165,8 +167,101 @@ impl GameState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::random_provider::FixedRng;
-    use crate::domain::test_support::{active_runner, game_state, pitcher_info};
+    use crate::domain::{
+        random_provider::FixedRng,
+        resolver::{
+            batting_resolver::{BattingFactor, SwingContactType},
+            pitching_resolver::PitchDisplacement,
+        },
+        shared::{
+            ball::{BallLocation, PitchedBall},
+            player::PitchType,
+        },
+        strategy::{batting_strategy::BattedBallIntent, pitching_strategy::TargetZone},
+        test_support::{active_runner, game_state, pitcher_info},
+        util::Vector3D,
+    };
+
+    #[test]
+    fn rolled_back_balk_removes_only_its_swing_replays() {
+        use super::super::{with_bat_control_audit, with_swing_speed_audit};
+
+        let mut game = game_state();
+        game.advance_half_inning().unwrap();
+        let active = game.active_batter_for_count().unwrap();
+        game.prepare_plate_appearance(active.runner());
+        game.inning_state.runners.runner_1st = Some(active_runner(9001));
+        let batter_id = active.id;
+        let pitcher_id = game.current_pitcher().unwrap().id;
+        let location = BallLocation { x: 0.0, y: 0.0 };
+        let pitch = PitchedBall {
+            pitch_type: PitchType::FourSeamFastball,
+            speed: 40.0,
+            spin_rate: 2400.0,
+            spin_angle: 0.0,
+            spin_efficiency: 1.0,
+            release_point: Vector3D {
+                x: 0.0,
+                y: 16.0,
+                z: 1.8,
+            },
+            flight_time: 0.4,
+            aim_zone: TargetZone::Center,
+            aim_location: location,
+            actual_location: location,
+        };
+        let displacement = PitchDisplacement {
+            horizontal_offset_m: 10.0,
+            ..Default::default()
+        };
+        let factor = BattingFactor {
+            distance_from_zone_edge: 0.0,
+            zone_similarity: 1.0,
+            pitch_similarity: 1.0,
+            zone_aptitude: 1.0,
+            total_modifier: 1.0,
+        };
+        let miss = |game: &mut GameState| -> Result<(), GameError> {
+            let (contact, _) = game.evaluate_swing_contact(
+                &active.batter,
+                (&pitch, &pitch),
+                &displacement,
+                &factor,
+                BattedBallIntent::LineDrive,
+            )?;
+            assert_eq!(
+                contact.adjusted_contact_type,
+                SwingContactType::SwungAndMiss
+            );
+            game.resolve_swing_miss(pitcher_id, batter_id, &contact);
+            Ok(())
+        };
+        let start = game.count_seq;
+        let (((), speed_swings), control_swings) = with_bat_control_audit(&[0.0, -1.0], || {
+            with_swing_speed_audit(batter_id, &[], || {
+                miss(&mut game).unwrap();
+                game.resolve_pending_balk(pitcher_id, batter_id, miss)
+                    .unwrap();
+                miss(&mut game).unwrap();
+            })
+        });
+        let expected = [start, start + 2];
+        assert_eq!(
+            game.game_result.player_battings[1].result,
+            BattingResult::BalkNoStop
+        );
+        assert_eq!(
+            control_swings
+                .iter()
+                .map(|swing| swing.count_seq)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            speed_swings.iter().map(|(seq, _)| *seq).collect::<Vec<_>>(),
+            expected
+        );
+    }
 
     #[test]
     fn balk_risk_uses_occupied_bases_stability_and_a_steal_lane() {
