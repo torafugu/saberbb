@@ -548,6 +548,24 @@ the wall in the air. Wall impacts with missing fielding time are counted
 separately within the wall-impact total. The report requires ordinary saved
 game logs and reads them without replaying games.
 
+To compare a batter's outfield hit and double rates on similar contacts,
+set `SABERBB_DB` to a database containing the saved games.
+
+```sh
+python3 tools/diagnostics/offense_audit.py --league-batting --season 2026 --outfield-hit-batter-id 627 > outfield_hits_627_2026.json
+```
+
+`outfield_hit_audit` covers non-HR balls in play with EV [40, 47.5) m/s
+and vertical launch angle [15°, 50°). Compare the target's observed hit
+rate and recorded outfield catch rate with the expected rates under
+`matched`. The reference pools all other batters and uses the target's
+distribution across matching EV/VLA bins, then also matches signed
+horizontal direction and stadium. Check the target ball counts as
+matching tightens. Each included bin needs at least 20 reference balls.
+Missing fielding records reduce catch coverage. The conditional double
+comparison excludes recorded ground-rule doubles, and the remaining
+double rate reflects the play and the runner.
+
 Add `--pitcher-matchups` to count qualified batters by batting-average band and
 compare each qualified batter against the recorded opposing pitchers.
 

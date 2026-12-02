@@ -19,7 +19,7 @@ PA_SQL = ','.join("'" + value + "'" for value in PA_RESULTS)
 
 def audit(path, season=None, limit=10, extra_base=False, *, batter_id=None, batter_line=None,
           league_batting=False, hard_contact=False, pitcher_matchups=False, babip_contact_mix=False,
-          batted_balls=False, contact_ev=None):
+          batted_balls=False, contact_ev=None, outfield_hit_batter_id=None):
     """Never create, rebuild, or modify the supplied database or its caches."""
     if batted_balls and (league_batting or extra_base or (batter_id is None and batter_line is None)):
         raise ValueError('--batted-balls requires --batter-id or --batter-line')
@@ -39,6 +39,8 @@ def audit(path, season=None, limit=10, extra_base=False, *, batter_id=None, batt
             raise ValueError('--pitcher-matchups requires --league-batting')
         if babip_contact_mix and not league_batting:
             raise ValueError('--babip-contact-mix requires --league-batting')
+        if outfield_hit_batter_id is not None and not league_batting:
+            raise ValueError('--outfield-hit-batter-id requires --league-batting')
         if league_batting:
             report = league_batting_audit(
                 conn, season, limit, pitcher_matchups=pitcher_matchups,
@@ -47,6 +49,10 @@ def audit(path, season=None, limit=10, extra_base=False, *, batter_id=None, batt
             if hard_contact:
                 top_ids = {line['player']['id'] for line in report['top_qualified']}
                 report['hard_contact'] = hard_contact_audit(conn, report['scope']['season'], top_ids)
+            if outfield_hit_batter_id is not None:
+                report['outfield_hit_audit'] = outfield_hit_audit(
+                    conn, report['scope']['season'], outfield_hit_batter_id,
+                )
             return report
         def rows(sql, args=()):
             return [dict(row) for row in conn.execute(sql, args)]
@@ -517,6 +523,142 @@ def summary(values):
     return dict(n=n, mean=rate(sum(values), n), p50=values[(n - 1) // 2] if n else None)
 
 
+def is_outfield_fly_out(result, fielding):
+    position = fielding['interception_fielder_position'] or fielding['catch_fielder_position']
+    return (
+        result == 'Out' and position in ('LF', 'CF', 'RF')
+        and (fielding['catch_type'] == 'DirectFly'
+             or (fielding['catch_type'] is None and fielding['play_type'] == 'CatchPlay'))
+    )
+
+
+OUTFIELD_EV_EDGES = (40, 45, 47.5)
+OUTFIELD_VLA_EDGES = (15, 25, 50)
+OUTFIELD_MIN_REFERENCE_BALLS = 20
+
+
+def outfield_window_rows(conn, season):
+    field_columns = {row['name'] for row in conn.execute('PRAGMA table_info(player_game_fielding)')}
+    field_names = ('catch_fielder_position', 'interception_fielder_position', 'play_type', 'catch_type')
+    field_select = ', '.join(f'f.{name}' if name in field_columns else f'NULL AS {name}'
+                             for name in field_names)
+    field_record = 'f.seq IS NOT NULL' if field_columns else '0'
+    field_join = (
+        'LEFT JOIN player_game_fielding f ON f.game_id=b.game_id AND f.count_seq=b.count_seq AND f.seq=1'
+        if field_columns else ''
+    )
+    return conn.execute(f'''
+        SELECT b.batter_id, b.result, b.outbound_result, g.stadium_id,
+               b.launch_speed, b.launch_angle, b.final_hla_deg,
+               {field_record} AS fielding_recorded, {field_select}
+        FROM game g JOIN player_game_batting b ON b.game_id=g.id
+        {field_join}
+        WHERE g.season=? AND {COMPLETED_REGULAR_SQL}
+          AND b.launch_speed>=? AND b.launch_speed<?
+          AND b.launch_angle>=? AND b.launch_angle<?
+          AND b.outbound_result IN ({FAIR_TRAJECTORY_SQL})
+    ''', (season, OUTFIELD_EV_EDGES[0], OUTFIELD_EV_EDGES[-1],
+          OUTFIELD_VLA_EDGES[0], OUTFIELD_VLA_EDGES[-1]))
+
+
+def outfield_rates(counts):
+    balls, hits = counts['balls'], counts['hits']
+    doubles = counts['doubles'] - counts['ground_rule_doubles']
+    advance_hits = hits - counts['ground_rule_doubles']
+    return dict(
+        balls=balls, hits=hits, hit_rate=rate(hits, balls),
+        recorded_outfield_catches=counts['recorded_outfield_catches'],
+        recorded_outfield_catch_rate=rate(counts['recorded_outfield_catches'], balls),
+        fielding_records=counts['fielding_records'],
+        doubles=counts['doubles'], ground_rule_doubles=counts['ground_rule_doubles'],
+        non_awarded_hits=advance_hits, non_awarded_doubles=doubles,
+        double_rate_given_non_awarded_hit=rate(doubles, advance_hits),
+    )
+
+
+def matched_outfield_rates(groups):
+    target_total, reference_total = Counter(), Counter()
+    target_hits_with_reference = target_doubles_with_reference = 0
+    expected_hits = expected_catches = expected_doubles = 0.0
+    matched_cells = 0
+    for target, reference in groups.values():
+        if not target['balls'] or reference['balls'] < OUTFIELD_MIN_REFERENCE_BALLS:
+            continue
+        matched_cells += 1
+        target_total.update(target)
+        reference_total.update(reference)
+        t, r = outfield_rates(target), outfield_rates(reference)
+        expected_hits += t['balls'] * r['hit_rate']
+        expected_catches += t['balls'] * r['recorded_outfield_catch_rate']
+        if r['non_awarded_hits']:
+            target_hits_with_reference += t['non_awarded_hits']
+            target_doubles_with_reference += t['non_awarded_doubles']
+            expected_doubles += t['non_awarded_hits'] * r['double_rate_given_non_awarded_hit']
+    return dict(
+        cells=matched_cells, target=outfield_rates(target_total), reference=outfield_rates(reference_total),
+        expected_target_hits=expected_hits,
+        expected_target_hit_rate=rate(expected_hits, target_total['balls']),
+        expected_target_recorded_outfield_catch_rate=rate(expected_catches, target_total['balls']),
+        target_hits_compared_for_doubles=target_hits_with_reference,
+        target_double_rate_on_compared_hits=rate(target_doubles_with_reference, target_hits_with_reference),
+        expected_target_double_rate_on_compared_hits=rate(expected_doubles, target_hits_with_reference),
+    )
+
+
+def outfield_hit_audit(conn, season, batter_id):
+    player = conn.execute(
+        'SELECT id, team_id, first_name, last_name FROM player_info WHERE id=?', (batter_id,),
+    ).fetchone()
+    if player is None:
+        raise ValueError(f'unknown batter ID {batter_id}')
+    totals = (Counter(), Counter())
+    by_ev_vla = defaultdict(lambda: (Counter(), Counter()))
+    by_direction = defaultdict(lambda: (Counter(), Counter()))
+    by_stadium = defaultdict(lambda: (Counter(), Counter()))
+    for play in outfield_window_rows(conn, season):
+        result = play['result']
+        if result not in IN_PLAY_RESULTS:
+            continue
+        cohort = int(play['batter_id'] != batter_id)
+        counts = Counter(
+            balls=1, hits=int(result in NON_HR_HITS), doubles=int(result == 'Double'),
+            ground_rule_doubles=int(result == 'Double' and play['outbound_result'] == 'GroundRuleDouble'),
+            fielding_records=int(play['fielding_recorded']),
+            recorded_outfield_catches=int(is_outfield_fly_out(result, play)),
+        )
+        geometry = (measured_band(OUTFIELD_EV_EDGES, play['launch_speed']),
+                    measured_band(OUTFIELD_VLA_EDGES, play['launch_angle']))
+        totals[cohort].update(counts)
+        by_ev_vla[geometry][cohort].update(counts)
+        hla = measured_band(HLA_EDGES, play['final_hla_deg'])
+        if hla >= 0:
+            direction = (*geometry, hla)
+            by_direction[direction][cohort].update(counts)
+            if play['stadium_id'] is not None:
+                by_stadium[(*direction, play['stadium_id'])][cohort].update(counts)
+    return dict(
+        player=dict(player),
+        definitions=dict(
+            population='Completed regular-season non-HR balls in play with EV [40,47.5) m/s and VLA [15,50) degrees.',
+            reference='All other batters. Expected rates apply their cell rates to the target distribution.',
+            catches='Recorded LF/CF/RF direct catches for outs, using CatchPlay when catch type is missing. '
+                    'Interpret alongside fielding-record coverage.',
+            doubles='Doubles as a share of hits after excluding recorded ground-rule doubles. '
+                    'Direction and stadium matching do not control for fielding or runner speed.',
+        ),
+        matching_edges=dict(
+            exit_speed_ms=OUTFIELD_EV_EDGES, vertical_angle_deg=OUTFIELD_VLA_EDGES,
+            horizontal_angle_deg=HLA_EDGES, min_reference_balls=OUTFIELD_MIN_REFERENCE_BALLS,
+        ),
+        raw=dict(target=outfield_rates(totals[0]), reference=outfield_rates(totals[1])),
+        matched=dict(
+            ev_vla=matched_outfield_rates(by_ev_vla),
+            ev_vla_direction=matched_outfield_rates(by_direction),
+            ev_vla_direction_stadium=matched_outfield_rates(by_stadium),
+        ),
+    )
+
+
 def hard_contact_rows(conn, season):
     optional = []
     for alias, table, names in (
@@ -805,12 +947,7 @@ def batted_ball_report(conn, season, batter_id, ids, swung):
         has_fielding = play.pop('fielding_seq') is not None
         fielding = {name: play.pop(name) for name in fielding_fields}
         play['first_fielding'] = fielding if has_fielding else None
-        position = fielding['interception_fielder_position'] or fielding['catch_fielder_position']
-        play['outfield_fly_out'] = (
-            play['result'] == 'Out' and position in ('LF', 'CF', 'RF')
-            and (fielding['catch_type'] == 'DirectFly'
-                 or (fielding['catch_type'] is None and fielding['play_type'] == 'CatchPlay'))
-        )
+        play['outfield_fly_out'] = is_outfield_fly_out(play['result'], fielding)
         plays.append(play)
 
     candidate_table = 'player_game_fielding_candidate'
@@ -1063,6 +1200,8 @@ def main():
                         help='With --league-batting, split batting by opposing pitcher cohort and report league pitching workload')
     parser.add_argument('--babip-contact-mix', action='store_true',
                         help='With --league-batting, compare each qualified batter with others in the same EV/VLA bands')
+    parser.add_argument('--outfield-hit-batter-id', type=int,
+                        help='With --league-batting, compare a batter’s hit and double rates on matched balls in play')
     parser.add_argument('--batted-balls', action='store_true',
                         help='With --batter-id or --batter-line, include per-ball flight and fielding logs')
     parser.add_argument('--contact-ev', type=float, metavar='BAT_SPEED_MS',
@@ -1087,12 +1226,15 @@ def main():
         parser.error('--pitcher-matchups requires --league-batting')
     if options.babip_contact_mix and not options.league_batting:
         parser.error('--babip-contact-mix requires --league-batting')
+    if options.outfield_hit_batter_id is not None and not options.league_batting:
+        parser.error('--outfield-hit-batter-id requires --league-batting')
     try:
         report = audit(db_from_env(), options.season, options.top, options.extra_base,
                        batter_id=options.batter_id, batter_line=options.batter_line,
                        league_batting=options.league_batting, hard_contact=options.hard_contact,
                        pitcher_matchups=options.pitcher_matchups, babip_contact_mix=options.babip_contact_mix,
-                       batted_balls=options.batted_balls, contact_ev=options.contact_ev)
+                       batted_balls=options.batted_balls, contact_ev=options.contact_ev,
+                       outfield_hit_batter_id=options.outfield_hit_batter_id)
     except (ValueError, sqlite3.Error) as exc:
         parser.exit(1, f'offense audit failed: {exc}\n')
     print(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))

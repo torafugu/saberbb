@@ -246,6 +246,63 @@ class OffenseAuditTest(unittest.TestCase):
         self.assertIsNone(unmatched['within_band_difference'])
         json.dumps(unmatched, allow_nan=False)
 
+    def test_outfield_hit_audit_matches_geometry_and_counts_doubles_per_hit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'test.db'
+            with sqlite3.connect(path) as conn:
+                conn.executescript('''
+                    CREATE TABLE game(id, season, game_type, actual_date, away_team_id, home_team_id, stadium_id);
+                    INSERT INTO game VALUES (1,2026,'Regular','2026-04-01',1,2,3),
+                        (2,2026,'Regular','2026-04-02',1,2,4), (3,2026,'Exhibition','2026-04-03',1,2,3);
+                    CREATE TABLE player_info(id,team_id,first_name,last_name);
+                    INSERT INTO player_info VALUES (7,1,'Target','Batter'), (8,2,'Other','Batter');
+                    CREATE TABLE player_game_batting(game_id,count_seq,batter_id,result,launch_speed,
+                        launch_angle,final_hla_deg,outbound_result,first_bounce_time,fence_impact_time);
+                    CREATE TABLE player_game_running(game_id,count_seq,seq,event);
+                    CREATE TABLE count(game_id,seq,point);
+                    CREATE TABLE player_game_fielding(game_id,count_seq,seq,time_to_field,catch_fielder_position,
+                        play_type,catch_type);
+                ''')
+                plays = [
+                    (1, 1, 7, 'Double', 40, 15, 12, 'InField'),
+                    (1, 2, 7, 'Double', 41, 16, 12, 'GroundRuleDouble'),
+                    (1, 3, 7, 'Out', 41, 16, 12, 'InField'),
+                    (1, 4, 7, 'Single', 41, 16, None, 'InField'),
+                    (1, 5, 7, 'HomeRun', 42, 18, 12, 'HomeRun'),
+                    (1, 6, 7, 'Single', 47.5, 20, 12, 'InField'),
+                    (1, 7, 7, 'Single', 43, 50, 12, 'InField'),
+                    (3, 1, 7, 'Single', 41, 16, 12, 'InField'),
+                ]
+                for seq in range(101, 121):
+                    result = 'Out' if seq <= 110 else 'Double' if seq <= 112 else 'Single'
+                    plays.extend([(1, seq, 8, result, 41, 16, 12, 'InField'),
+                                  (2, seq, 8, 'Single', 41, 16, 12, 'InField')])
+                conn.executemany('INSERT INTO player_game_batting VALUES (?,?,?,?,?,?,?,?,NULL,NULL)', plays)
+                conn.executemany('INSERT INTO player_game_fielding VALUES (?, ?, ?, ?, ?, ?, ?)', [
+                    (1, 3, 1, 3.5, 'RF', 'CatchPlay', None),
+                    (1, 3, 2, 5.0, 'RF', 'TouchPlay', 'BounceCatch'),
+                    (1, 101, 1, 3.0, 'CF', 'CatchPlay', 'DirectFly'),
+                ])
+            before = path.read_bytes()
+            command = [sys.executable, offense_audit.__file__, '--season', '2026', '--league-batting',
+                       '--outfield-hit-batter-id', '7']
+            proc = subprocess.run(command, env=dict(os.environ, SABERBB_DB=str(path)), text=True,
+                                  capture_output=True, check=True)
+            report = json.loads(proc.stdout)['outfield_hit_audit']
+            self.assertEqual(report['raw']['target']['balls'], 4)
+            self.assertEqual(report['raw']['target']['ground_rule_doubles'], 1)
+            self.assertEqual(report['matched']['ev_vla']['target']['balls'], 4)
+            self.assertEqual(report['matched']['ev_vla_direction']['target']['balls'], 3)
+            matched = report['matched']['ev_vla_direction_stadium']
+            self.assertEqual(matched['reference']['balls'], 20)
+            self.assertEqual(matched['target']['recorded_outfield_catches'], 1)
+            self.assertAlmostEqual(matched['expected_target_hit_rate'], 0.5)
+            self.assertAlmostEqual(matched['expected_target_recorded_outfield_catch_rate'], 0.05)
+            self.assertEqual(matched['target_hits_compared_for_doubles'], 1)
+            self.assertEqual(matched['target_double_rate_on_compared_hits'], 1)
+            self.assertAlmostEqual(matched['expected_target_double_rate_on_compared_hits'], 0.2)
+            self.assertEqual(path.read_bytes(), before)
+
     def test_hard_contact_uses_shared_geometry_and_observed_first_base_clocks(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'test.db'
