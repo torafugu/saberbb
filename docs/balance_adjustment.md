@@ -588,6 +588,22 @@ missed by the ordinary search. Probe flags can overlap. The saved best
 arrival margin and ball time give fielder preparation plus travel time.
 `example_hits` gives game and pitch keys for up to ten flagged plays per batter.
 
+Use `outfield_air_audit.league.hit.filter_trials.fine_probe` to compare
+filter settings on the same saved hits. The same fields appear for
+each batter and in the shared geometry comparisons. Each arm applies a
+different mask to the very same probe-qualified outfielders. The
+`current_filters` arm requires both original conditions, `without_direction`
+keeps the distance filter, and `without_distance` keeps the direction
+filter. `without_both` measures the full set of opportunities.
+
+`additional_vs_current` deduplicates by ball in each arm. The two
+single-filter gains may overlap when different fielders qualify on the
+same ball. The report counts that overlap and also counts balls requiring
+both filters to be removed. `coarse_probe` runs the same comparison at
+0.05 s. The 0.01 s and 0.05 s profiles each report coverage. Compare
+these geometric opportunities with the recorded outcomes before
+changing live filters.
+
 Add `--pitcher-matchups` to count qualified batters by batting-average band and
 compare each qualified batter against the recorded opposing pitchers.
 
