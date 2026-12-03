@@ -226,6 +226,91 @@ class OffenseAuditTest(unittest.TestCase):
             self.assertEqual(sum(matchup['qualified_batting_avg_distribution'].values()), 2)
             self.assertEqual(path.read_bytes(), before)
 
+    def test_two_strike_audit_uses_pre_pitch_counts_and_excludes_balks(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'test.db'
+            with sqlite3.connect(path) as conn:
+                conn.executescript("""
+                    CREATE TABLE game(id INTEGER PRIMARY KEY, season, game_type, actual_date, away_team_id, home_team_id);
+                    INSERT INTO game VALUES (1,2026,'Regular','2026-04-01',1,2),
+                        (2,2026,'Regular','1900-01-01',1,2), (3,2026,'Playoff','2026-10-01',1,2),
+                        (4,2027,'Regular','2027-04-01',1,2);
+                    CREATE TABLE player_info(id PRIMARY KEY,team_id,first_name,last_name);
+                    INSERT INTO player_info VALUES (10,1,'A','A'),(20,2,'B','B'),(30,2,'C','C');
+                    CREATE TABLE player_game_batting(game_id,count_seq,batter_id,result,adjusted_contact_type,
+                        launch_speed,launch_angle,outbound_result,first_bounce_time,fence_impact_time);
+                    CREATE TABLE count(game_id,seq,inning_seq,inning_tb,ball,strike,point);
+                    CREATE TABLE player_game_pitching(game_id,count_seq,actual_location_x,actual_location_y);
+                    INSERT INTO player_game_pitching VALUES (1,5,1,-1),(1,6,1.1,0);
+                    CREATE TABLE player_game_fielding(game_id,count_seq,seq,time_to_field);
+                    CREATE TABLE player_game_running(game_id,count_seq,seq,event);
+                """)
+                plays = [
+                    (1, 10, 'Single', 'SolidContact', 0, 0),
+                    (2, 10, 'Take', 'Take', 0, 1),
+                    (3, 10, 'StrikeSwung', 'SwungAndMiss', 0, 2),
+                    (4, 10, 'BalkNoStop', 'Take', 0, 2),
+                    (5, 10, 'Foul', 'WeakContact', 0, 2),
+                    (6, 10, 'Take', 'Take', 1, 2),
+                    (7, 10, 'HomeRun', 'SolidContact', 0, 0),
+                    (8, 20, 'Take', 'Take', 0, 1),
+                    (9, 20, 'Take', 'Take', 0, 2),
+                    (10, 20, 'Strikeout', 'Take', 0, 0),
+                    (11, 20, 'Take', 'Take', 0, 1),
+                    (12, 20, 'StrikeSwung', 'SwungAndMiss', 0, 2),
+                    (13, 20, 'Strikeout', 'SwungAndMiss', 0, 0),
+                    (14, 10, 'Take', 'Take', 0, 1),
+                    (15, 10, 'StrikeSwung', 'SwungAndMiss', 0, 2),
+                    (16, 10, 'Foul', 'WeakContact', 0, 2),
+                    (17, 30, 'Single', 'SolidContact', 0, 0),
+                    (18, 20, 'Take', 'Take', 0, 1),
+                    (19, 20, 'StrikeSwung', 'SwungAndMiss', 0, 2),
+                    (20, 20, 'Strikeout', None, 0, 0),
+                    (21, 10, 'Single', 'SolidContact', 0, 0),
+                ]
+                conn.executemany('INSERT INTO player_game_batting VALUES (1,?,?,?,?,0,0,NULL,NULL,NULL)',
+                                 ((seq, pid, result, contact) for seq, pid, result, contact, _, _ in plays))
+                conn.executemany('INSERT INTO count VALUES (1,?,1,?,?,?,0)',
+                                 ((seq, 'Top' if seq <= 16 else 'Bottom', balls, strikes)
+                                  for seq, _, _, _, balls, strikes in plays if seq != 21))
+                conn.executemany("INSERT INTO player_game_batting VALUES (?,1,10,'Single','SolidContact',0,0,NULL,NULL,NULL)",
+                                 ((game,) for game in (2, 3, 4)))
+            before = path.read_bytes()
+            env = dict(os.environ, SABERBB_DB=str(path))
+            proc = subprocess.run([sys.executable, offense_audit.__file__, '--season', '2026',
+                                   '--league-batting', '--two-strike-batter-id', '10'],
+                                  env=env, text=True, capture_output=True, check=True)
+            report = json.loads(proc.stdout)['two_strike']
+            target, = report['batters']
+            self.assertEqual(target['player']['id'], 10)
+            self.assertEqual((target['plate_appearances'], target['pa_with_known_count'], target['two_strike_pa']),
+                             (3, 2, 1))
+            self.assertEqual(target['two_strike_reach_rate'], 1/2)
+            self.assertEqual(target['two_strike_pitches']['outcomes'],
+                             {'called_ball': 1, 'fair_contact': 1, 'foul': 2})
+            self.assertEqual(target['two_strike_pitches']['swing_rate'], 3/4)
+            self.assertEqual(target['two_strike_pitches']['fair_contact_per_known_swing'], 1/3)
+            self.assertEqual(target['by_count']['1-2']['outcomes'], {'fair_contact': 1})
+            self.assertEqual(target['by_zone']['in_zone']['outcomes'], {'foul': 1})
+            self.assertEqual(target['by_zone']['out_of_zone']['outcomes'], {'called_ball': 1})
+            self.assertEqual(target['by_zone']['unknown']['pitches'], 2)
+            others = report['other_batters']
+            self.assertEqual((others['plate_appearances'], others['two_strike_pa']), (4, 3))
+            self.assertEqual(others['strikeout_per_two_strike_pa'], 1)
+            self.assertEqual(others['two_strike_pitches']['outcomes'],
+                             {'called_strikeout': 1, 'strikeout_unknown_swing': 1, 'swinging_strikeout': 1})
+            self.assertEqual(others['two_strike_pitches']['swing_classified_pitches'], 2)
+            self.assertEqual(report['league']['two_strike_pitches']['pitches'], 7)
+            self.assertEqual(path.read_bytes(), before)
+
+            with sqlite3.connect(path) as conn:
+                conn.execute('ALTER TABLE player_game_batting ADD decision_swung')
+                conn.execute('UPDATE player_game_batting SET decision_swung=0 WHERE game_id=1 AND count_seq=20')
+            defaults = offense_audit.audit(path, 2026, league_batting=True, two_strike=True)['two_strike']
+            self.assertEqual([line['player']['id'] for line in defaults['batters']], [10, 20])
+            self.assertEqual(defaults['batters'][1]['two_strike_pitches']['outcomes'],
+                             {'called_strikeout': 2, 'swinging_strikeout': 1})
+
     def test_babip_contact_mix_uses_shared_bands_and_excludes_target_from_reference(self):
         from collections import Counter
         first, second, sparse = (4, 4), (4, 5), (5, 5)
