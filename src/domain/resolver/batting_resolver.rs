@@ -31,6 +31,8 @@ thread_local! {
         const { std::cell::Cell::new(CONTACT_TIMING_POSITION_SCALE) };
     static BAT_CONTROL_CORRECTION_RETENTION: std::cell::Cell<f64> =
         const { std::cell::Cell::new(1.0) };
+    static TWO_STRIKE_BAT_CONTROL_RETENTION: std::cell::Cell<Option<f64>> =
+        const { std::cell::Cell::new(None) };
     static BAT_TRANSFER_SCALE: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
 }
 
@@ -47,6 +49,22 @@ pub fn with_bat_control_correction_trial<T>(
         }
     }
     let _restore = Restore(BAT_CONTROL_CORRECTION_RETENTION.replace(retained_fraction));
+    run()
+}
+
+/// Apply upper bat-control correction retention only to two-strike swings.
+pub fn with_two_strike_bat_control_correction_trial<T>(
+    retained_fraction: f64,
+    run: impl FnOnce() -> T,
+) -> T {
+    assert!((0.0..=1.0).contains(&retained_fraction));
+    struct Restore(Option<f64>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TWO_STRIKE_BAT_CONTROL_RETENTION.set(self.0);
+        }
+    }
+    let _restore = Restore(TWO_STRIKE_BAT_CONTROL_RETENTION.replace(Some(retained_fraction)));
     run()
 }
 
@@ -287,9 +305,21 @@ pub fn adapt_to_pitch(
     bat_control: f64,
     batting_factor: &BattingFactor,
 ) -> PitchDisplacement {
+    adapt_to_pitch_at_count(offset, bat_control, batting_factor, 0)
+}
+
+pub(crate) fn adapt_to_pitch_at_count(
+    offset: &PitchDisplacement,
+    bat_control: f64,
+    batting_factor: &BattingFactor,
+    strikes: u8,
+) -> PitchDisplacement {
     let residual = uncorrected_fraction(bat_control, BAT_CONTROL_CORRECTION_MIDPOINT);
     // Correction above 50% is equivalent to a residual below 50%.
-    let retained = BAT_CONTROL_CORRECTION_RETENTION.get();
+    let retained = (strikes == 2)
+        .then(|| TWO_STRIKE_BAT_CONTROL_RETENTION.get())
+        .flatten()
+        .unwrap_or_else(|| BAT_CONTROL_CORRECTION_RETENTION.get());
     let residual = residual + (0.5 - residual).max(0.0) * (1.0 - retained);
     let total_modifier = ((residual + batting_factor.total_modifier) / 2.0).clamp(0.1, 1.2);
     // 1. Absorb spatial offset with contact skill (e.g. reduce 0.10m offset to 0.05m)
@@ -1737,6 +1767,23 @@ mod tests {
                 assert!((trial.timing_offset_sec - 0.02 * expected).abs() < 1e-12);
             });
             assert_eq!(adapted(1.65), high);
+
+            let at_count = |control, strikes| adapt_to_pitch_at_count(&offset, control, &factor, strikes);
+            with_two_strike_bat_control_correction_trial(0.90, || {
+                assert_eq!(at_count(1.65, 0), high);
+                assert_eq!(at_count(1.65, 1), high);
+                assert_eq!(at_count(0.0, 2), low);
+                assert_eq!(at_count(0.5, 2), midpoint);
+                let two_strike = at_count(1.65, 2);
+                let expected = midpoint.horizontal_offset_m
+                    + 0.90 * (high.horizontal_offset_m - midpoint.horizontal_offset_m);
+                assert!((two_strike.horizontal_offset_m - expected).abs() < 1e-12);
+                with_two_strike_bat_control_correction_trial(1.0, || {
+                    assert_eq!(at_count(1.65, 2), high);
+                });
+                assert_eq!(at_count(1.65, 2), two_strike);
+            });
+            assert_eq!(at_count(1.65, 2), high);
         });
     }
 

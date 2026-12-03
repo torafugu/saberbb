@@ -313,6 +313,9 @@ struct Args {
     /// Use scheduled-game settings and saved pregame history for paired bat control.
     #[arg(long, requires = "paired_bat_control", conflicts_with = "legacy_flight_drag")]
     paired_bat_control_live: bool,
+    /// Compare the upper correction on the same two-strike swings at 100%, 90%, and 80%.
+    #[arg(long, requires = "paired_bat_control_live")]
+    paired_bat_control_two_strike: bool,
     /// Compare full regular-season games with 100%, 75%, and 50% of the upper correction retained.
     #[arg(long, conflicts_with_all = [
         "batting_balance_comparison", "pitch_call_audit", "paired_bat_control", "paired_attack_angle",
@@ -323,6 +326,9 @@ struct Args {
     /// Include this batter's batting and launches in the league-wide comparison.
     #[arg(long, requires = "bat_control_correction_comparison")]
     bat_control_correction_batter_id: Option<i64>,
+    /// Restrict the full-game comparison to two-strike correction at 100%, 90%, and 80%.
+    #[arg(long, requires = "bat_control_correction_comparison")]
+    bat_control_correction_two_strike: bool,
     /// Compare full regular-season games with bat-side exit-speed transfer at 100%, 99%, and 98%.
     #[arg(long, conflicts_with_all = [
         "bat_control_correction_comparison", "batting_balance_comparison", "pitch_call_audit",
@@ -1319,7 +1325,9 @@ fn run(args: Args) -> Result<()> {
     let games = schedules(&conn, &repo, &args)?;
     let input_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&games)?));
     I18nManager::init("en-US");
-    let comparison = if args.bat_control_correction_comparison {
+    let comparison = if args.bat_control_correction_two_strike {
+        Some(scheduled_batting_comparison::Comparison::TwoStrikeBatControlCorrection)
+    } else if args.bat_control_correction_comparison {
         Some(scheduled_batting_comparison::Comparison::BatControlCorrection)
     } else if args.bat_transfer_comparison {
         Some(scheduled_batting_comparison::Comparison::BatTransfer)
@@ -1995,6 +2003,24 @@ mod tests {
             Args::try_parse_from(base.into_iter().chain(flags).chain(["--legacy-flight-drag"]))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn two_strike_correction_flags_require_their_replay_modes() {
+        let paired = ["check", "--season", "2026", "--paired-bat-control-two-strike"];
+        assert!(Args::try_parse_from(paired.into_iter().chain(["--paired-bat-control"])).is_err());
+        let args = Args::try_parse_from(
+            paired.into_iter().chain(["--paired-bat-control", "--paired-bat-control-live"]),
+        )
+        .unwrap();
+        assert!(args.paired_bat_control_two_strike);
+        let full = ["check", "--season", "2026", "--bat-control-correction-two-strike"];
+        assert!(Args::try_parse_from(full).is_err());
+        let args = Args::try_parse_from(
+            full.into_iter().chain(["--bat-control-correction-comparison"]),
+        )
+        .unwrap();
+        assert!(args.bat_control_correction_two_strike);
     }
 
     #[test]
