@@ -188,6 +188,26 @@ swinging and called strikeouts, fouls, and fair contact. Pitch totals can includ
 part of an unfinished plate appearance, while reach rates use completed plate
 appearances with a recorded count.
 
+To locate where unusually low swing errors arise, run the swing error audit
+against the same saved season:
+
+```sh
+python tools/diagnostics/swing_error_audit.py --season 2026 --batter-id 584 --batter-id 521 --batter-id 621 --batter-id 616 > swing_error_stages_2026.json
+```
+
+For each strike count, compare `target` and `reference` under `by_strikes`. The
+reference excludes the requested batters and is weighted to their distribution
+within shared cells of ball count, pitch type, speed and plate location. Check
+`target_matched_fraction` and `coverage` for missing logs and sparse cells. Misses
+and fouls are included. Ordinary game logs suffice.
+
+`before_adaptation`, `after_adaptation` and `after_execution` show the signed
+mean, mean absolute error and 90th percentile of absolute error. Horizontal
+error at these stages excludes the displacement caused by timing. The final
+world X, timing displacement and bat-frame offsets appear under
+`contact_geometry`. The after-execution stage includes the applied aim and
+contact-policy adjustments.
+
 To investigate a specific outlier, select the displayed PA and HR or supply
 `--batter-id ID`. Omit `--season` when matching the career batting screen.
 
