@@ -640,6 +640,15 @@ The four arms report `outfield_air_direction_extra_deg` as 0, 5, 10, or
 `doubles_per_pa` in `arms[].pooled.league`, alongside the extra catches
 and the per-seed results.
 
+Use `--outfield-air-direction-small-angle-sweep` for the current limit and
+1°, 2°, 3°, and 5° added to each side. Each arm reports its expansion in
+`outfield_air_direction_extra_deg` and uses the same supplemental search,
+distance filter, and flight-event limits.
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds "7,42,20261108" --outfield-air-direction-comparison --outfield-air-direction-small-angle-sweep --outfield-air-direction-batter-id 627 > outfield_air_direction_small_angle_2026.json
+```
+
 Add `--pitcher-matchups` to count qualified batters by batting-average band and
 compare each qualified batter against the recorded opposing pitchers.
 
