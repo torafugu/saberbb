@@ -675,13 +675,16 @@ AIR_STAGE_LABELS = (
     'all_filtered', 'no_air_samples', 'no_catchable_height', 'too_late', 'risk_rejected', 'passed_risk',
 )
 AIR_OUTCOMES = ('hit', 'recorded_outfield_catch', 'other')
+AIR_PROBES = ('fine_probe', 'coarse_probe')
+AIR_FILTER_ARMS = ('current_filters', 'without_direction', 'without_distance', 'without_both')
 
 
 def outfield_candidate_rows(conn, season):
     columns = {row['name'] for row in conn.execute('PRAGMA table_info(player_game_fielding_candidate)')}
     if not columns:
         return ()
-    fields = ('evaluated', 'interception_error_type', 'air_probe_max_margin_sec', 'air_probe_max_margin_time_sec')
+    fields = ('evaluated', 'lane_eligible', 'distance_eligible', 'interception_error_type',
+              'air_probe_max_margin_sec', 'air_probe_max_margin_time_sec')
     fields += tuple(prefix + name for prefix in ('', 'air_probe_', 'air_probe_coarse_')
                     for name in AIR_SAMPLE_FIELDS)
     selected = ', '.join(f'c.{name}' if name in columns else f'NULL AS {name}' for name in fields)
@@ -699,6 +702,20 @@ def air_search_stage(candidate, prefix):
     if any(count is None for count in counts):
         return None
     return 1 + sum(count > 0 for count in counts)
+
+
+def air_filter_opportunities(candidates, stages):
+    """Apply each filter mask to the same set of probe-qualified outfielders."""
+    eligibility = [(c['lane_eligible'], c['distance_eligible']) for c in candidates]
+    if any(lane not in (0, 1) or distance not in (0, 1) for lane, distance in eligibility):
+        return None
+    possible = [(lane, distance) for (lane, distance), stage in zip(eligibility, stages) if stage == 5]
+    return dict(
+        current_filters=any(lane and distance for lane, distance in possible),
+        without_direction=any(distance for _, distance in possible),
+        without_distance=any(lane for lane, _ in possible),
+        without_both=bool(possible),
+    )
 
 
 def classify_outfield_air_play(play, candidates):
@@ -733,9 +750,34 @@ def classify_outfield_air_play(play, candidates):
     return dict(
         game_id=play['game_id'], count_seq=play['count_seq'], result=play['result'],
         stages={key: AIR_STAGE_LABELS[max(stages)] for key, stages in searches.items()},
+        filter_opportunities={key: air_filter_opportunities(candidates, searches[key])
+                              for key in AIR_PROBES if key in searches},
         flags=flags, projected_air_window_end_sec=end_sec, best_fine_margin_sec=margin,
         ball_time_at_best_margin_sec=point_time,
         fielder_needed_sec_at_best_margin=(point_time - margin if observed_number(point_time) else None),
+    )
+
+
+def air_filter_trial_profile(plays, probe):
+    matched = [
+        play['filter_opportunities'][probe]
+        for play in plays
+        if play['filter_opportunities'].get(probe) is not None
+    ]
+    opportunities = {arm: sum(ball[arm] for ball in matched) for arm in AIR_FILTER_ARMS}
+    baseline = opportunities['current_filters']
+    return dict(
+        complete_balls=len(matched),
+        opportunity_balls=opportunities,
+        additional_vs_current={arm: opportunities[arm] - baseline for arm in AIR_FILTER_ARMS[1:]},
+        either_relaxation_adds_opportunity=sum(
+            not ball['current_filters'] and ball['without_direction'] and ball['without_distance']
+            for ball in matched
+        ),
+        both_relaxations_required=sum(
+            ball['without_both'] and not (ball['without_direction'] or ball['without_distance'])
+            for ball in matched
+        ),
     )
 
 
@@ -749,6 +791,7 @@ def air_outcome_profiles(rows):
                 complete_balls=sum(key in play['stages'] for play in plays),
                 deepest_stage_counts=Counter(play['stages'][key] for play in plays if key in play['stages']),
             ) for key in ('normal', 'fine_probe', 'coarse_probe')},
+            filter_trials={probe: air_filter_trial_profile(plays, probe) for probe in AIR_PROBES},
             flags=Counter(flag for play in plays for flag in play['flags']),
             timing={key: summary(play[key] for play in plays) for key in (
                 'projected_air_window_end_sec', 'best_fine_margin_sec', 'ball_time_at_best_margin_sec',
@@ -808,6 +851,10 @@ def outfield_air_audit(conn, season, batter_ids):
             timing='Air window ends at the first saved bounce or wall impact. The probe margin is ball time '
                    'minus fielder needed time, including preparation and travel. The distance is not logged.',
             flags='Flags may overlap. Probe opportunities are geometric and do not guarantee a catch.',
+            filter_trials='Apply the saved direction and distance flags separately to the same probe for every arm. '
+                         'Complete balls have both flags and probe records for all three outfielders. '
+                         'Count a ball once per arm when any eligible outfielder passes the probe. '
+                         'The single-filter gains can overlap. Live errors and catch selection are outside the comparison.',
         ),
         league=air_outcome_profiles(league), comparisons=comparisons,
     )

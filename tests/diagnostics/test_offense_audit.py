@@ -268,12 +268,13 @@ class OffenseAuditTest(unittest.TestCase):
                         air_probe_air_samples,air_probe_height_ok_samples,air_probe_reachable_samples,
                         air_probe_risk_ok_samples,air_probe_max_margin_sec,air_probe_max_margin_time_sec,
                         air_probe_coarse_air_samples,air_probe_coarse_height_ok_samples,
-                        air_probe_coarse_reachable_samples,air_probe_coarse_risk_ok_samples);
+                        air_probe_coarse_reachable_samples,air_probe_coarse_risk_ok_samples,
+                        lane_eligible,distance_eligible);
                     INSERT INTO player_game_fielding_candidate VALUES
-                        (1,1,'LF',0,NULL,NULL,NULL,NULL,NULL,20,5,2,1,.25,3,4,1,0,0),
-                        (1,1,'CF',1,NULL,20,5,0,0,20,5,1,1,.1,2,4,1,0,0),
-                        (1,1,'RF',1,NULL,20,0,0,0,20,0,0,0,NULL,NULL,4,0,0,0),
-                        (1,2,'LF',0,NULL,NULL,NULL,NULL,NULL,20,5,2,1,.25,3,4,1,0,0);
+                        (1,1,'LF',0,NULL,NULL,NULL,NULL,NULL,20,5,2,1,.25,3,4,1,0,0,0,1),
+                        (1,1,'CF',1,NULL,20,5,0,0,20,5,1,1,.1,2,4,1,0,0,1,1),
+                        (1,1,'RF',1,NULL,20,0,0,0,20,0,0,0,NULL,NULL,4,0,0,0,1,1),
+                        (1,2,'LF',0,NULL,NULL,NULL,NULL,NULL,20,5,2,1,.25,3,4,1,0,0,0,1);
                 ''')
                 plays = [
                     (1, 1, 7, 'Double', 40, 15, 12, 'InField'),
@@ -324,6 +325,11 @@ class OffenseAuditTest(unittest.TestCase):
             self.assertEqual(hits['searches']['normal']['deepest_stage_counts'], {'too_late': 1})
             self.assertEqual(hits['searches']['fine_probe']['deepest_stage_counts'], {'passed_risk': 1})
             self.assertEqual(hits['searches']['coarse_probe']['deepest_stage_counts'], {'too_late': 1})
+            trials = hits['filter_trials']['fine_probe']
+            self.assertEqual(trials['complete_balls'], 1)
+            self.assertEqual(trials['opportunity_balls']['current_filters'], 1)
+            self.assertEqual(trials['additional_vs_current']['without_direction'], 0)
+            self.assertEqual(hits['filter_trials']['coarse_probe']['opportunity_balls']['without_both'], 0)
             self.assertEqual(hits['flags'], {
                 'filtered_fielder_passed_fine_probe': 1,
                 'evaluated_fielder_passed_fine_probe_after_normal_failed': 1,
@@ -334,6 +340,32 @@ class OffenseAuditTest(unittest.TestCase):
             self.assertEqual(target['shared_geometry']['target']['hit']['balls'], 2)
             self.assertEqual([play['count_seq'] for play in target['example_hits']], [1])
             self.assertEqual(path.read_bytes(), before)
+
+    def test_outfield_filter_trials_count_each_ball_once_and_track_joint_gains(self):
+        probe = 'fine_probe'
+        plays = []
+        for qualifiers in ([(1, 1), (0, 1)], [(0, 1), (0, 1)], [(1, 0)], [(0, 1), (1, 0)], [(0, 0)], []):
+            eligibility = [*qualifiers, *([(1, 1)] * (3 - len(qualifiers)))]
+            candidates = [dict(lane_eligible=lane, distance_eligible=distance) for lane, distance in eligibility]
+            opportunities = offense_audit.air_filter_opportunities(
+                candidates, [5] * len(qualifiers) + [4] * (3 - len(qualifiers)),
+            )
+            plays.append(dict(filter_opportunities={probe: opportunities}))
+        missing = offense_audit.air_filter_opportunities(
+            [dict(lane_eligible=None, distance_eligible=1)] * 3, [5, 5, 5],
+        )
+        self.assertIsNone(missing)
+        plays.append(dict(filter_opportunities={probe: missing}))
+        profile = offense_audit.air_filter_trial_profile(plays, probe)
+        self.assertEqual(profile['complete_balls'], 6)
+        self.assertEqual(profile['opportunity_balls'], dict(
+            current_filters=1, without_direction=3, without_distance=3, without_both=5,
+        ))
+        self.assertEqual(profile['additional_vs_current'], dict(
+            without_direction=2, without_distance=2, without_both=4,
+        ))
+        self.assertEqual(profile['either_relaxation_adds_opportunity'], 1)
+        self.assertEqual(profile['both_relaxations_required'], 1)
 
     def test_hard_contact_uses_shared_geometry_and_observed_first_base_clocks(self):
         with tempfile.TemporaryDirectory() as folder:
