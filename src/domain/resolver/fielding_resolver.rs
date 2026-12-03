@@ -806,24 +806,31 @@ pub(crate) fn evaluate_defense_play_from(
 }
 
 // Determine whether a fielder is in the ball's trajectory lane (lateral coverage)
-fn is_ball_in_fielder_lane(fielder: &ActiveFielder, ball_angle: f64) -> bool {
+fn is_ball_in_fielder_lane(fielder: &ActiveFielder, ball_angle: f64, extra_deg: f64) -> bool {
     // If the angle difference is within coverage range, the fielder is in the lane
-    (fielder.angle() - ball_angle).abs() <= fielder.info.coverage_angle()
+    (fielder.angle() - ball_angle).abs() <= fielder.info.coverage_angle() + extra_deg
 }
 
 thread_local! {
-    static OUTFIELD_AIR_DIRECTION_TRIAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static OUTFIELD_AIR_DIRECTION_EXTRA_DEG: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
 }
 
 /// Enable the supplemental airborne search for this comparison arm on the current thread.
 pub fn with_outfield_air_direction_trial<T>(enabled: bool, run: impl FnOnce() -> T) -> T {
-    struct Restore(bool);
+    with_outfield_air_direction_expansion(if enabled { f64::INFINITY } else { 0.0 }, run)
+}
+
+/// Widen each side of the direction filter for supplemental airborne searches.
+/// Zero disables them. Positive infinity removes their direction limit.
+pub fn with_outfield_air_direction_expansion<T>(extra_deg: f64, run: impl FnOnce() -> T) -> T {
+    assert!((0.0..=f64::INFINITY).contains(&extra_deg));
+    struct Restore(f64);
     impl Drop for Restore {
         fn drop(&mut self) {
-            OUTFIELD_AIR_DIRECTION_TRIAL.set(self.0);
+            OUTFIELD_AIR_DIRECTION_EXTRA_DEG.set(self.0);
         }
     }
-    let _restore = Restore(OUTFIELD_AIR_DIRECTION_TRIAL.replace(enabled));
+    let _restore = Restore(OUTFIELD_AIR_DIRECTION_EXTRA_DEG.replace(extra_deg));
     run()
 }
 
@@ -839,7 +846,7 @@ pub fn process_fielding<'a>(
     let air_probes = probe_airborne_catches(ball, fielders);
     let coarse_probes = probe_airborne_catches_coarse(ball, fielders);
     for ((fielder, air_probe), coarse_probe) in fielders.iter().zip(air_probes).zip(coarse_probes) {
-        let lane_eligible = is_ball_in_fielder_lane(fielder, ball.angle());
+        let lane_eligible = is_ball_in_fielder_lane(fielder, ball.angle(), 0.0);
         let distance_eligible = fielder.distance() <= ball.distance();
         let mut candidate = FielderCandidateDiagnostics {
             fielder_id: fielder.id,
@@ -872,7 +879,8 @@ pub fn process_fielding<'a>(
 
     // Finish the ordinary search first so its draws and any airborne attempt
     // take precedence. The diagnostic arm only adds pre-impact interceptions.
-    if OUTFIELD_AIR_DIRECTION_TRIAL.get()
+    let extra_deg = OUTFIELD_AIR_DIRECTION_EXTRA_DEG.get();
+    if extra_deg > 0.0
         && matches!(ball.outbound_result, OutboundResult::InField | OutboundResult::GroundRuleDouble)
         && !candidate_diagnostics.iter().any(|candidate| {
             candidate.search.is_some_and(|search| search.risk_ok_samples > 0)
@@ -882,6 +890,7 @@ pub fn process_fielding<'a>(
             if fielder.position.is_outfielder()
                 && !candidate.lane_eligible
                 && candidate.distance_eligible
+                && (extra_deg.is_infinite() || is_ball_in_fielder_lane(fielder, ball.angle(), extra_deg))
                 && candidate.air_probe.is_some_and(|probe| probe.risk_ok_samples > 0)
                 && let Some(interception) = evaluate_airborne_interception(rng, ball, fielder)
             {
@@ -1552,6 +1561,31 @@ mod tests {
     }
 
     #[test]
+    fn outfield_air_direction_sweep_respects_the_extra_angle_on_both_sides() {
+        let fielders = [fielder(Position::LF, 80.0, -26.0)];
+        let fielder = &fielders[0];
+        for side in [-1.0, 1.0] {
+            let angle = fielder.angle() + side * (fielder.info.coverage_angle() + 6.0);
+            let mut fly = ball(TrajectoryType::Fly, 100.0, angle, 6.0, 30.0, 40.0);
+            fly.first_bounce_time = Some(4.0);
+            fly.first_bounce_position = Some(PolarPosition::new(75.0, -13.867));
+            fly.max_height = 20.0;
+            for (extra_deg, expected) in [
+                (0.0, CatchType::FinalPickup),
+                (5.0, CatchType::FinalPickup),
+                (10.0, CatchType::DirectFly),
+                (f64::INFINITY, CatchType::DirectFly),
+            ] {
+                let result = with_outfield_air_direction_expansion(extra_deg, || {
+                    process_fielding(&mut *fixed_rng(), &fielders, &fly).unwrap()
+                });
+                assert_eq!(result.result().catch_type, expected);
+                assert!(!result.candidate_diagnostics[0].lane_eligible);
+            }
+        }
+    }
+
+    #[test]
     fn airborne_only_search_stops_at_bounce_or_fence() {
         let fielder = fielder(Position::LF, 80.0, -26.0);
         for (bounce, fence) in [(Some(0.10), Some(4.0)), (Some(4.0), Some(0.10))] {
@@ -1573,7 +1607,7 @@ mod tests {
         for (fielder, diagnostics) in fielders.iter().zip(&result.candidate_diagnostics) {
             assert_eq!(diagnostics.fielder_position, fielder.position);
             assert_eq!(diagnostics.fielder_id, fielder.id);
-            assert_eq!(diagnostics.lane_eligible, is_ball_in_fielder_lane(fielder, grounder.angle()));
+            assert_eq!(diagnostics.lane_eligible, is_ball_in_fielder_lane(fielder, grounder.angle(), 0.0));
             assert_eq!(diagnostics.distance_eligible, fielder.distance() <= grounder.distance());
             assert_eq!(diagnostics.search.is_some(),
                 diagnostics.lane_eligible && diagnostics.distance_eligible);
@@ -1652,11 +1686,11 @@ mod tests {
         let shortstop = fielder(Position::SS, 30.0, -7.5);
         let left_fielder = fielder(Position::LF, 80.0, -8.0);
 
-        assert!(is_ball_in_fielder_lane(&pitcher, 4.0));
-        assert!(!is_ball_in_fielder_lane(&pitcher, 4.1));
-        assert!(is_ball_in_fielder_lane(&shortstop, 0.0));
-        assert!(is_ball_in_fielder_lane(&left_fielder, 0.0));
-        assert!(!is_ball_in_fielder_lane(&left_fielder, 0.1));
+        assert!(is_ball_in_fielder_lane(&pitcher, 4.0, 0.0));
+        assert!(!is_ball_in_fielder_lane(&pitcher, 4.1, 0.0));
+        assert!(is_ball_in_fielder_lane(&shortstop, 0.0, 0.0));
+        assert!(is_ball_in_fielder_lane(&left_fielder, 0.0, 0.0));
+        assert!(!is_ball_in_fielder_lane(&left_fielder, 0.1, 0.0));
     }
 
     #[test]

@@ -626,6 +626,20 @@ direction-excluded outfielders. As in the other scheduled-game comparisons,
 the batting totals count sacrifice-fly outs as at-bats. Use
 `--seeds 7,42,20261108` to aggregate three replications.
 
+Add `--outfield-air-direction-sweep` to compare the usual direction limit,
+5° and 10° added to each side, and unlimited directions. The extra angle
+only applies to the supplemental airborne search. Its distance and
+flight-event limits are the same in all three trial arms.
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds "7,42,20261108" --outfield-air-direction-comparison --outfield-air-direction-sweep --outfield-air-direction-batter-id 627 > outfield_air_direction_sweep_2026.json
+```
+
+The four arms report `outfield_air_direction_extra_deg` as 0, 5, 10, or
+`null` for unlimited directions. Compare `ba`, `babip`, and
+`doubles_per_pa` in `arms[].pooled.league`, alongside the extra catches
+and the per-seed results.
+
 Add `--pitcher-matchups` to count qualified batters by batting-average band and
 compare each qualified batter against the recorded opposing pitchers.
 
