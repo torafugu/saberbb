@@ -10,6 +10,7 @@ import sqlite3
 
 from contact_ev_audit import contact_ev_report
 from diagnostic_db import db_from_env
+from pitch_control_audit import saved_pitch_outcome
 
 AB_RESULTS = ('Single', 'Double', 'Triple', 'HomeRun', 'Strikeout', 'Out', 'FieldersChoice', 'ReachedOnError', 'DoublePlay')
 PA_RESULTS = AB_RESULTS + ('Walk', 'HitByPitch')
@@ -19,7 +20,8 @@ PA_SQL = ','.join("'" + value + "'" for value in PA_RESULTS)
 
 def audit(path, season=None, limit=10, extra_base=False, *, batter_id=None, batter_line=None,
           league_batting=False, hard_contact=False, pitcher_matchups=False, babip_contact_mix=False,
-          batted_balls=False, contact_ev=None, outfield_hit_batter_id=None, outfield_air_batter_ids=()):
+          batted_balls=False, contact_ev=None, outfield_hit_batter_id=None, outfield_air_batter_ids=(),
+          two_strike=False, two_strike_batter_ids=()):
     """Never create, rebuild, or modify the supplied database or its caches."""
     if batted_balls and (league_batting or extra_base or (batter_id is None and batter_line is None)):
         raise ValueError('--batted-balls requires --batter-id or --batter-line')
@@ -39,6 +41,8 @@ def audit(path, season=None, limit=10, extra_base=False, *, batter_id=None, batt
             raise ValueError('--pitcher-matchups requires --league-batting')
         if babip_contact_mix and not league_batting:
             raise ValueError('--babip-contact-mix requires --league-batting')
+        if (two_strike or two_strike_batter_ids) and not league_batting:
+            raise ValueError('--two-strike and --two-strike-batter-id require --league-batting')
         if outfield_hit_batter_id is not None and not league_batting:
             raise ValueError('--outfield-hit-batter-id requires --league-batting')
         if outfield_air_batter_ids and not league_batting:
@@ -48,6 +52,9 @@ def audit(path, season=None, limit=10, extra_base=False, *, batter_id=None, batt
                 conn, season, limit, pitcher_matchups=pitcher_matchups,
                 babip_contact_mix=babip_contact_mix,
             )
+            if two_strike or two_strike_batter_ids:
+                ids = two_strike_batter_ids or [line['player']['id'] for line in report['top_qualified']]
+                report['two_strike'] = two_strike_audit(conn, report['scope']['season'], ids)
             if hard_contact:
                 top_ids = {line['player']['id'] for line in report['top_qualified']}
                 report['hard_contact'] = hard_contact_audit(conn, report['scope']['season'], top_ids)
@@ -306,6 +313,115 @@ def league_batting_audit(conn, season, limit, *, pitcher_matchups=False, babip_c
     if babip_contact_mix:
         report['babip_contact_mix'] = babip_contact_mix_report(qualified, babip_cells)
     return report
+
+
+def two_strike_pitch_line(counts):
+    pitches = counts.total()
+    misses = counts['swinging_strike'] + counts['swinging_strikeout']
+    swings = misses + counts['foul'] + counts['fair_contact']
+    classified = pitches - counts['strikeout_unknown_swing'] - counts['unrecorded_or_other']
+    return dict(
+        pitches=pitches, outcomes=dict(sorted(counts.items())), known_swings=swings,
+        swing_classified_pitches=classified, swing_rate=rate(swings, classified),
+        whiff_per_known_swing=rate(misses, swings),
+        foul_per_known_swing=rate(counts['foul'], swings),
+        fair_contact_per_known_swing=rate(counts['fair_contact'], swings),
+    )
+
+
+def two_strike_line(pa_counts, pitch_counts):
+    pa = pa_counts['plate_appearances']
+    covered = pa - pa_counts['unknown_count_pa']
+    reached = pa_counts['two_strike_pa']
+    overall, by_balls, by_zone = Counter(), defaultdict(Counter), defaultdict(Counter)
+    for (balls, zone, outcome), n in pitch_counts.items():
+        overall[outcome] += n
+        by_balls[balls][outcome] += n
+        by_zone[zone][outcome] += n
+    return dict(
+        plate_appearances=pa, pa_with_known_count=covered, two_strike_pa=reached,
+        two_strike_reach_rate=rate(reached, covered), strikeouts=pa_counts['strikeouts'],
+        two_strike_strikeouts=pa_counts['two_strike_strikeouts'],
+        strikeout_per_two_strike_pa=rate(pa_counts['two_strike_strikeouts'], reached),
+        strikeout_per_pa=rate(pa_counts['strikeouts'], pa),
+        two_strike_pitches=two_strike_pitch_line(overall),
+        by_count={f'{balls}-2': two_strike_pitch_line(by_balls[balls]) for balls in range(4)},
+        by_zone={zone: two_strike_pitch_line(by_zone[zone]) for zone in ('in_zone', 'out_of_zone', 'unknown')},
+    )
+
+
+def two_strike_audit(conn, season, batter_ids):
+    selected = dict.fromkeys(batter_ids)
+    pa_by_batter, pitches_by_batter = defaultdict(Counter), defaultdict(Counter)
+    columns = {row['name'] for row in conn.execute('PRAGMA table_info(player_game_batting)')}
+    swung_column = 'b.decision_swung' if 'decision_swung' in columns else 'NULL'
+    for row in conn.execute(f'''
+        WITH completed AS (
+            SELECT g.id FROM game g WHERE g.season=? AND {COMPLETED_REGULAR_SQL}
+        ), counts AS (
+            SELECT c.game_id, c.seq, c.ball,
+                   LAG(c.ball, 1, 0) OVER half AS before_balls,
+                   LAG(c.strike, 1, 0) OVER half AS before_strikes
+            FROM count c JOIN completed g ON g.id=c.game_id
+            WINDOW half AS (PARTITION BY c.game_id,c.inning_seq,c.inning_tb ORDER BY c.seq)
+        )
+        SELECT b.batter_id, b.result, b.adjusted_contact_type, {swung_column} AS swung,
+               c.before_balls, c.before_strikes, c.ball, p.actual_location_x, p.actual_location_y
+        FROM player_game_batting b JOIN completed g ON g.id=b.game_id
+        LEFT JOIN counts c ON c.game_id=b.game_id AND c.seq=b.count_seq
+        LEFT JOIN player_game_pitching p ON p.game_id=b.game_id AND p.count_seq=b.count_seq
+        WHERE b.result NOT IN ('BalkNoStop', 'BalkInterruptedDelivery')
+    ''', (season,)):
+        pid, result, strikes = row['batter_id'], row['result'], row['before_strikes']
+        if result in PA_RESULTS:
+            counts = pa_by_batter[pid]
+            counts['plate_appearances'] += 1
+            counts['unknown_count_pa'] += strikes is None
+            counts['two_strike_pa'] += strikes == 2
+            counts['strikeouts'] += result == 'Strikeout'
+            counts['two_strike_strikeouts'] += strikes == 2 and result == 'Strikeout'
+        if strikes != 2:
+            continue
+        swung = row['swung']
+        if result == 'Strikeout' and swung is None:
+            swung = {'Take': False, 'SwungAndMiss': True}.get(row['adjusted_contact_type'])
+        balls = row['before_balls']
+        result_type = saved_pitch_outcome(result, swung, row['ball'] > balls)
+        x, y = row['actual_location_x'], row['actual_location_y']
+        zone = 'unknown'
+        if observed_number(x) and observed_number(y):
+            zone = 'in_zone' if abs(x) <= 1 and abs(y) <= 1 else 'out_of_zone'
+        pitches_by_batter[pid][balls, zone, result_type] += 1
+
+    missing = [pid for pid in selected if pid not in pa_by_batter]
+    if missing:
+        raise ValueError(f'no completed plate appearances in {season} for batter IDs {missing}')
+    players = {row['id']: dict(row) for row in conn.execute(
+        'SELECT id, team_id, first_name, last_name FROM player_info'
+    )}
+    league_pa, league_pitches = Counter(), Counter()
+    other_pa, other_pitches = Counter(), Counter()
+    for pid in pa_by_batter.keys() | pitches_by_batter.keys():
+        league_pa.update(pa_by_batter[pid])
+        league_pitches.update(pitches_by_batter[pid])
+        if pid not in selected:
+            other_pa.update(pa_by_batter[pid])
+            other_pitches.update(pitches_by_batter[pid])
+    return dict(
+        definitions=dict(
+            reached='Completed PA with two strikes before the terminal delivery. PA without a saved count are excluded from the reach-rate denominator.',
+            pitches='All saved batting pitches thrown with two strikes, including pitches from incomplete PA. Balks are excluded.',
+            count='The previous saved count in the same half inning gives the pre-pitch count.',
+            swings='Use saved decisions for strikeouts and fall back to recorded Take/SwungAndMiss. Unknown outcomes are excluded from known-swing rates.',
+            zones='Use the saved normalized pitch location. Both absolute coordinates at most 1 are in-zone.',
+        ),
+        league=two_strike_line(league_pa, league_pitches),
+        other_batters=two_strike_line(other_pa, other_pitches),
+        batters=[
+            dict(player=players.get(pid, {'id': pid}), **two_strike_line(pa_by_batter[pid], pitches_by_batter[pid]))
+            for pid in selected
+        ],
+    )
 
 
 BABIP_EV_EDGES = (30, 40, 45, 47.5, 50)
@@ -1401,6 +1517,10 @@ def main():
                         help='With --league-batting, split batting by opposing pitcher cohort and report league pitching workload')
     parser.add_argument('--babip-contact-mix', action='store_true',
                         help='With --league-batting, compare each qualified batter with others in the same EV/VLA bands')
+    parser.add_argument('--two-strike', action='store_true',
+                        help='With --league-batting, audit how often batting leaders reach two strikes and what follows')
+    parser.add_argument('--two-strike-batter-id', type=int, action='append', default=[],
+                        help='With --league-batting, audit this batter instead of the default leaders. Repeat for more batters.')
     parser.add_argument('--outfield-hit-batter-id', type=int,
                         help='With --league-batting, compare a batter’s hit and double rates on matched balls in play')
     parser.add_argument('--outfield-air-batter-id', type=int, action='append', default=[],
@@ -1429,6 +1549,8 @@ def main():
         parser.error('--pitcher-matchups requires --league-batting')
     if options.babip_contact_mix and not options.league_batting:
         parser.error('--babip-contact-mix requires --league-batting')
+    if (options.two_strike or options.two_strike_batter_id) and not options.league_batting:
+        parser.error('--two-strike and --two-strike-batter-id require --league-batting')
     if options.outfield_hit_batter_id is not None and not options.league_batting:
         parser.error('--outfield-hit-batter-id requires --league-batting')
     if options.outfield_air_batter_id and not options.league_batting:
@@ -1440,7 +1562,8 @@ def main():
                        pitcher_matchups=options.pitcher_matchups, babip_contact_mix=options.babip_contact_mix,
                        batted_balls=options.batted_balls, contact_ev=options.contact_ev,
                        outfield_hit_batter_id=options.outfield_hit_batter_id,
-                       outfield_air_batter_ids=options.outfield_air_batter_id)
+                       outfield_air_batter_ids=options.outfield_air_batter_id,
+                       two_strike=options.two_strike, two_strike_batter_ids=options.two_strike_batter_id)
     except (ValueError, sqlite3.Error) as exc:
         parser.exit(1, f'offense audit failed: {exc}\n')
     print(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))

@@ -174,6 +174,20 @@ caches. Normal game results still use `calculate_batted_ball_with_metrics`; the
 Intent execution/contact/collision response path is diagnostic shadow data and
 does not yet replace that live result calculation.
 
+To see whether batting leaders avoid reaching two strikes or make more contact
+afterward, run the two-strike audit against the same completed season:
+
+```sh
+python tools/diagnostics/offense_audit.py --season 2026 --league-batting --two-strike-batter-id 584 --two-strike-batter-id 521 --two-strike-batter-id 621 --two-strike-batter-id 616 --two-strike-batter-id 627 > two_strike_2026.json
+```
+
+Use `--two-strike --top 10` in place of the IDs to select the qualified batting
+leaders. Compare `two_strike_reach_rate` and `strikeout_per_two_strike_pa` with
+`other_batters`. Use the pitch outcomes, `by_count`, and `by_zone` to examine
+swinging and called strikeouts, fouls, and fair contact. Pitch totals can include
+part of an unfinished plate appearance, while reach rates use completed plate
+appearances with a recorded count.
+
 To investigate a specific outlier, select the displayed PA and HR or supply
 `--batter-id ID`. Omit `--season` when matching the career batting screen.
 
