@@ -363,6 +363,13 @@ struct Args {
     /// Compare the current direction filter, +5°, +10°, and unrestricted supplemental searches.
     #[arg(long, requires = "outfield_air_direction_comparison")]
     outfield_air_direction_sweep: bool,
+    /// Compare the current direction filter and supplemental searches widened by 1°, 2°, 3°, and 5° per side.
+    #[arg(
+        long,
+        requires = "outfield_air_direction_comparison",
+        conflicts_with = "outfield_air_direction_sweep"
+    )]
+    outfield_air_direction_small_angle_sweep: bool,
     /// Include this batter's batting and launches in the league-wide comparison.
     #[arg(long, requires = "outfield_air_direction_comparison")]
     outfield_air_direction_batter_id: Option<i64>,
@@ -2486,17 +2493,23 @@ mod tests {
         assert_eq!(c.json()["ba"], 0.5);
     }
     #[test]
-    fn outfield_air_direction_sweep_requires_the_comparison() {
+    fn outfield_air_direction_sweeps_require_the_comparison_and_are_exclusive() {
         let base = ["check", "--season", "2026"];
         let comparison = "--outfield-air-direction-comparison";
         let sweep = "--outfield-air-direction-sweep";
+        let small_angles = "--outfield-air-direction-small-angle-sweep";
         assert!(Args::try_parse_from(base.into_iter().chain([sweep])).is_err());
+        assert!(Args::try_parse_from(base.into_iter().chain([small_angles])).is_err());
         assert!(!Args::try_parse_from(base.into_iter().chain([comparison]))
             .unwrap()
             .outfield_air_direction_sweep);
         assert!(Args::try_parse_from(base.into_iter().chain([comparison, sweep]))
             .unwrap()
             .outfield_air_direction_sweep);
+        assert!(Args::try_parse_from(base.into_iter().chain([comparison, small_angles]))
+            .unwrap()
+            .outfield_air_direction_small_angle_sweep);
+        assert!(Args::try_parse_from(base.into_iter().chain([comparison, sweep, small_angles])).is_err());
     }
 
     #[test]

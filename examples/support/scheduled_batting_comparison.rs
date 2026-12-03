@@ -174,7 +174,9 @@ pub(super) fn run(
         ),
         Comparison::OutfieldAirDirection => (
             args.outfield_air_direction_batter_id,
-            if args.outfield_air_direction_sweep {
+            if args.outfield_air_direction_small_angle_sweep {
+                &[0.0, 1.0, 2.0, 3.0, 5.0]
+            } else if args.outfield_air_direction_sweep {
                 &[0.0, 5.0, 10.0, f64::INFINITY]
             } else {
                 &[0.0, f64::INFINITY]
@@ -259,7 +261,9 @@ pub(super) fn run(
             "pooled": pooled.report(batter_id),
             "reports": reports,
         });
-        if matches!(comparison, Comparison::OutfieldAirDirection) && args.outfield_air_direction_sweep {
+        if matches!(comparison, Comparison::OutfieldAirDirection)
+            && (args.outfield_air_direction_sweep || args.outfield_air_direction_small_angle_sweep)
+        {
             arm["outfield_air_direction_extra_deg"] = json!(factor.is_finite().then_some(factor));
         }
         arms.push(arm);
