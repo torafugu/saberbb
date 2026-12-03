@@ -360,6 +360,9 @@ struct Args {
         "infield_opportunity_diagnostics", "outfield_advance_diagnostics", "no_bounce_catch_diagnostics"
     ])]
     outfield_air_direction_comparison: bool,
+    /// Compare the current direction filter, +5°, +10°, and unrestricted supplemental searches.
+    #[arg(long, requires = "outfield_air_direction_comparison")]
+    outfield_air_direction_sweep: bool,
     /// Include this batter's batting and launches in the league-wide comparison.
     #[arg(long, requires = "outfield_air_direction_comparison")]
     outfield_air_direction_batter_id: Option<i64>,
@@ -2482,6 +2485,20 @@ mod tests {
         assert_eq!((c.pitches, c.pa, c.ab, c.hr, c.strikeouts), (6, 3, 2, 1, 1));
         assert_eq!(c.json()["ba"], 0.5);
     }
+    #[test]
+    fn outfield_air_direction_sweep_requires_the_comparison() {
+        let base = ["check", "--season", "2026"];
+        let comparison = "--outfield-air-direction-comparison";
+        let sweep = "--outfield-air-direction-sweep";
+        assert!(Args::try_parse_from(base.into_iter().chain([sweep])).is_err());
+        assert!(!Args::try_parse_from(base.into_iter().chain([comparison]))
+            .unwrap()
+            .outfield_air_direction_sweep);
+        assert!(Args::try_parse_from(base.into_iter().chain([comparison, sweep]))
+            .unwrap()
+            .outfield_air_direction_sweep);
+    }
+
     #[test]
     fn batting_rates_use_their_own_denominators() {
         let empty = Counts::default().json();

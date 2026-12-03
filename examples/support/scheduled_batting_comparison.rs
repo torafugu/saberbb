@@ -13,7 +13,7 @@ use saberbb::{
                 SCHEDULED_BAT_TRANSFER_SCALE, with_bat_control_correction_trial, with_bat_transfer_trial,
             },
             fielding_physics::CatchType,
-            fielding_resolver::with_outfield_air_direction_trial,
+            fielding_resolver::with_outfield_air_direction_expansion,
         },
         shared::{
             game::{BattingResult, GameResult},
@@ -38,7 +38,7 @@ impl Comparison {
         match self {
             Self::BatControlCorrection => with_bat_control_correction_trial(factor, run),
             Self::BatTransfer => with_bat_transfer_trial(factor, run),
-            Self::OutfieldAirDirection => with_outfield_air_direction_trial(factor == 1.0, run),
+            Self::OutfieldAirDirection => with_outfield_air_direction_expansion(factor, run),
         }
     }
 }
@@ -128,8 +128,11 @@ struct Summary {
 
 impl Summary {
     fn report(&self, batter_id: Option<i64>) -> Value {
+        let mut league = self.league.json();
+        league["doubles_per_pa"] = json!((self.league.pa > 0)
+            .then(|| self.league.double as f64 / self.league.pa as f64));
         json!({
-            "league": self.league.json(),
+            "league": league,
             "league_launches": self.league_launches,
             "league_fielding": self.fielding,
             "selected_batter": batter_id.map(|id| json!({
@@ -171,9 +174,13 @@ pub(super) fn run(
         ),
         Comparison::OutfieldAirDirection => (
             args.outfield_air_direction_batter_id,
-            &[0.0, 1.0],
+            if args.outfield_air_direction_sweep {
+                &[0.0, 5.0, 10.0, f64::INFINITY]
+            } else {
+                &[0.0, f64::INFINITY]
+            },
             "outfield_air_direction_trial",
-            "When the ordinary search finds no airborne attempt, the trial admits direction-excluded outfielders that pass the distance filter to the pre-impact search.",
+            "When the ordinary search finds no airborne attempt, the trial admits direction-excluded outfielders that pass the distance filter to the pre-impact search. The sweep widens each side of the usual direction range by the recorded angle. A null angle allows all directions.",
         ),
     };
     if let Some(id) = batter_id {
@@ -192,6 +199,15 @@ pub(super) fn run(
     let power_median = roster_swing_power_median(repo.load_season_roster_swing_powers(args.season)?)?;
     let mut arms = Vec::new();
     for &factor in factors {
+        let label = if matches!(comparison, Comparison::OutfieldAirDirection) {
+            if factor.is_infinite() {
+                "outfield direction unrestricted".to_owned()
+            } else {
+                format!("outfield direction extra angle {factor} deg")
+            }
+        } else {
+            format!("{factor_key}={factor}")
+        };
         let mut pooled = Summary::default();
         let mut reports = Vec::new();
         for &seed in &args.seeds {
@@ -210,10 +226,7 @@ pub(super) fn run(
                     )
                 })
                 .with_context(|| {
-                    format!(
-                        "{factor_key}={factor}, seed {seed}, game {}",
-                        game.id
-                    )
+                    format!("{label}, seed {seed}, game {}", game.id)
                 })?;
                 accumulate(&mut summary.league, &mut teams, &mut players, game, &result)?;
                 summary.fielding.observe(&result);
@@ -232,20 +245,24 @@ pub(super) fn run(
             reports.push(report);
             pooled.merge(summary);
             eprintln!(
-                "{factor_key}={factor}, seed {seed}: {} games complete",
+                "{label}, seed {seed}: {} games complete",
                 games.len()
             );
         }
         let value = if matches!(comparison, Comparison::OutfieldAirDirection) {
-            json!(factor == 1.0)
+            json!(factor > 0.0)
         } else {
             json!(factor)
         };
-        arms.push(json!({
+        let mut arm = json!({
             (factor_key): value,
             "pooled": pooled.report(batter_id),
             "reports": reports,
-        }));
+        });
+        if matches!(comparison, Comparison::OutfieldAirDirection) && args.outfield_air_direction_sweep {
+            arm["outfield_air_direction_extra_deg"] = json!(factor.is_finite().then_some(factor));
+        }
+        arms.push(arm);
     }
     Ok(json!({
         "season": args.season,
