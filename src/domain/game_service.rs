@@ -7,6 +7,7 @@ use crate::domain::resolver::batting_resolver::{
     SwingExecutionModel, with_collision_power_trial, with_scheduled_bat_transfer,
     with_swing_execution_model,
 };
+use crate::domain::resolver::fielding_resolver::with_scheduled_outfield_air_direction;
 use crate::domain::resolver::pitching_resolver::PitchLocationSettings;
 use crate::domain::seeded_diagnostic::derived_seed;
 use crate::domain::shared::game::{GameResult, GameSchedule, TB};
@@ -158,7 +159,11 @@ impl ScheduledGameSimulation {
         with_collision_power_trial(
             roster_power_median,
             LIVE_COLLISION_POWER_RETAINED_FRACTION,
-            || with_scheduled_bat_transfer(|| self.edge_scale.with(simulate)),
+            || {
+                with_scheduled_bat_transfer(|| {
+                    with_scheduled_outfield_air_direction(|| self.edge_scale.with(simulate))
+                })
+            },
         )
     }
 }

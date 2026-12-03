@@ -612,9 +612,11 @@ cargo run --locked --release --example offense_season_check -- --season 2026 --g
 ```
 
 Both arms share the regular-game schedule, source pregame history,
-random seeds, and the scheduled bat transfer scale of 0.98. The trial
-keeps the distance filter. It adds an airborne search for direction-excluded
-outfielders when the ordinary search produced no airborne attempt.
+random seeds, and the scheduled bat transfer scale of 0.98. Scheduled
+games use a 2° expansion on each side by default. The comparison arms
+explicitly select their own angles. The supplemental search keeps the
+distance filter and considers direction-excluded outfielders when the
+ordinary search produced no airborne attempt.
 The search ends at the first bounce or fence impact. Catch errors,
 selection timing, and pickup handling use the regular game logic.
 Game outcomes can diverge within each game. The source database is read-only.
@@ -648,6 +650,10 @@ distance filter, and flight-event limits.
 ```sh
 cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds "7,42,20261108" --outfield-air-direction-comparison --outfield-air-direction-small-angle-sweep --outfield-air-direction-batter-id 627 > outfield_air_direction_small_angle_2026.json
 ```
+
+The 2° arm in this 2026 comparison reduced league batting average from
+.311 to .295 and BABIP from .470 to .444. Doubles per plate appearance
+went from 7.93% to 6.72%, compared with 6.17% in the 5° arm.
 
 Add `--pitcher-matchups` to count qualified batters by batting-average band and
 compare each qualified batter against the recorded opposing pitchers.

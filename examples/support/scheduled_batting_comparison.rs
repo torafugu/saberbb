@@ -13,7 +13,9 @@ use saberbb::{
                 SCHEDULED_BAT_TRANSFER_SCALE, with_bat_control_correction_trial, with_bat_transfer_trial,
             },
             fielding_physics::CatchType,
-            fielding_resolver::with_outfield_air_direction_expansion,
+            fielding_resolver::{
+                SCHEDULED_OUTFIELD_AIR_DIRECTION_EXTRA_DEG, with_outfield_air_direction_expansion,
+            },
         },
         shared::{
             game::{BattingResult, GameResult},
@@ -277,6 +279,7 @@ pub(super) fn run(
         "roster_swing_power_median": power_median,
         "collision_power_retained_fraction": LIVE_COLLISION_POWER_RETAINED_FRACTION,
         "scheduled_bat_transfer_scale": SCHEDULED_BAT_TRANSFER_SCALE,
+        "scheduled_outfield_air_direction_extra_deg": SCHEDULED_OUTFIELD_AIR_DIRECTION_EXTRA_DEG,
         "definition": format!(
             "Reuse the same regular-season games, diagnostic seeds and saved pregame history. \
              {intervention} A full game follows its own outcomes. Subsequent games use source DB history. \

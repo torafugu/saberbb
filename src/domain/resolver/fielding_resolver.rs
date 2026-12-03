@@ -811,8 +811,12 @@ fn is_ball_in_fielder_lane(fielder: &ActiveFielder, ball_angle: f64, extra_deg: 
     (fielder.angle() - ball_angle).abs() <= fielder.info.coverage_angle() + extra_deg
 }
 
+/// Degrees added to each side of the supplemental outfield search in scheduled games.
+pub const SCHEDULED_OUTFIELD_AIR_DIRECTION_EXTRA_DEG: f64 = 2.0;
+
 thread_local! {
-    static OUTFIELD_AIR_DIRECTION_EXTRA_DEG: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+    static OUTFIELD_AIR_DIRECTION_EXTRA_DEG: std::cell::Cell<Option<f64>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Enable the supplemental airborne search for this comparison arm on the current thread.
@@ -824,14 +828,21 @@ pub fn with_outfield_air_direction_trial<T>(enabled: bool, run: impl FnOnce() ->
 /// Zero disables them. Positive infinity removes their direction limit.
 pub fn with_outfield_air_direction_expansion<T>(extra_deg: f64, run: impl FnOnce() -> T) -> T {
     assert!((0.0..=f64::INFINITY).contains(&extra_deg));
-    struct Restore(f64);
+    struct Restore(Option<f64>);
     impl Drop for Restore {
         fn drop(&mut self) {
             OUTFIELD_AIR_DIRECTION_EXTRA_DEG.set(self.0);
         }
     }
-    let _restore = Restore(OUTFIELD_AIR_DIRECTION_EXTRA_DEG.replace(extra_deg));
+    let _restore = Restore(OUTFIELD_AIR_DIRECTION_EXTRA_DEG.replace(Some(extra_deg)));
     run()
+}
+
+pub(crate) fn with_scheduled_outfield_air_direction<T>(run: impl FnOnce() -> T) -> T {
+    let extra_deg = OUTFIELD_AIR_DIRECTION_EXTRA_DEG
+        .get()
+        .unwrap_or(SCHEDULED_OUTFIELD_AIR_DIRECTION_EXTRA_DEG);
+    with_outfield_air_direction_expansion(extra_deg, run)
 }
 
 // Evaluate fielders on the trajectory lane from front to back (revised over-the-head version)
@@ -879,7 +890,7 @@ pub fn process_fielding<'a>(
 
     // Finish the ordinary search first so its draws and any airborne attempt
     // take precedence. The diagnostic arm only adds pre-impact interceptions.
-    let extra_deg = OUTFIELD_AIR_DIRECTION_EXTRA_DEG.get();
+    let extra_deg = OUTFIELD_AIR_DIRECTION_EXTRA_DEG.get().unwrap_or(0.0);
     if extra_deg > 0.0
         && matches!(ball.outbound_result, OutboundResult::InField | OutboundResult::GroundRuleDouble)
         && !candidate_diagnostics.iter().any(|candidate| {
@@ -1582,6 +1593,35 @@ mod tests {
                 assert_eq!(result.result().catch_type, expected);
                 assert!(!result.candidate_diagnostics[0].lane_eligible);
             }
+        }
+    }
+
+    #[test]
+    fn scheduled_outfield_air_direction_adds_two_degrees_and_preserves_explicit_trials() {
+        let fielders = [fielder(Position::LF, 80.0, -26.0)];
+        let fielder = &fielders[0];
+        for (gap, expected) in [(1.0, CatchType::DirectFly), (3.0, CatchType::FinalPickup)] {
+            let angle = fielder.angle() + fielder.info.coverage_angle() + gap;
+            let mut fly = ball(TrajectoryType::Fly, 100.0, angle, 6.0, 30.0, 40.0);
+            fly.first_bounce_time = Some(4.0);
+            fly.first_bounce_position = Some(PolarPosition::new(75.0, -13.867));
+            fly.max_height = 20.0;
+            let play = || process_fielding(&mut *fixed_rng(), &fielders, &fly).unwrap();
+
+            let scheduled = with_scheduled_outfield_air_direction(&play);
+            assert_eq!(scheduled.result().catch_type, expected);
+            assert!(!scheduled.candidate_diagnostics[0].lane_eligible);
+            assert!(scheduled.candidate_diagnostics[0].search.is_none());
+
+            let control = with_outfield_air_direction_expansion(0.0, || {
+                with_scheduled_outfield_air_direction(&play)
+            });
+            assert_eq!(control.result().catch_type, CatchType::FinalPickup);
+            let unrestricted = with_outfield_air_direction_trial(true, || {
+                with_scheduled_outfield_air_direction(&play)
+            });
+            assert_eq!(unrestricted.result().catch_type, CatchType::DirectFly);
+            assert_eq!(play().result().catch_type, CatchType::FinalPickup);
         }
     }
 
