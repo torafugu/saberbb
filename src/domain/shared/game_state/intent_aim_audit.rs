@@ -2,8 +2,9 @@ use super::{ActiveFielder, DEFAULT_LINE_DRIVE_LIFT_OFFSET_MM, GameError, GameSta
 use crate::domain::{
     resolver::{
         batting_resolver::{
-            BattingFactor, ContactProtectionTrial, SwingExecutionError, adapt_to_pitch,
+            BattingFactor, ContactProtectionTrial, SwingExecutionError, adapt_to_pitch_at_count,
             swing_execution_geometry, vertical_contact_ranges_at_x,
+            with_two_strike_bat_control_correction_trial,
         },
         fielding_physics::FieldPlayPlayResult,
         pitching_resolver::{PitchDisplacement, StrikeZoneDimensions, calculate_location_bias},
@@ -70,6 +71,7 @@ enum Trial {
     ContactFirstSpeed(f64),
     LengthLoss(f64),
     BatControl(f64),
+    TwoStrikeBatControlCorrection(f64),
     AttackAngle(f64),
     LineDriveAttackTiming(LineDriveAttackTimingTrial),
     TimingGeometry(PitchBatTimingTrial),
@@ -100,6 +102,7 @@ struct ReplayInputs {
     use_path_mismatch: bool,
     vertical_bat_control_delta: f64,
     bat_control_delta: f64,
+    two_strike_bat_control_retention: Option<f64>,
     downward_timing_height_scale: f64,
     predicted_contact_correction: bool,
 }
@@ -114,6 +117,7 @@ impl Trial {
             use_path_mismatch: false,
             vertical_bat_control_delta: 0.0,
             bat_control_delta: 0.0,
+            two_strike_bat_control_retention: None,
             downward_timing_height_scale: 1.0,
             predicted_contact_correction: false,
         };
@@ -131,6 +135,9 @@ impl Trial {
             Self::ContactFirstSpeed(_) => {}
             Self::LengthLoss(loss) => inputs.length_loss = Some(loss),
             Self::BatControl(delta) => inputs.bat_control_delta = delta,
+            Self::TwoStrikeBatControlCorrection(retained) => {
+                inputs.two_strike_bat_control_retention = Some(retained);
+            }
             Self::AttackAngle(delta) => inputs.attack_delta_deg = delta,
             Self::LineDriveAttackTiming(trial) => {
                 if intent == BattedBallIntent::LineDrive {
@@ -352,6 +359,22 @@ pub fn with_bat_control_audit<T>(
     )
 }
 
+/// Replay live swings with a two-strike retention trial on pitch correction only.
+pub fn with_two_strike_bat_control_correction_audit<T>(
+    fractions: &[f64],
+    run: impl FnOnce() -> T,
+) -> (T, Vec<IntentAimSwing>) {
+    with_trials(
+        fractions
+            .iter()
+            .copied()
+            .map(Trial::TwoStrikeBatControlCorrection)
+            .collect(),
+        false,
+        run,
+    )
+}
+
 /// Shift the attack angle of both live swing intents by each supplied delta.
 pub fn with_attack_angle_audit<T>(
     deltas_deg: &[f64],
@@ -546,7 +569,16 @@ impl GameState {
             let Some(active) = &self.inning_state.active_batter else {
                 return Ok(());
             };
-            let adapted = adapt_to_pitch(raw_displacement, batter.bat_control, batting_factor);
+            let strikes = self.inning_state.strike;
+            if strikes != 2
+                && matches!(audit.arms.first(), Some(Trial::TwoStrikeBatControlCorrection(_)))
+            {
+                return Ok(());
+            }
+            let adapt = |raw: &PitchDisplacement, control| {
+                adapt_to_pitch_at_count(raw, control, batting_factor, strikes)
+            };
+            let adapted = adapt(raw_displacement, batter.bat_control);
             let mut unique = Vec::new();
             let mut plays = Vec::with_capacity(audit.arms.len());
             let mut predicted_contact_correction_m = None;
@@ -565,19 +597,21 @@ impl GameState {
                     (adapted, *swing_error)
                 } else {
                     (
-                        adapt_to_pitch(raw_displacement, trial_batter.bat_control, batting_factor),
+                        adapt(raw_displacement, trial_batter.bat_control),
                         swing_execution_geometry(&trial_batter, &pitch.actual_location)
                             .with_rescaled_offsets(*swing_error, batter, &trial_batter),
                     )
                 };
+                if let Some(retained) = inputs.two_strike_bat_control_retention {
+                    displacement = with_two_strike_bat_control_correction_trial(retained, || {
+                        adapt(raw_displacement, batter.bat_control)
+                    });
+                }
                 // Keep the live horizontal and timing corrections, even in the reduced-control arm.
                 if inputs.vertical_bat_control_delta != 0.0 {
-                    displacement.vertical_offset_m = adapt_to_pitch(
-                        raw_displacement,
-                        batter.bat_control + inputs.vertical_bat_control_delta,
-                        batting_factor,
-                    )
-                    .vertical_offset_m;
+                    displacement.vertical_offset_m =
+                        adapt(raw_displacement, batter.bat_control + inputs.vertical_bat_control_delta)
+                            .vertical_offset_m;
                 }
                 if inputs.aim_m != 0.0 {
                     error.additional_z_m += inputs.aim_m;
@@ -657,12 +691,12 @@ impl GameState {
             let vertical_break_plays = if audit.audit_vertical_break {
                 let location_bias_z = calculate_location_bias(pitch.actual_location).spatial_bias_y;
                 let replay = |factor| {
-                    let raw = scaled_vertical_break_displacement(
+                    let scaled = scaled_vertical_break_displacement(
                         *raw_displacement,
                         location_bias_z,
                         factor,
                     );
-                    let displacement = adapt_to_pitch(&raw, batter.bat_control, batting_factor);
+                    let displacement = adapt(&scaled, batter.bat_control);
                     self.replay_swing_variant(
                         active.id,
                         batter,

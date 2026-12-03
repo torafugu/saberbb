@@ -11,6 +11,7 @@ use saberbb::{
         resolver::{
             batting_resolver::{
                 SCHEDULED_BAT_TRANSFER_SCALE, with_bat_control_correction_trial, with_bat_transfer_trial,
+                with_two_strike_bat_control_correction_trial,
             },
             fielding_physics::CatchType,
             fielding_resolver::{
@@ -28,9 +29,12 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) const TWO_STRIKE_RETENTIONS: [f64; 3] = [1.0, 0.90, 0.80];
+
 #[derive(Clone, Copy)]
 pub(super) enum Comparison {
     BatControlCorrection,
+    TwoStrikeBatControlCorrection,
     BatTransfer,
     OutfieldAirDirection,
 }
@@ -39,10 +43,39 @@ impl Comparison {
     fn simulate<T>(self, factor: f64, run: impl FnOnce() -> T) -> T {
         match self {
             Self::BatControlCorrection => with_bat_control_correction_trial(factor, run),
+            Self::TwoStrikeBatControlCorrection => {
+                with_two_strike_bat_control_correction_trial(factor, run)
+            }
             Self::BatTransfer => with_bat_transfer_trial(factor, run),
             Self::OutfieldAirDirection => with_outfield_air_direction_expansion(factor, run),
         }
     }
+}
+
+fn qualified_batting(
+    players: &BTreeMap<i64, Counts>,
+    teams: &BTreeMap<u16, Counts>,
+    roster: &BTreeMap<i64, u16>,
+) -> Value {
+    let mut ranked = Vec::new();
+    for (&id, counts) in players {
+        let required_pa = (31 * teams[&roster[&id]].games + 5) / 10;
+        if counts.ab > 0 && counts.pa >= required_pa {
+            let hits = counts.single + counts.double + counts.triple + counts.hr;
+            ranked.push((id, hits as f64 / counts.ab as f64, counts));
+        }
+    }
+    ranked.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    json!({
+        "qualified_batters": ranked.len(),
+        "qualified_at_least_400": ranked.iter().take_while(|(_, ba, _)| *ba >= 0.400).count(),
+        "max_qualified_ba": ranked.first().map(|(_, ba, _)| *ba),
+        "max_home_runs": players.values().map(|counts| counts.hr).max(),
+        "top_qualified": ranked.iter().take(10).map(|(id, ba, counts)| json!({
+            "batter_id": id, "ba": ba, "pa": counts.pa, "ab": counts.ab,
+            "strikeouts": counts.strikeouts, "hr": counts.hr,
+        })).collect::<Vec<_>>(),
+    })
 }
 
 #[derive(Default, Serialize)]
@@ -168,6 +201,12 @@ pub(super) fn run(
             "retained_fraction_above_half_correction",
             "Each arm scales only the part of the adapt_to_pitch correction above 50%.",
         ),
+        Comparison::TwoStrikeBatControlCorrection => (
+            args.bat_control_correction_batter_id,
+            &TWO_STRIKE_RETENTIONS,
+            "retained_fraction_above_half_correction",
+            "Each arm scales only the part of the adapt_to_pitch correction above 50%, and only on two-strike swings. Qualification is 3.1 PA per simulated team game, rounded half up. The diagnostic AB counts sacrifice-fly outs as at-bats.",
+        ),
         Comparison::BatTransfer => (
             args.bat_transfer_batter_id,
             &[1.0, 0.99, 0.98],
@@ -201,6 +240,13 @@ pub(super) fn run(
     }
     let simulation = ScheduledGameSimulation::new(load_app_config()?.simulation)?;
     let power_median = roster_swing_power_median(repo.load_season_roster_swing_powers(args.season)?)?;
+    let roster = matches!(comparison, Comparison::TwoStrikeBatControlCorrection).then(|| {
+        games
+            .iter()
+            .flat_map(|game| [&game.away_team, &game.home_team])
+            .flat_map(|team| team.players.iter().map(move |player| (player.info.id, team.id)))
+            .collect::<BTreeMap<_, _>>()
+    });
     let mut arms = Vec::new();
     for &factor in factors {
         let label = if matches!(comparison, Comparison::OutfieldAirDirection) {
@@ -241,11 +287,15 @@ pub(super) fn run(
                     }
                 }
             }
+            let qualified = roster.as_ref().map(|roster| qualified_batting(&players, &teams, roster));
             if let Some(id) = batter_id {
                 summary.batter = players.remove(&id).unwrap_or_default();
             }
             let mut report = summary.report(batter_id);
             report["seed"] = json!(seed.to_string());
+            if let Some(qualified) = qualified {
+                report["qualified_batting"] = qualified;
+            }
             reports.push(report);
             pooled.merge(summary);
             eprintln!(

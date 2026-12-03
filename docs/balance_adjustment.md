@@ -334,6 +334,31 @@ appearance, and home runs per plate appearance. For the selected hitter, also
 compare fair launches at EV ≥45 m/s and fair launches at EV ≥40 m/s with
 VLA in [30°, 40°). Use `--seeds 7,42,20261108` for three replications.
 
+For the narrower two-strike trial, start by replaying the same swings in
+scheduled games, using their original pitches, swing decisions, intents, and
+starting RNG states:
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 36 --paired-bat-control --paired-bat-control-live --paired-bat-control-two-strike > two_strike_correction_paired_2026.json
+```
+
+Under `paired_bat_control.by_batter`, compare whiffs, fouls, fair contacts, and
+home runs gained and lost. The three arms retain 100%, 90%, or 80% of the
+correction above 50%. Only two-strike swings enter this report.
+
+Then run full games with that same two-strike intervention. The original
+season database supplies the schedules, rosters, and pregame history:
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 7,42,20261108 --bat-control-correction-comparison --bat-control-correction-two-strike --bat-control-correction-batter-id 584 > two_strike_correction_season_2026.json
+```
+
+Compare the league strikeout and home-run rates under `arms[].pooled.league`.
+Each seed report shows the batting average leaders and the count of qualified
+.400 hitters under `qualified_batting`. Qualification uses 3.1 plate appearances
+per team game, rounded half up. The example's AB counts sacrifice-fly outs as
+at-bats, so use the baseline arm as the reference for batting average.
+
 Set `SABERBB_DB` to compare the bat-side contribution to exit speed in
 scheduled games.
 

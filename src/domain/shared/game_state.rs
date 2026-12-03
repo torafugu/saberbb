@@ -5,7 +5,7 @@ use super::player::{
 use super::team::Lineup;
 use crate::domain::random_provider::RandomProvider;
 use crate::domain::resolver::batting_resolver::{
-    BattingFactor, CountStatus, SwingContactResult, SwingContactType, adapt_to_pitch,
+    BattingFactor, CountStatus, SwingContactResult, SwingContactType, adapt_to_pitch_at_count,
     calculate_batted_ball_with_metrics, calculate_batting_factor, calculate_swing_execution_error,
     calculate_swing_decision, evaluate_swing_contact, pre_trial_exit_speed_ms,
     select_swing_execution,
@@ -65,6 +65,7 @@ pub use intent_aim_audit::{
     with_contact_approach_audit, with_contact_first_speed_audit, with_contact_length_audit,
     with_downward_timing_height_audit, with_intent_aim_audit, with_line_drive_attack_timing_audit,
     with_pitch_bat_timing_audit, with_predicted_contact_correction_audit,
+    with_two_strike_bat_control_correction_audit,
 };
 mod paired_contact;
 use paired_contact::PairedSwing;
@@ -1804,7 +1805,12 @@ impl GameState {
         batting_factor: &BattingFactor,
         intent: BattedBallIntent,
     ) -> Result<(SwingContactResult, Option<PairedSwing>), GameError> {
-        let displacement = adapt_to_pitch(pitch_displacement, batter.bat_control, batting_factor);
+        let displacement = adapt_to_pitch_at_count(
+            pitch_displacement,
+            batter.bat_control,
+            batting_factor,
+            self.inning_state.strike,
+        );
 
         let mut swing_error = calculate_swing_execution_error(
             self.rng.as_mut(),

@@ -20,6 +20,7 @@ use saberbb::domain::{
             with_contact_length_audit, with_downward_timing_height_audit, with_intent_aim_audit,
             with_intent_aim_trial, with_line_drive_attack_timing_audit,
             with_pitch_bat_timing_audit, with_predicted_contact_correction_audit,
+            with_two_strike_bat_control_correction_audit,
         },
     },
     strategy::batting_strategy::{BattedBallIntent, BattingStrategySettings},
@@ -443,7 +444,7 @@ fn observe_paired(
     pooled: &mut [PairedCounts],
     seed_counts: &mut [PairedCounts],
 ) -> Result<()> {
-    visit_paired(result, swings, pooled.len(), |swing| {
+    visit_paired(result, swings, pooled.len(), false, |swing| {
         let baseline = swing.plays[0];
         for ((total, seed), play) in pooled
             .iter_mut()
@@ -460,6 +461,7 @@ fn visit_paired(
     result: &GameResult,
     swings: Vec<IntentAimSwing>,
     arm_count: usize,
+    two_strike_only: bool,
     mut observe: impl FnMut(IntentAimSwing),
 ) -> Result<()> {
     let mut live: BTreeMap<_, _> = result
@@ -468,7 +470,9 @@ fn visit_paired(
         .filter(|b| {
             b.swing_decision
                 .as_ref()
-                .is_some_and(|decision| decision.swung)
+                .is_some_and(|decision| {
+                    decision.swung && (!two_strike_only || decision.count_status.is_strike_two())
+                })
         })
         .map(|b| (b.count_seq, b))
         .collect();
@@ -689,6 +693,7 @@ pub(super) fn run_timing_geometry(args: &Args, games: &[GameSchedule]) -> Result
 struct PairedAttributeCounts {
     swings: u64,
     whiffs: u64,
+    fouls: u64,
     fair_contacts: u64,
     hard_fair_contacts: u64,
     power_window_contacts: u64,
@@ -765,6 +770,7 @@ impl PairedAttributeCounts {
         let original = baseline_launch.is_some_and(|(ev, vla)| is_power_window(ev, vla));
         self.swings += 1;
         self.whiffs += u64::from(play.flight.is_none());
+        self.fouls += u64::from(play.flight.is_some() && launch.is_none());
         self.fair_contacts += u64::from(launch.is_some());
         self.hard_fair_contacts += u64::from(launch.is_some_and(|(ev, _)| ev >= 45.0));
         self.power_window_contacts += u64::from(candidate);
@@ -826,29 +832,43 @@ pub(super) fn run_bat_control(
     } else {
         None
     };
-    let mut report = run_paired_attribute(
-        args,
-        games,
-        args.paired_bat_control_batter_id,
-        &[0.0, -2.0, -1.0, 1.0, 2.0],
-        "bat_control_delta",
-        false,
-        |deltas, run| with_bat_control_audit(deltas, run),
-        |game, seed| {
-            if let Some((simulation, median)) = &live {
-                simulation.simulate(
-                    repo,
-                    game.clone(),
-                    Box::new(RealRng::from_seed(derived_seed(seed, game.id))),
-                    *median,
-                    Some(args.max_pitches),
-                    false,
-                )
-            } else {
-                simulate_paired_game(game, seed, args.max_pitches)
-            }
-        },
-    )?;
+    let simulate = |game: &GameSchedule, seed| {
+        if let Some((simulation, median)) = &live {
+            simulation.simulate(
+                repo,
+                game.clone(),
+                Box::new(RealRng::from_seed(derived_seed(seed, game.id))),
+                *median,
+                Some(args.max_pitches),
+                false,
+            )
+        } else {
+            simulate_paired_game(game, seed, args.max_pitches)
+        }
+    };
+    let mut report = if args.paired_bat_control_two_strike {
+        run_paired_attribute(
+            args,
+            games,
+            args.paired_bat_control_batter_id,
+            &super::scheduled_batting_comparison::TWO_STRIKE_RETENTIONS,
+            "retained_fraction_above_half_correction",
+            false,
+            |fractions, run| with_two_strike_bat_control_correction_audit(fractions, run),
+            simulate,
+        )?
+    } else {
+        run_paired_attribute(
+            args,
+            games,
+            args.paired_bat_control_batter_id,
+            &[0.0, -2.0, -1.0, 1.0, 2.0],
+            "bat_control_delta",
+            false,
+            |deltas, run| with_bat_control_audit(deltas, run),
+            simulate,
+        )?
+    };
     if let Some((simulation, median)) = live {
         report["simulation"] = json!({
             "mode": "scheduled_game",
@@ -957,7 +977,7 @@ where
             let result = result.with_context(|| {
                 format!("{trial_key} replay failed in game {}, seed {seed}", game.id)
             })?;
-            visit_paired(&result, swings, N, |swing| {
+            visit_paired(&result, swings, N, args.paired_bat_control_two_strike, |swing| {
                 if batter_id.is_some_and(|id| swing.batter_id != id) {
                     return;
                 }
@@ -966,7 +986,7 @@ where
                     BattedBallIntent::ContactFirst => 1,
                     BattedBallIntent::LineDrive => 2,
                 };
-                let mut batter = (attack_angle && batter_id.is_none())
+                let mut batter = ((attack_angle || args.paired_bat_control_two_strike) && batter_id.is_none())
                     .then(|| by_batter.entry(swing.batter_id).or_default());
                 for (index, play) in swing.plays.into_iter().enumerate() {
                     let batter = batter.as_deref_mut().map(|counts| &mut counts[index]);
@@ -984,7 +1004,9 @@ where
         reports.push(json!({"seed": seed.to_string(), "arms": report(&per_seed)}));
     }
     ensure!(pooled[0][0].swings > 0, "no live swings for {trial_key}");
-    let definition = if args.line_drive_attack_timing {
+    let definition = if args.paired_bat_control_two_strike {
+        "Replay the same two-strike swings, pitches, intent and starting RNG state. Each arm changes only the part of pitch-displacement correction above 50%. The live baseline determines later pitches."
+    } else if args.line_drive_attack_timing {
         "Replay only LineDrive changes in a 2x2 comparison: existing angle or +5 degrees, and vertical timing displacement off or on. The displacement uses the signed adapted timing error and the local paths of the incoming pitch and bat at the trial angle. ContactFirst and the continuing game use the live baseline. Contact quality is the adjusted collision label, including foul contacts. The power window counts fair contacts with EV >=40 m/s and VLA [20,50), including home runs. Gains and losses compare individual swings against the zero-delta, timing-off arm. Baseline hard-low destinations follow that arm's fair swings with EV >=45 m/s and VLA [5,15)."
     } else if attack_angle {
         "Shift the batter's attack angle after the live swing decision, using identical realized pitches, intents, and starting RNG states. The existing contact geometry and bat speed stay fixed, and the continuing game uses the baseline. The power window counts fair contacts with EV >=40 m/s and VLA [20,50), including home runs. Gains and losses compare individual swings with the zero-delta replay. Hard fair contacts use EV >=45 m/s. Baseline hard-low destinations follow the very same baseline fair swings with EV >=45 m/s and VLA [5,15)."
@@ -997,7 +1019,11 @@ where
         "pooled": report(&pooled),
         "reports": reports,
     });
-    if attack_angle && batter_id.is_none() {
+    if args.paired_bat_control_two_strike && batter_id.is_none() {
+        output["by_batter"] = json!(by_batter.iter().map(|(&id, counts)| {
+            json!({"batter_id": id, "arms": report(counts)})
+        }).collect::<Vec<_>>());
+    } else if attack_angle && batter_id.is_none() {
         output["line_drive_comparison_batter"] = by_batter
             .iter()
             .filter(|(_, counts)| counts[0][2].swings > 0)
