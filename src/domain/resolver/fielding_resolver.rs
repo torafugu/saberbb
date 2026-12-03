@@ -4,11 +4,12 @@ use super::throw_target_rules::*;
 use crate::domain::random_provider::RandomProvider;
 use crate::domain::resolver::fielding_physics::{
     FieldError, FieldPlayPlayResult, FielderCandidateDiagnostics, FielderInterception,
-    FieldingSelectionPath, evaluate_fielder_interception_with_diagnostics, evaluate_final_pickup,
+    FieldingSelectionPath, evaluate_airborne_interception,
+    evaluate_fielder_interception_with_diagnostics, evaluate_final_pickup,
     evaluate_final_pickup_after, probe_airborne_catches, probe_airborne_catches_coarse,
 };
 use crate::domain::resolver::fielding_timing::DefenseTimeCalculator;
-use crate::domain::shared::ball::{BattedBall, FieldedBall, TrajectoryType};
+use crate::domain::shared::ball::{BattedBall, FieldedBall, OutboundResult, TrajectoryType};
 use crate::domain::shared::game_state::{ActiveFielder, GameError, Ruling};
 use crate::domain::shared::game_stats::FieldingCredit;
 use crate::domain::shared::player::{CatcherInfo, PitcherInfo, Position, RL};
@@ -810,6 +811,22 @@ fn is_ball_in_fielder_lane(fielder: &ActiveFielder, ball_angle: f64) -> bool {
     (fielder.angle() - ball_angle).abs() <= fielder.info.coverage_angle()
 }
 
+thread_local! {
+    static OUTFIELD_AIR_DIRECTION_TRIAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Enable the supplemental airborne search for this comparison arm on the current thread.
+pub fn with_outfield_air_direction_trial<T>(enabled: bool, run: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            OUTFIELD_AIR_DIRECTION_TRIAL.set(self.0);
+        }
+    }
+    let _restore = Restore(OUTFIELD_AIR_DIRECTION_TRIAL.replace(enabled));
+    run()
+}
+
 // Evaluate fielders on the trajectory lane from front to back (revised over-the-head version)
 pub fn process_fielding<'a>(
     rng: &mut dyn RandomProvider,
@@ -851,6 +868,26 @@ pub fn process_fielding<'a>(
             }
         }
         candidate_diagnostics.push(candidate);
+    }
+
+    // Finish the ordinary search first so its draws and any airborne attempt
+    // take precedence. The diagnostic arm only adds pre-impact interceptions.
+    if OUTFIELD_AIR_DIRECTION_TRIAL.get()
+        && matches!(ball.outbound_result, OutboundResult::InField | OutboundResult::GroundRuleDouble)
+        && !candidate_diagnostics.iter().any(|candidate| {
+            candidate.search.is_some_and(|search| search.risk_ok_samples > 0)
+        })
+    {
+        for (fielder, candidate) in fielders.iter().zip(&candidate_diagnostics) {
+            if fielder.position.is_outfielder()
+                && !candidate.lane_eligible
+                && candidate.distance_eligible
+                && candidate.air_probe.is_some_and(|probe| probe.risk_ok_samples > 0)
+                && let Some(interception) = evaluate_airborne_interception(rng, ball, fielder)
+            {
+                interceptions.push(interception);
+            }
+        }
     }
 
     // Resolve the earliest interception before evaluating pickups.
@@ -1478,6 +1515,10 @@ mod tests {
         // The actual path draws exactly once for its single final-pickup evaluation.
         expected_rng.random();
         assert_eq!(rng.random(), expected_rng.random());
+        let trial = with_outfield_air_direction_trial(true, || {
+            process_fielding(&mut *fixed_rng(), &fielders, &fly).unwrap()
+        });
+        assert_eq!(trial.result().catch_type, CatchType::FinalPickup);
     }
 
     #[test]
@@ -1494,6 +1535,31 @@ mod tests {
         assert!(candidate.search.is_none());
         assert!(candidate.air_probe.unwrap().risk_ok_samples > 0);
         assert_eq!(result.selection_path, FieldingSelectionPath::FinalPickup);
+
+        let trial = with_outfield_air_direction_trial(true, || {
+            process_fielding(&mut *fixed_rng(), &fielders, &fly).unwrap()
+        });
+        assert!(candidate.distance_eligible);
+        assert_eq!(trial.primary_interception.catch_type, CatchType::DirectFly);
+        assert!(!trial.primary_interception.is_error());
+        assert!(trial.primary_interception.catch_time_sec < fly.first_bounce_time.unwrap());
+        assert!(trial.candidate_diagnostics[0].selected);
+        assert!(trial.candidate_diagnostics[0].search.is_none());
+        assert_eq!(
+            process_fielding(&mut *fixed_rng(), &fielders, &fly).unwrap().selection_path,
+            FieldingSelectionPath::FinalPickup,
+        );
+    }
+
+    #[test]
+    fn airborne_only_search_stops_at_bounce_or_fence() {
+        let fielder = fielder(Position::LF, 80.0, -26.0);
+        for (bounce, fence) in [(Some(0.10), Some(4.0)), (Some(4.0), Some(0.10))] {
+            let mut fly = ball(TrajectoryType::Fly, 100.0, -13.775, 6.0, 30.0, 40.0);
+            fly.first_bounce_time = bounce;
+            fly.fence_impact_time = fence;
+            assert!(evaluate_airborne_interception(&mut *fixed_rng(), &fly, &fielder).is_none());
+        }
     }
 
     #[test]

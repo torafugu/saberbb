@@ -8,21 +8,29 @@ use saberbb::{
             roster_swing_power_median,
         },
         random_provider::RealRng,
-        resolver::batting_resolver::{
-            SCHEDULED_BAT_TRANSFER_SCALE, with_bat_control_correction_trial, with_bat_transfer_trial,
+        resolver::{
+            batting_resolver::{
+                SCHEDULED_BAT_TRANSFER_SCALE, with_bat_control_correction_trial, with_bat_transfer_trial,
+            },
+            fielding_physics::CatchType,
+            fielding_resolver::with_outfield_air_direction_trial,
         },
-        shared::{game::BattingResult, game_stats::PlayerGameBatting},
+        shared::{
+            game::{BattingResult, GameResult},
+            game_stats::PlayerGameBatting,
+        },
     },
     repositories::game_repository::{GameScheduleReader, SqlGameRepository},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy)]
 pub(super) enum Comparison {
     BatControlCorrection,
     BatTransfer,
+    OutfieldAirDirection,
 }
 
 impl Comparison {
@@ -30,6 +38,7 @@ impl Comparison {
         match self {
             Self::BatControlCorrection => with_bat_control_correction_trial(factor, run),
             Self::BatTransfer => with_bat_transfer_trial(factor, run),
+            Self::OutfieldAirDirection => with_outfield_air_direction_trial(factor == 1.0, run),
         }
     }
 }
@@ -69,10 +78,50 @@ impl LaunchCounts {
     }
 }
 
+#[derive(Default, Serialize)]
+struct FieldingCounts {
+    outfield_fly_outs: u64,
+    direction_excluded_outfield_fly_outs: u64,
+}
+
+impl FieldingCounts {
+    fn observe(&mut self, result: &GameResult) {
+        let excluded: BTreeSet<_> = result
+            .player_fielding_candidates
+            .iter()
+            .filter(|candidate| {
+                let diagnostics = candidate.diagnostics;
+                diagnostics.selected && !diagnostics.lane_eligible && diagnostics.distance_eligible
+            })
+            .map(|candidate| (candidate.count_seq, candidate.diagnostics.fielder_id))
+            .collect();
+        for play in &result.player_fieldings {
+            if play.seq == 1
+                && play.catch_diagnostics.is_some_and(|catch| {
+                    catch.fielder_position.is_outfielder()
+                        && catch.catch_type == CatchType::DirectFly
+                        && catch.error_type.is_none()
+                })
+            {
+                self.outfield_fly_outs += 1;
+                self.direction_excluded_outfield_fly_outs += u64::from(
+                    excluded.contains(&(play.count_seq, play.catch_fielder_id)),
+                );
+            }
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.outfield_fly_outs += other.outfield_fly_outs;
+        self.direction_excluded_outfield_fly_outs += other.direction_excluded_outfield_fly_outs;
+    }
+}
+
 #[derive(Default)]
 struct Summary {
     league: Counts,
     league_launches: LaunchCounts,
+    fielding: FieldingCounts,
     batter: Counts,
     batter_launches: LaunchCounts,
 }
@@ -82,6 +131,7 @@ impl Summary {
         json!({
             "league": self.league.json(),
             "league_launches": self.league_launches,
+            "league_fielding": self.fielding,
             "selected_batter": batter_id.map(|id| json!({
                 "batter_id": id,
                 "batting": self.batter.json(),
@@ -93,6 +143,7 @@ impl Summary {
     fn merge(&mut self, other: Self) {
         self.league.merge(other.league);
         self.league_launches.merge(other.league_launches);
+        self.fielding.merge(other.fielding);
         self.batter.merge(other.batter);
         self.batter_launches.merge(other.batter_launches);
     }
@@ -105,18 +156,24 @@ pub(super) fn run(
     input_hash: &str,
     comparison: Comparison,
 ) -> Result<Value> {
-    let (batter_id, factors, factor_key, intervention) = match comparison {
+    let (batter_id, factors, factor_key, intervention): (_, &[f64], _, _) = match comparison {
         Comparison::BatControlCorrection => (
             args.bat_control_correction_batter_id,
-            [1.0, 0.75, 0.50],
+            &[1.0, 0.75, 0.50],
             "retained_fraction_above_half_correction",
             "Each arm scales only the part of the adapt_to_pitch correction above 50%.",
         ),
         Comparison::BatTransfer => (
             args.bat_transfer_batter_id,
-            [1.0, 0.99, 0.98],
+            &[1.0, 0.99, 0.98],
             "bat_transfer_scale",
             "Each arm scales the bat contribution to final exit speed after contact evaluation.",
+        ),
+        Comparison::OutfieldAirDirection => (
+            args.outfield_air_direction_batter_id,
+            &[0.0, 1.0],
+            "outfield_air_direction_trial",
+            "When the ordinary search finds no airborne attempt, the trial admits direction-excluded outfielders that pass the distance filter to the pre-impact search.",
         ),
     };
     if let Some(id) = batter_id {
@@ -134,7 +191,7 @@ pub(super) fn run(
     let simulation = ScheduledGameSimulation::new(load_app_config()?.simulation)?;
     let power_median = roster_swing_power_median(repo.load_season_roster_swing_powers(args.season)?)?;
     let mut arms = Vec::new();
-    for factor in factors {
+    for &factor in factors {
         let mut pooled = Summary::default();
         let mut reports = Vec::new();
         for &seed in &args.seeds {
@@ -159,6 +216,7 @@ pub(super) fn run(
                     )
                 })?;
                 accumulate(&mut summary.league, &mut teams, &mut players, game, &result)?;
+                summary.fielding.observe(&result);
                 for batting in &result.player_battings {
                     summary.league_launches.observe(batting);
                     if Some(batting.batter_id) == batter_id {
@@ -178,8 +236,13 @@ pub(super) fn run(
                 games.len()
             );
         }
+        let value = if matches!(comparison, Comparison::OutfieldAirDirection) {
+            json!(factor == 1.0)
+        } else {
+            json!(factor)
+        };
         arms.push(json!({
-            (factor_key): factor,
+            (factor_key): value,
             "pooled": pooled.report(batter_id),
             "reports": reports,
         }));
