@@ -583,9 +583,25 @@ pub(crate) fn evaluate_fielder_interception_with_margin<'a>(
     required_margin_sec: f64,
 ) -> (Option<FielderInterception<'a>>, AirSearchDiagnostics) {
     let mut diagnostics = AirSearchDiagnostics::default();
-    let interception =
-        search_fielder_interception(rng, ball, fielder, required_margin_sec, &mut diagnostics);
+    let interception = search_fielder_interception(
+        rng, ball, fielder, required_margin_sec, false, &mut diagnostics,
+    );
     (interception, diagnostics)
+}
+
+pub(crate) fn evaluate_airborne_interception<'a>(
+    rng: &mut dyn RandomProvider,
+    ball: &'a BattedBall,
+    fielder: &'a ActiveFielder,
+) -> Option<FielderInterception<'a>> {
+    search_fielder_interception(
+        rng,
+        ball,
+        fielder,
+        fielder.risk_tolerance.required_margin_sec(),
+        true,
+        &mut AirSearchDiagnostics::default(),
+    )
 }
 
 fn search_fielder_interception<'a>(
@@ -593,6 +609,7 @@ fn search_fielder_interception<'a>(
     ball: &'a BattedBall,
     fielder: &'a ActiveFielder,
     required_margin_sec: f64,
+    airborne_only: bool,
     diagnostics: &mut AirSearchDiagnostics,
 ) -> Option<FielderInterception<'a>> {
     // Fielder's Cartesian coordinates (x, y)
@@ -613,11 +630,15 @@ fn search_fielder_interception<'a>(
         if t > ball.total_time {
             break;
         }
-        if !is_before_air_event(t, direct_until) && sample_index % 5 != 0 {
+        let before_air_event = is_before_air_event(t, direct_until);
+        if airborne_only && !before_air_event {
+            break;
+        }
+        if !before_air_event && sample_index % 5 != 0 {
             sample_index += 5 - sample_index % 5;
             continue;
         }
-        sample_index += if is_before_air_event(t, direct_until) { 1 } else { 5 };
+        sample_index += if before_air_event { 1 } else { 5 };
         // Get the ball's polar coordinates (b_r, b_theta), height, and Cartesian coordinates
         let (b_r, b_theta, b_x, b_y, b_z, is_direct) = estimate_ball_state_at_time(t, ball);
         diagnostics.last_evaluated_time_sec = Some(t);

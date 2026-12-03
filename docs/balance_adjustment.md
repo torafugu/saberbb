@@ -604,6 +604,28 @@ both filters to be removed. `coarse_probe` runs the same comparison at
 these geometric opportunities with the recorded outcomes before
 changing live filters.
 
+Compare the actual game outcomes after adding a supplemental airborne
+search for outfielders rejected by the direction filter.
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 7 --outfield-air-direction-comparison --outfield-air-direction-batter-id 627 > outfield_air_direction_2026.json
+```
+
+Both arms share the regular-game schedule, source pregame history,
+random seeds, and the scheduled bat transfer scale of 0.98. The trial
+keeps the distance filter. It adds an airborne search for direction-excluded
+outfielders when the ordinary search produced no airborne attempt.
+The search ends at the first bounce or fence impact. Catch errors,
+selection timing, and pickup handling use the regular game logic.
+Game outcomes can diverge within each game. The source database is read-only.
+
+Compare `arms[].pooled.league_fielding.outfield_fly_outs` with `ba`,
+`babip`, `double`, and `hr_per_pa` under `arms[].pooled.league`.
+The fielding report also counts successful catches by originally
+direction-excluded outfielders. As in the other scheduled-game comparisons,
+the batting totals count sacrifice-fly outs as at-bats. Use
+`--seeds 7,42,20261108` to aggregate three replications.
+
 Add `--pitcher-matchups` to count qualified batters by batting-average band and
 compare each qualified batter against the recorded opposing pitchers.
 

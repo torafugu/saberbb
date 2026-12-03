@@ -343,6 +343,26 @@ struct Args {
     /// Include this batter's batting and launches in the league-wide comparison.
     #[arg(long, requires = "bat_transfer_comparison")]
     bat_transfer_batter_id: Option<i64>,
+    /// Compare scheduled games with and without a supplemental outfield airborne search.
+    #[arg(long, conflicts_with_all = [
+        "bat_control_correction_comparison", "bat_transfer_comparison", "batting_balance_comparison",
+        "pitch_call_audit", "paired_bat_control", "paired_attack_angle", "batting_ability_batter_id",
+        "swing_speed_batter_id", "legacy_flight_drag", "pitch_around_0_2_edge_scale",
+        "contact_approach_comparison", "count_intent_comparison", "vertical_bat_control_comparison",
+        "pitch_bat_timing_comparison", "contact_length_comparison", "contact_first_swing_speed_comparison",
+        "contact_first_ev_terms", "contact_first_ev_comparison", "intent_aim_comparison",
+        "vertical_contact_sweep", "vertical_contact_paired_fielding", "vertical_contact_comparison",
+        "popup_vla_deflection_comparison", "popup_live_z_sweep", "popup_live_hla_sweep",
+        "popup_contact_zone", "pre_fence_pickup_comparison", "line_drive_lift_comparison",
+        "no_bounce_margin_comparison", "right_field_first_comparison", "timing_geometry_sweep",
+        "bip_diagnostics", "fair_launch_diagnostics", "contact_direction_diagnostics",
+        "moving_collision_diagnostics", "selected_intent_diagnostics", "timing_scale_diagnostics",
+        "infield_opportunity_diagnostics", "outfield_advance_diagnostics", "no_bounce_catch_diagnostics"
+    ])]
+    outfield_air_direction_comparison: bool,
+    /// Include this batter's batting and launches in the league-wide comparison.
+    #[arg(long, requires = "outfield_air_direction_comparison")]
+    outfield_air_direction_batter_id: Option<i64>,
     /// Replay live swings with attack angle shifted by -5, +5 and +10 degrees.
     #[arg(long, conflicts_with_all = [
         "paired_bat_control", "swing_speed_batter_id", "batting_ability_batter_id", "pitch_bat_timing_comparison",
@@ -1105,6 +1125,7 @@ fn schedules(
             || args.paired_bat_control_live
             || args.bat_control_correction_comparison
             || args.bat_transfer_comparison
+            || args.outfield_air_direction_comparison
     ])?;
     let mut teams = BTreeMap::<u16, Team>::new();
     let mut games = Vec::new();
@@ -1292,6 +1313,8 @@ fn run(args: Args) -> Result<()> {
         Some(scheduled_batting_comparison::Comparison::BatControlCorrection)
     } else if args.bat_transfer_comparison {
         Some(scheduled_batting_comparison::Comparison::BatTransfer)
+    } else if args.outfield_air_direction_comparison {
+        Some(scheduled_batting_comparison::Comparison::OutfieldAirDirection)
     } else {
         None
     };
