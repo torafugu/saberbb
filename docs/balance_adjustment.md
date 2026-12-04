@@ -223,6 +223,24 @@ the rest of each simulated game follow the live arm. `timing_error_ms` shows
 the error at each stage, and `whiffs_gained` and `whiffs_lost` count paired
 outcome changes. The report covers swings, including misses and fouls.
 
+To screen smaller changes, add the observation-noise floor sweep:
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 36 --paired-batting-eye-timing --pitch-timing-noise-floor-sweep > pitch_timing_noise_floor_2026.json
+```
+
+`paired_pitch_timing_noise_floor` compares the live model with minimum
+longitudinal position noise at 35%, 45%, and 55% of the median hitter's
+standard deviation. The same normal draws enter all arms. A trial raises the
+actual observation noise and the estimator's assumed uncertainty together
+when a hitter would otherwise have a lower standard deviation.
+
+Use `pooled_by_strikes` and `by_batter` to compare paired whiff and home-run
+transitions, hard fair contact, and timing errors by count. The report
+includes the actual floors in millimeters and the baseline noise by batter.
+Values are chosen for screening. The live decision determines subsequent
+pitches in all arms.
+
 To investigate a specific outlier, select the displayed PA and HR or supply
 `--batter-id ID`. Omit `--season` when matching the career batting screen.
 

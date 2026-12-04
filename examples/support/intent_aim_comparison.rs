@@ -9,18 +9,18 @@ use saberbb::domain::{
         ScheduledGameSimulation, roster_swing_power_median,
     },
     random_provider::RealRng,
-    resolver::batting_resolver::SwingContactType,
+    resolver::{batting_resolver::SwingContactType, pitching_resolver::pitch_timing_observation_sigma_m},
     shared::{
         ball::OutboundResult,
         game::{BattingResult, GameResult},
         game_state::{
-            BattingEyeTimingReplay, DoubleFenceObservation, IntentAimOffsets, IntentAimPlay, IntentAimSwing,
-            LineDriveAttackTimingTrial, PitchBatTimingTrial, SwingReplay, with_attack_angle_audit,
-            with_bat_control_audit, with_batting_eye_timing_audit, with_contact_approach_audit,
+            DoubleFenceObservation, IntentAimOffsets, IntentAimPlay, IntentAimSwing,
+            LineDriveAttackTimingTrial, PitchBatTimingTrial, PitchTimingTrial, SwingReplay, with_attack_angle_audit,
+            with_bat_control_audit, with_contact_approach_audit,
             with_contact_first_speed_audit,
             with_contact_length_audit, with_downward_timing_height_audit, with_intent_aim_audit,
             with_intent_aim_trial, with_line_drive_attack_timing_audit,
-            with_pitch_bat_timing_audit, with_predicted_contact_correction_audit,
+            with_pitch_bat_timing_audit, with_pitch_timing_audit, with_predicted_contact_correction_audit,
             with_two_strike_bat_control_correction_audit,
         },
     },
@@ -921,43 +921,33 @@ pub(super) fn run_attack_angle(args: &Args, games: &[GameSchedule]) -> Result<Va
 
 #[derive(Default)]
 struct EyeTimingCounts {
-    offsets_ms: [[Vec<f64>; 3]; 2],
-    outcomes: [PairedAttributeCounts; 2],
+    offsets_ms: [Vec<f64>; 3],
+    outcomes: PairedAttributeCounts,
     whiffs_gained: u64,
     whiffs_lost: u64,
 }
 
 impl EyeTimingCounts {
-    fn observe(&mut self, timing: BattingEyeTimingReplay, baseline: SwingReplay, trial: SwingReplay) {
-        for (arm, play) in [baseline, trial].into_iter().enumerate() {
-            for (stage, offset) in timing.offsets_sec[arm].into_iter().enumerate() {
-                self.offsets_ms[arm][stage].push(offset * 1000.0);
-            }
-            self.outcomes[arm].observe(baseline, play);
+    fn observe(&mut self, offsets_sec: [f64; 3], baseline: SwingReplay, trial: SwingReplay) {
+        for (stage, offset) in self.offsets_ms.iter_mut().zip(offsets_sec) {
+            stage.push(offset * 1000.0);
         }
+        self.outcomes.observe(baseline, trial);
         self.whiffs_gained += u64::from(baseline.flight.is_some() && trial.flight.is_none());
         self.whiffs_lost += u64::from(baseline.flight.is_none() && trial.flight.is_some());
     }
 
     fn report(&self) -> Value {
-        let arm = |index: usize| {
-            let mut report = self.outcomes[index].report(false, false);
-            let [before, adapted, executed] = &self.offsets_ms[index];
-            report["whiff_rate"] = json!((self.outcomes[index].swings > 0)
-                .then(|| self.outcomes[index].whiffs as f64 / self.outcomes[index].swings as f64));
-            report["timing_error_ms"] = json!({
-                "before_adaptation": timing_distribution(before),
-                "after_adaptation": timing_distribution(adapted),
-                "after_execution": timing_distribution(executed),
-            });
-            report
-        };
-        json!({
-            "live": arm(0),
-            "median_eye": arm(1),
-            "whiffs_gained": self.whiffs_gained,
-            "whiffs_lost": self.whiffs_lost,
-        })
+        let mut report = self.outcomes.report(false, false);
+        let [before, adapted, executed] = &self.offsets_ms;
+        report["whiff_rate"] = json!((self.outcomes.swings > 0)
+            .then(|| self.outcomes.whiffs as f64 / self.outcomes.swings as f64));
+        report["timing_error_ms"] = json!({
+            "before_adaptation": timing_distribution(before),
+            "after_adaptation": timing_distribution(adapted),
+            "after_execution": timing_distribution(executed),
+        });
+        report
     }
 }
 
@@ -990,14 +980,48 @@ pub(super) fn run_batting_eye_timing(
     let n = eyes.len();
     let roster_median = eyes[(n - 1) / 2].midpoint(eyes[n / 2]);
     let live_median = roster_median - GAME_BATTING_EYE_REDUCTION;
-    let mut pooled: [EyeTimingCounts; 3] = Default::default();
-    let mut by_batter = BTreeMap::<i64, (f64, [EyeTimingCounts; 3])>::new();
+    let median_sigma_m = pitch_timing_observation_sigma_m(live_median);
+    let floor_fractions = [0.35, 0.45, 0.55];
+    let floor_sweep = args.pitch_timing_noise_floor_sweep;
+    let trials = if floor_sweep {
+        floor_fractions.map(|fraction| PitchTimingTrial::ObservationNoiseFloorM(fraction * median_sigma_m)).to_vec()
+    } else {
+        vec![PitchTimingTrial::MedianEye(live_median)]
+    };
+    let arm_count = trials.len() + 1;
+    let new_counts = || std::array::from_fn(|_| {
+        (0..arm_count).map(|_| EyeTimingCounts::default()).collect::<Vec<_>>()
+    });
+    let mut pooled: [Vec<EyeTimingCounts>; 3] = new_counts();
+    let mut by_batter = BTreeMap::<i64, (f64, [Vec<EyeTimingCounts>; 3])>::new();
     let mut reports = Vec::new();
-    let report = |counts: &[EyeTimingCounts; 3]| counts.each_ref().map(EyeTimingCounts::report);
+    let report = |counts: &[Vec<EyeTimingCounts>; 3]| counts.each_ref().map(|arms| {
+        if floor_sweep {
+            json!({
+                "live": arms[0].report(),
+                "floor_trials": arms[1..].iter().zip(floor_fractions).map(|(arm, fraction)| json!({
+                    "fraction_of_median_sigma": fraction,
+                    "floor_mm": fraction * median_sigma_m * 1000.0,
+                    "outcomes": arm.report(),
+                    "whiffs_gained": arm.whiffs_gained,
+                    "whiffs_lost": arm.whiffs_lost,
+                    "home_runs_gained": arm.outcomes.home_runs_gained,
+                    "home_runs_lost": arm.outcomes.home_runs_lost,
+                })).collect::<Vec<_>>(),
+            })
+        } else {
+            json!({
+                "live": arms[0].report(),
+                "median_eye": arms[1].report(),
+                "whiffs_gained": arms[1].whiffs_gained,
+                "whiffs_lost": arms[1].whiffs_lost,
+            })
+        }
+    });
     for &seed in &args.seeds {
-        let mut per_seed: [EyeTimingCounts; 3] = Default::default();
+        let mut per_seed = new_counts();
         for game in games {
-            let (result, swings) = with_batting_eye_timing_audit(live_median, || {
+            let (result, swings) = with_pitch_timing_audit(&trials, || {
                 simulation.simulate(
                     repo,
                     game.clone(),
@@ -1008,18 +1032,20 @@ pub(super) fn run_batting_eye_timing(
                 )
             });
             let result = result.with_context(|| format!("batting-eye replay in game {}, seed {seed}", game.id))?;
-            ensure!(swings.iter().all(|swing| swing.batting_eye_timing.is_some_and(|timing| {
-                timing.strikes < 3 && timing.offsets_sec.into_iter().flatten().all(f64::is_finite)
+            ensure!(swings.iter().all(|swing| swing.batting_eye_timing.as_ref().is_some_and(|timing| {
+                timing.strikes < 3 && timing.offsets_sec.len() == arm_count
+                    && timing.offsets_sec.iter().flatten().all(|offset| offset.is_finite())
             })), "invalid batting-eye timing inputs in game {}", game.id);
-            visit_paired(&result, swings, 2, false, |swing| {
+            visit_paired(&result, swings, arm_count, false, |swing| {
                 let timing = swing.batting_eye_timing.expect("validated batting-eye timing");
                 let strikes = usize::from(timing.strikes);
                 let baseline = swing.plays[0].batting;
-                let trial = swing.plays[1].batting;
                 let (_, batter) = by_batter.entry(swing.batter_id)
-                    .or_insert_with(|| (timing.live_batting_eye, Default::default()));
+                    .or_insert_with(|| (timing.live_batting_eye, new_counts()));
                 for counts in [&mut pooled, &mut per_seed, batter] {
-                    counts[strikes].observe(timing, baseline, trial);
+                    for ((arm, play), &offsets) in counts[strikes].iter_mut().zip(&swing.plays).zip(&timing.offsets_sec) {
+                        arm.observe(offsets, baseline, play.batting);
+                    }
                 }
             })?;
         }
@@ -1027,21 +1053,33 @@ pub(super) fn run_batting_eye_timing(
         eprintln!("batting-eye timing, seed {seed}: {} games complete", games.len());
     }
     ensure!(!by_batter.is_empty(), "no live swings for batting-eye timing");
-    Ok(json!({
-        "definition": "The live arm determines the game and all swing decisions. Both arms use the same actual pitch, expected pitch, timing noise draws, and swing execution draws. The median arm changes batting eye only in pitch timing. Both arms apply the existing pitch adaptation and contact model. Strike-count arrays are indexed by the pre-pitch count, from zero to two.",
+    let intervention = if floor_sweep {
+        "Trial floors raise the position uncertainty only when the live sigma is lower. The floor applies to both simulated position error and the estimator's assumed uncertainty. The batting-eye rating and the legacy timing fallback use their normal values."
+    } else {
+        "The median arm changes batting eye only in pitch timing."
+    };
+    let batter_rows = by_batter.iter().map(|(&id, (eye, counts))| {
+        let mut row = json!({"batter_id": id, "live_batting_eye": eye, "by_strikes": report(counts)});
+        if floor_sweep {
+            row["live_observation_sigma_mm"] = json!(pitch_timing_observation_sigma_m(*eye) * 1000.0);
+        }
+        row
+    }).collect::<Vec<_>>();
+    let mut result = json!({
+        "definition": format!("The live arm determines the game and all swing decisions. All arms use the same actual pitch, expected pitch, standardized timing noise draws, and swing execution draws. {intervention} Strike-count arrays are indexed by the pre-pitch count, from zero to two."),
         "season_roster_batters": n,
         "roster_median_batting_eye": roster_median,
         "live_median_batting_eye": live_median,
         "simulation_settings": simulation.settings(),
         "roster_swing_power_median": power_median,
         "pooled_by_strikes": report(&pooled),
-        "by_batter": by_batter.iter().map(|(&id, (eye, counts))| json!({
-            "batter_id": id,
-            "live_batting_eye": eye,
-            "by_strikes": report(counts),
-        })).collect::<Vec<_>>(),
+        "by_batter": batter_rows,
         "reports": reports,
-    }))
+    });
+    if floor_sweep {
+        result["median_observation_sigma_mm"] = json!(median_sigma_m * 1000.0);
+    }
+    Ok(result)
 }
 
 fn simulate_paired_game(game: &GameSchedule, seed: u64, max_pitches: u32) -> Result<GameResult> {

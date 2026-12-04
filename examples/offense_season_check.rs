@@ -334,6 +334,9 @@ struct Args {
         "infield_opportunity_diagnostics", "outfield_advance_diagnostics", "no_bounce_catch_diagnostics"
     ])]
     paired_batting_eye_timing: bool,
+    /// Sweep small observation-noise floors on the same scheduled swings.
+    #[arg(long, requires = "paired_batting_eye_timing")]
+    pitch_timing_noise_floor_sweep: bool,
     /// Compare full regular-season games with 100%, 75%, and 50% of the upper correction retained.
     #[arg(long, conflicts_with_all = [
         "batting_balance_comparison", "pitch_call_audit", "paired_bat_control", "paired_attack_angle",
@@ -1427,7 +1430,12 @@ fn run(args: Args) -> Result<()> {
     } else if args.paired_bat_control {
         output["paired_bat_control"] = intent_aim_comparison::run_bat_control(&args, &games, &repo)?;
     } else if args.paired_batting_eye_timing {
-        output["paired_batting_eye_timing"] =
+        let key = if args.pitch_timing_noise_floor_sweep {
+            "paired_pitch_timing_noise_floor"
+        } else {
+            "paired_batting_eye_timing"
+        };
+        output[key] =
             intent_aim_comparison::run_batting_eye_timing(&args, &games, &repo)?;
     } else if args.paired_attack_angle {
         output["paired_attack_angle"] = intent_aim_comparison::run_attack_angle(&args, &games)?;
@@ -2017,6 +2025,9 @@ mod tests {
     fn batting_eye_timing_is_a_standalone_scheduled_replay() {
         let flags = ["check", "--season", "2026", "--paired-batting-eye-timing"];
         assert!(Args::try_parse_from(flags).unwrap().paired_batting_eye_timing);
+        let sweep = "--pitch-timing-noise-floor-sweep";
+        assert!(Args::try_parse_from(["check", "--season", "2026", sweep]).is_err());
+        assert!(Args::try_parse_from(flags.into_iter().chain([sweep])).unwrap().pitch_timing_noise_floor_sweep);
         assert!(Args::try_parse_from(flags.into_iter().chain(["--paired-bat-control"])).is_err());
         assert!(Args::try_parse_from(flags.into_iter().chain(["--legacy-flight-drag"])).is_err());
     }
