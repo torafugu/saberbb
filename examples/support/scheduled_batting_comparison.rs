@@ -1,6 +1,6 @@
 use super::{
     Args, Counts, GameSchedule, accumulate, batted_ball_hit_conversion, bip_audit::is_bip,
-    derived_seed, flight_carry_diagnostics, lift_line_drive_transitions, outfield_depth_sweep,
+    derived_seed, flight_carry_diagnostics, lift_line_drive_transitions, outfield_alignment, outfield_depth_sweep,
     paired_airborne_lift,
     upper_angle_batted_ball,
     upper_angle_fence_plays,
@@ -32,7 +32,8 @@ use saberbb::{
             game::{BattingResult, GameResult},
             game_state::{
                 with_airborne_lift_audit, with_airborne_lift_line_drive_trace, with_fence_play_audit,
-                with_outfield_depth_audit, with_outfield_depth_trial,
+                ALIGNMENT_BASE_DEPTH_M, with_outfield_alignment_audit, with_outfield_depth_audit,
+                with_outfield_depth_trial,
             },
             game_stats::PlayerGameBatting,
         },
@@ -52,6 +53,7 @@ pub(super) enum Comparison {
     BatTransfer,
     OutfieldAirDirection,
     OutfieldDepth,
+    OutfieldAlignment,
     PitchTimingNoiseFloor,
     BattedBallHitConversion,
 }
@@ -66,7 +68,7 @@ impl Comparison {
             }
             Self::BatTransfer => with_bat_transfer_trial(factor, run),
             Self::OutfieldAirDirection => with_outfield_air_direction_expansion(factor, run),
-            Self::OutfieldDepth => with_outfield_depth_trial(factor as i8, run),
+            Self::OutfieldDepth | Self::OutfieldAlignment => with_outfield_depth_trial(factor as i8, run),
             Self::PitchTimingNoiseFloor => {
                 with_pitch_timing_observation_noise_floor(factor / 1000.0, run)
             }
@@ -286,6 +288,13 @@ pub(super) fn run(
              depth, with their usual starting angles. Qualification is 3.1 PA per simulated \
              team game, rounded half up. Diagnostic AB counts sacrifice-fly outs as at-bats.",
         ),
+        Comparison::OutfieldAlignment => (
+            None,
+            &[ALIGNMENT_BASE_DEPTH_M as f64],
+            "outfield_depth_offset_m",
+            "The scheduled game uses the fixed baseline depth. Depth-only, pull-side-only and \
+             combined alignments replay the same contacts using a separately scouted batter profile.",
+        ),
         Comparison::BattedBallHitConversion => (
             None,
             &[DEFAULT_PITCH_TIMING_OBSERVATION_NOISE_FLOOR_MM],
@@ -326,6 +335,7 @@ pub(super) fn run(
             | Comparison::PitchTimingNoiseFloor
             | Comparison::BattedBallHitConversion
             | Comparison::OutfieldDepth
+            | Comparison::OutfieldAlignment
     )
     .then(|| {
         games
@@ -338,6 +348,7 @@ pub(super) fn run(
         Comparison::BattedBallHitConversion => args.batted_ball_hit_conversion_batter_ids.as_slice(),
         Comparison::PitchTimingNoiseFloor => args.pitch_timing_noise_floor_batter_ids.as_slice(),
         Comparison::OutfieldDepth => args.outfield_depth_batter_ids.as_slice(),
+        Comparison::OutfieldAlignment => args.outfield_alignment_batter_ids.as_slice(),
         _ => &[],
     }
     .iter()
@@ -349,6 +360,11 @@ pub(super) fn run(
             "batter {id} is missing from the selected regular-season rosters"
         );
     }
+    let scouting = if matches!(comparison, Comparison::OutfieldAlignment) {
+        Some(outfield_alignment::Scouting::run(args, games, repo, &simulation, power_median)?)
+    } else {
+        None
+    };
     let mut arms = Vec::new();
     for &factor in factors {
         let label = if matches!(comparison, Comparison::OutfieldAirDirection) {
@@ -394,6 +410,8 @@ pub(super) fn run(
                 .then(|| outfield_depth_sweep::Audit::new(&tracked_ids))
         };
         let mut pooled_depth = new_depth_audit();
+        let new_alignment_audit = || scouting.as_ref().map(|_| outfield_alignment::Audit::new(&tracked_ids));
+        let mut pooled_alignment = new_alignment_audit();
         let mut reports = Vec::new();
         for &seed in &args.seeds {
             let mut summary = Summary::default();
@@ -404,6 +422,7 @@ pub(super) fn run(
             let mut lift = new_lift_audit();
             let mut line_drives = new_line_drive_audit();
             let mut depth = new_depth_audit();
+            let mut alignment = new_alignment_audit();
             let mut teams = BTreeMap::new();
             let mut players = BTreeMap::new();
             for game in games {
@@ -419,11 +438,21 @@ pub(super) fn run(
                         )
                     })
                 };
+                let alignment_audit = alignment.as_mut();
+                let simulate_with_alignment = || {
+                    if let Some((scouting, audit)) = scouting.as_ref().zip(alignment_audit) {
+                        let (result, plays) = with_outfield_alignment_audit(scouting.alignments.clone(), simulate);
+                        audit.observe(&plays);
+                        result
+                    } else {
+                        simulate()
+                    }
+                };
                 let simulate_and_capture_fence = || {
                     if fence.is_some() {
-                        with_fence_play_audit(simulate)
+                        with_fence_play_audit(simulate_with_alignment)
                     } else {
-                        (simulate(), Vec::new())
+                        (simulate_with_alignment(), Vec::new())
                     }
                 };
                 let simulate_and_capture_lift = || {
@@ -531,6 +560,12 @@ pub(super) fn run(
                     pooled_audit.merge(audit);
                 }
             }
+            if let Some(audit) = alignment {
+                report["outfield_alignment"] = audit.report();
+                if let Some(pooled_audit) = &mut pooled_alignment {
+                    pooled_audit.merge(audit);
+                }
+            }
             reports.push(report);
             pooled.merge(summary);
             eprintln!(
@@ -578,6 +613,10 @@ pub(super) fn run(
         }
         if let Some(audit) = pooled_depth {
             arm["pooled"]["outfield_depth_sweep"] = audit.report(true);
+        }
+        if let Some((scouting, audit)) = scouting.as_ref().zip(pooled_alignment) {
+            arm["outfield_scouting"] = scouting.report(&tracked_ids);
+            arm["pooled"]["outfield_alignment"] = audit.report();
         }
         arms.push(arm);
     }

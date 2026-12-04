@@ -253,6 +253,7 @@ impl GameState {
             record_contact_states: false,
             track_position_player_workload: false,
             outfield_depth_offset_m: self.outfield_depth_offset_m,
+            center_field_angle_offset_deg: self.center_field_angle_offset_deg,
             away_manager: live.away_manager.clone(),
             home_manager: live.home_manager.clone(),
             batter_characters: live.batter_characters.clone(),

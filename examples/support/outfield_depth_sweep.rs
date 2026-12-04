@@ -16,7 +16,7 @@ const EV_EDGES: &[f64] = &[30.0, 40.2336, 45.0, 49.1744];
 const VLA_EDGES: &[f64] = &[0.0, 10.0, 20.0, 25.0, 35.0, 45.0];
 const DEPTH_EDGES: &[f64] = &[50.0, 70.0, 80.0, 90.0, 100.0, 110.0];
 
-fn first_impact_depth(ball: &BattedBall) -> Option<f64> {
+pub(super) fn first_impact_depth(ball: &BattedBall) -> Option<f64> {
     let bounce = ball.first_bounce_time.zip(ball.first_bounce_position);
     let wall = ball.fence_impact_time.zip(ball.fence_impact_position);
     bounce
