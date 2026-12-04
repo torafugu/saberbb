@@ -25,6 +25,32 @@ pub(crate) struct PitchTimingObservation {
     pub(crate) position_noise_floor_m: f64,
 }
 
+thread_local! {
+    static OBSERVATION_NOISE_FLOOR_M: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
+impl PitchTimingObservation {
+    pub(crate) fn for_game(enabled: bool) -> Self {
+        Self {
+            enabled,
+            position_noise_floor_m: OBSERVATION_NOISE_FLOOR_M.get(),
+        }
+    }
+}
+
+/// Use a longitudinal position-noise floor during a synchronous diagnostic replay.
+pub fn with_pitch_timing_observation_noise_floor<T>(floor_m: f64, run: impl FnOnce() -> T) -> T {
+    assert!(floor_m.is_finite() && floor_m >= 0.0);
+    struct Restore(f64);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            OBSERVATION_NOISE_FLOOR_M.set(self.0);
+        }
+    }
+    let _restore = Restore(OBSERVATION_NOISE_FLOOR_M.replace(floor_m));
+    run()
+}
+
 pub fn pitch_timing_observation_sigma_m(batting_eye: f64) -> f64 {
     TIMING_POSITION_SIGMA_M * (-0.5 * batting_eye.clamp(-4.0, 4.0)).exp()
 }
@@ -1195,6 +1221,18 @@ mod tests {
         assert_eq!(timing(2.0, floor), timing(1.0, 0.0));
         assert_ne!(timing(2.0, floor), timing(2.0, 0.0));
         assert_eq!(timing(0.0, floor), timing(0.0, 0.0));
+    }
+
+    #[test]
+    fn scheduled_observation_floor_is_scoped_to_the_replay() {
+        let floor = || PitchTimingObservation::for_game(true).position_noise_floor_m;
+        assert_eq!(floor(), 0.0);
+        with_pitch_timing_observation_noise_floor(0.0189, || {
+            assert_eq!(floor(), 0.0189);
+            with_pitch_timing_observation_noise_floor(0.0231, || assert_eq!(floor(), 0.0231));
+            assert_eq!(floor(), 0.0189);
+        });
+        assert_eq!(floor(), 0.0);
     }
 
     #[test]

@@ -1567,10 +1567,7 @@ impl GameState {
 
         let location_bias = calculate_location_bias(pitched_ball.actual_location);
 
-        let observation = PitchTimingObservation {
-            enabled: self.observe_pitch_timing,
-            ..Default::default()
-        };
+        let observation = PitchTimingObservation::for_game(self.observe_pitch_timing);
         // Fork before either timing draw to reuse the same observation-noise samples.
         let trial_timings = intent_aim_audit::replay_pitch_timing(|trial| {
             let mut rng = self.rng.fork().ok_or(GameError::PairedContactRng)?;

@@ -17,6 +17,7 @@ use saberbb::{
             fielding_resolver::{
                 SCHEDULED_OUTFIELD_AIR_DIRECTION_EXTRA_DEG, with_outfield_air_direction_expansion,
             },
+            pitching_resolver::with_pitch_timing_observation_noise_floor,
         },
         shared::{
             game::{BattingResult, GameResult},
@@ -37,6 +38,7 @@ pub(super) enum Comparison {
     TwoStrikeBatControlCorrection,
     BatTransfer,
     OutfieldAirDirection,
+    PitchTimingNoiseFloor,
 }
 
 impl Comparison {
@@ -48,8 +50,15 @@ impl Comparison {
             }
             Self::BatTransfer => with_bat_transfer_trial(factor, run),
             Self::OutfieldAirDirection => with_outfield_air_direction_expansion(factor, run),
+            Self::PitchTimingNoiseFloor => {
+                with_pitch_timing_observation_noise_floor(factor / 1000.0, run)
+            }
         }
     }
+}
+
+fn required_batting_pa(team_games: u64) -> u64 {
+    (31 * team_games + 5) / 10
 }
 
 fn qualified_batting(
@@ -59,7 +68,7 @@ fn qualified_batting(
 ) -> Value {
     let mut ranked = Vec::new();
     for (&id, counts) in players {
-        let required_pa = (31 * teams[&roster[&id]].games + 5) / 10;
+        let required_pa = required_batting_pa(teams[&roster[&id]].games);
         if counts.ab > 0 && counts.pa >= required_pa {
             let hits = counts.single + counts.double + counts.triple + counts.hr;
             ranked.push((id, hits as f64 / counts.ab as f64, counts));
@@ -159,14 +168,15 @@ struct Summary {
     fielding: FieldingCounts,
     batter: Counts,
     batter_launches: LaunchCounts,
+    tracked_batters: BTreeMap<i64, Counts>,
 }
 
 impl Summary {
-    fn report(&self, batter_id: Option<i64>) -> Value {
+    fn report(&self, batter_id: Option<i64>, required_pa: Option<&BTreeMap<i64, u64>>) -> Value {
         let mut league = self.league.json();
         league["doubles_per_pa"] = json!((self.league.pa > 0)
             .then(|| self.league.double as f64 / self.league.pa as f64));
-        json!({
+        let mut report = json!({
             "league": league,
             "league_launches": self.league_launches,
             "league_fielding": self.fielding,
@@ -175,7 +185,24 @@ impl Summary {
                 "batting": self.batter.json(),
                 "launches": self.batter_launches,
             })),
-        })
+        });
+        if !self.tracked_batters.is_empty() {
+            report["tracked_batters"] = json!(
+                self.tracked_batters
+                    .iter()
+                    .map(|(&id, counts)| {
+                        let mut row = json!({"batter_id": id, "batting": counts.json()});
+                        if let Some(required_pa) = required_pa {
+                            let minimum = required_pa[&id];
+                            row["required_pa"] = json!(minimum);
+                            row["qualified"] = json!(counts.ab > 0 && counts.pa >= minimum);
+                        }
+                        row
+                    })
+                    .collect::<Vec<_>>()
+            );
+        }
+        report
     }
 
     fn merge(&mut self, other: Self) {
@@ -184,6 +211,9 @@ impl Summary {
         self.fielding.merge(other.fielding);
         self.batter.merge(other.batter);
         self.batter_launches.merge(other.batter_launches);
+        for (id, counts) in other.tracked_batters {
+            self.tracked_batters.entry(id).or_default().merge(counts);
+        }
     }
 }
 
@@ -225,6 +255,12 @@ pub(super) fn run(
             "outfield_air_direction_trial",
             "When the ordinary search finds no airborne attempt, the trial admits direction-excluded outfielders that pass the distance filter to the pre-impact search. The sweep widens each side of the usual direction range by the recorded angle. A null angle allows all directions.",
         ),
+        Comparison::PitchTimingNoiseFloor => (
+            None,
+            &[0.0, 18.9, 23.1],
+            "pitch_timing_observation_noise_floor_mm",
+            "The position-noise floor is an absolute value in millimeters and applies to both sampled observations and estimated uncertainty. Qualification is 3.1 PA per simulated team game, rounded half up. The diagnostic AB counts sacrifice-fly outs as at-bats.",
+        ),
     };
     if let Some(id) = batter_id {
         ensure!(
@@ -239,14 +275,35 @@ pub(super) fn run(
         );
     }
     let simulation = ScheduledGameSimulation::new(load_app_config()?.simulation)?;
+    if matches!(comparison, Comparison::PitchTimingNoiseFloor) {
+        ensure!(
+            simulation.settings().observe_pitch_timing,
+            "the observation-noise floor comparison requires simulation.observe_pitch_timing=true"
+        );
+    }
     let power_median = roster_swing_power_median(repo.load_season_roster_swing_powers(args.season)?)?;
-    let roster = matches!(comparison, Comparison::TwoStrikeBatControlCorrection).then(|| {
+    let roster = matches!(
+        comparison,
+        Comparison::TwoStrikeBatControlCorrection | Comparison::PitchTimingNoiseFloor
+    )
+    .then(|| {
         games
             .iter()
             .flat_map(|game| [&game.away_team, &game.home_team])
             .flat_map(|team| team.players.iter().map(move |player| (player.info.id, team.id)))
             .collect::<BTreeMap<_, _>>()
     });
+    let tracked_ids: BTreeSet<_> = args
+        .pitch_timing_noise_floor_batter_ids
+        .iter()
+        .copied()
+        .collect();
+    for id in &tracked_ids {
+        ensure!(
+            roster.as_ref().is_some_and(|roster| roster.contains_key(id)),
+            "batter {id} is missing from the selected regular-season rosters"
+        );
+    }
     let mut arms = Vec::new();
     for &factor in factors {
         let label = if matches!(comparison, Comparison::OutfieldAirDirection) {
@@ -288,10 +345,19 @@ pub(super) fn run(
                 }
             }
             let qualified = roster.as_ref().map(|roster| qualified_batting(&players, &teams, roster));
+            let mut tracked_required_pa = BTreeMap::new();
+            if let Some(roster) = &roster {
+                for &id in &tracked_ids {
+                    tracked_required_pa.insert(id, required_batting_pa(teams[&roster[&id]].games));
+                    summary
+                        .tracked_batters
+                        .insert(id, players.remove(&id).unwrap_or_default());
+                }
+            }
             if let Some(id) = batter_id {
                 summary.batter = players.remove(&id).unwrap_or_default();
             }
-            let mut report = summary.report(batter_id);
+            let mut report = summary.report(batter_id, Some(&tracked_required_pa));
             report["seed"] = json!(seed.to_string());
             if let Some(qualified) = qualified {
                 report["qualified_batting"] = qualified;
@@ -310,7 +376,7 @@ pub(super) fn run(
         };
         let mut arm = json!({
             (factor_key): value,
-            "pooled": pooled.report(batter_id),
+            "pooled": pooled.report(batter_id, None),
             "reports": reports,
         });
         if matches!(comparison, Comparison::OutfieldAirDirection)

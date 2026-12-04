@@ -337,6 +337,28 @@ struct Args {
     /// Sweep small observation-noise floors on the same scheduled swings.
     #[arg(long, requires = "paired_batting_eye_timing")]
     pitch_timing_noise_floor_sweep: bool,
+    /// Replay full regular-season games with observation-noise floors at 0, 18.9 and 23.1 mm.
+    #[arg(long, conflicts_with_all = [
+        "paired_bat_control", "paired_attack_angle", "paired_batting_eye_timing",
+        "batting_balance_comparison", "bat_control_correction_comparison",
+        "bat_transfer_comparison", "outfield_air_direction_comparison",
+        "legacy_flight_drag", "pitch_call_audit", "pitch_around_0_2_edge_scale",
+        "swing_speed_batter_id", "batting_ability_batter_id", "pitch_bat_timing_comparison",
+        "contact_approach_comparison", "count_intent_comparison", "vertical_bat_control_comparison",
+        "contact_first_swing_speed_comparison", "contact_first_ev_terms", "contact_first_ev_comparison",
+        "intent_aim_comparison", "contact_length_comparison", "line_drive_lift_comparison",
+        "vertical_contact_sweep", "vertical_contact_comparison", "vertical_contact_paired_fielding",
+        "popup_vla_deflection_comparison", "popup_live_z_sweep", "popup_live_hla_sweep",
+        "popup_contact_zone", "timing_geometry_sweep", "right_field_first_comparison",
+        "no_bounce_margin_comparison", "pre_fence_pickup_comparison",
+        "bip_diagnostics", "fair_launch_diagnostics", "contact_direction_diagnostics",
+        "moving_collision_diagnostics", "selected_intent_diagnostics", "timing_scale_diagnostics",
+        "infield_opportunity_diagnostics", "outfield_advance_diagnostics", "no_bounce_catch_diagnostics"
+    ])]
+    pitch_timing_noise_floor_comparison: bool,
+    /// Report these batters' season lines in addition to the full league.
+    #[arg(long, value_delimiter = ',', requires = "pitch_timing_noise_floor_comparison")]
+    pitch_timing_noise_floor_batter_ids: Vec<i64>,
     /// Compare full regular-season games with 100%, 75%, and 50% of the upper correction retained.
     #[arg(long, conflicts_with_all = [
         "batting_balance_comparison", "pitch_call_audit", "paired_bat_control", "paired_attack_angle",
@@ -1161,6 +1183,7 @@ fn schedules(
             || args.pitch_call_audit
             || args.paired_bat_control_live
             || args.paired_batting_eye_timing
+            || args.pitch_timing_noise_floor_comparison
             || args.bat_control_correction_comparison
             || args.bat_transfer_comparison
             || args.outfield_air_direction_comparison
@@ -1347,7 +1370,9 @@ fn run(args: Args) -> Result<()> {
     let games = schedules(&conn, &repo, &args)?;
     let input_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&games)?));
     I18nManager::init("en-US");
-    let comparison = if args.bat_control_correction_two_strike {
+    let comparison = if args.pitch_timing_noise_floor_comparison {
+        Some(scheduled_batting_comparison::Comparison::PitchTimingNoiseFloor)
+    } else if args.bat_control_correction_two_strike {
         Some(scheduled_batting_comparison::Comparison::TwoStrikeBatControlCorrection)
     } else if args.bat_control_correction_comparison {
         Some(scheduled_batting_comparison::Comparison::BatControlCorrection)
@@ -2030,6 +2055,21 @@ mod tests {
         assert!(Args::try_parse_from(flags.into_iter().chain([sweep])).unwrap().pitch_timing_noise_floor_sweep);
         assert!(Args::try_parse_from(flags.into_iter().chain(["--paired-bat-control"])).is_err());
         assert!(Args::try_parse_from(flags.into_iter().chain(["--legacy-flight-drag"])).is_err());
+    }
+
+    #[test]
+    fn scheduled_noise_floor_runs_as_its_own_comparison() {
+        let base = ["check", "--season", "2026"];
+        let players = ["--pitch-timing-noise-floor-batter-ids", "584,616"];
+        let comparison = ["--pitch-timing-noise-floor-comparison"];
+        assert!(Args::try_parse_from(base.into_iter().chain(players)).is_err());
+        let args = Args::try_parse_from(base.into_iter().chain(players).chain(comparison)).unwrap();
+        assert!(args.pitch_timing_noise_floor_comparison);
+        assert_eq!(args.pitch_timing_noise_floor_batter_ids, [584, 616]);
+        assert!(
+            Args::try_parse_from(base.into_iter().chain(comparison).chain(["--paired-batting-eye-timing"]))
+                .is_err()
+        );
     }
 
     #[test]

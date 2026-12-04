@@ -241,6 +241,22 @@ includes the actual floors in millimeters and the baseline noise by batter.
 Values are chosen for screening. The live decision determines subsequent
 pitches in all arms.
 
+To test the two selected floors over full games, run the scheduled comparison:
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 7,42,20261108 --pitch-timing-noise-floor-comparison --pitch-timing-noise-floor-batter-ids 584,616 > pitch_timing_noise_floor_season_2026.json
+```
+
+The arms use fixed floors of 0, 18.9, and 23.1 mm. They share the schedule,
+each game's initial seed and the saved pregame history, and each replay
+follows its own outcomes from first pitch to last. This comparison uses the
+observation-based pitch timing model with `simulation.observe_pitch_timing=true`.
+
+Compare the pooled league batting average, strikeouts per PA and home runs
+per PA. Each seed report includes `qualified_batting` and the requested
+`tracked_batters`, with their batting lines and qualification status. As in
+the other scheduled comparisons, diagnostic AB includes sacrifice-fly outs.
+
 To investigate a specific outlier, select the displayed PA and HR or supply
 `--batter-id ID`. Omit `--season` when matching the career batting screen.
 
