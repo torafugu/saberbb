@@ -59,6 +59,8 @@ mod count_intent_audit;
 pub use count_intent_audit::{CountIntentSwing, with_count_intent_audit};
 mod fielding_scoring;
 use fielding_scoring::{DefenseMisplay, PlayOutcome};
+mod airborne_lift_audit;
+pub use airborne_lift_audit::{LiftOutcome, LiftPlay, with_airborne_lift_audit};
 mod fence_play_audit;
 pub use fence_play_audit::{
     FencePlayAudit, FencePlayFlight, NEAR_FENCE_BOUNCE_GAP_M, UPPER_ANGLE_MAX_DEG,
@@ -1968,6 +1970,14 @@ impl GameState {
         if let Some((ball, metrics)) = flight.as_ref() {
             fence_play_audit::record(self, batter_id, ball, metrics);
         }
+        let lift_play = airborne_lift_audit::prepare(
+            self,
+            pitcher_id,
+            batter_id,
+            batter.batting_side,
+            swing_contact,
+            flight,
+        );
         let count_seq = self.count_seq;
         self.commit_swing(
             pitcher_id,
@@ -1978,6 +1988,9 @@ impl GameState {
         )?;
         if let Some(pair) = pair {
             pair.record(self, count_seq, flight);
+        }
+        if let Some(play) = lift_play {
+            play.record(self, count_seq);
         }
         Ok(())
     }

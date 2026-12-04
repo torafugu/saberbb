@@ -1,5 +1,6 @@
 use super::batting_calibration::{BAT_CONTROL_CORRECTION_MIDPOINT, uncorrected_fraction};
 use crate::domain::shared::flight_drag::{self, FlightDragModel};
+use crate::domain::shared::flight_reference;
 use crate::domain::random_provider::RandomProvider;
 use crate::domain::resolver::pitching_resolver::PitchDisplacement;
 use crate::domain::shared::ball::{
@@ -13,6 +14,7 @@ use crate::domain::strategy::batting_strategy::SwingExecution;
 use crate::domain::strategy::pitching_strategy::{TargetZone, TargetZoneSimilarity};
 use crate::domain::util::{GRAVITY, PolarPosition, sigmoid};
 
+use glam::DVec3;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 use strum_macros::{AsRefStr, EnumString};
@@ -1273,7 +1275,48 @@ pub fn calculate_trajectory_with_environment(
         GROUND_FRICTION,
         None::<fn(GrounderFlightSample)>,
         None,
+        None,
     )
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum AirborneLiftTrial {
+    PublishedStrength,
+    FixedSpinAxis,
+    Combined,
+}
+
+pub(crate) fn replay_airborne_lift(
+    ball: &BattedBall,
+    hla_deg: f64,
+    stadium: &Stadium,
+    trial: AirborneLiftTrial,
+) -> Result<BattedBall, GameError> {
+    integrate_trajectory(
+        ball.launch_speed,
+        ball.launch_angle,
+        hla_deg,
+        ball.spin_rate,
+        ball.spin_angle,
+        stadium,
+        TrajectoryEnvironment::for_stadium(stadium),
+        GROUND_FRICTION,
+        None::<fn(GrounderFlightSample)>,
+        None,
+        Some(trial),
+    )
+}
+
+fn spin_axis_at_launch(air_velocity: DVec3, spin_angle_deg: f64) -> Option<DVec3> {
+    let u = air_velocity.try_normalize()?;
+    let vertical = DVec3::Z - u * u.z;
+    let up = if vertical.length() > 0.001 {
+        vertical.normalize()
+    } else {
+        DVec3::Z
+    };
+    let (sin, cos) = spin_angle_deg.to_radians().sin_cos();
+    Some(u.cross(up * cos + u.cross(up) * sin))
 }
 
 const GROUND_FRICTION: f64 = 0.25;
@@ -1305,6 +1348,7 @@ pub(crate) fn replay_grounder_flight(
         TrajectoryEnvironment::for_stadium(stadium),
         GROUND_FRICTION * friction_scale,
         Some(observe),
+        None,
         None,
     )
 }
@@ -1347,6 +1391,7 @@ pub(crate) fn reconstruct_fence_flight(
         GROUND_FRICTION,
         Some(observe),
         Some(&mut events),
+        None,
     )?;
     Ok((replayed, events))
 }
@@ -1362,6 +1407,7 @@ fn integrate_trajectory(
     ground_friction: f64,
     mut observe: Option<impl FnMut(GrounderFlightSample)>,
     mut fair_fence_events: Option<&mut Vec<FairFenceEvent>>,
+    lift_trial: Option<AirborneLiftTrial>,
 ) -> Result<BattedBall, GameError> {
     if ![
         environment.impact_height_m,
@@ -1407,6 +1453,17 @@ fn integrate_trajectory(
     let wind_rad = environment.wind_direction_deg.to_radians();
     let wind_v_x = environment.wind_speed_ms * wind_rad.sin();
     let wind_v_y = environment.wind_speed_ms * wind_rad.cos();
+
+    let fixed_axis = match lift_trial {
+        Some(AirborneLiftTrial::FixedSpinAxis | AirborneLiftTrial::Combined) => {
+            spin_axis_at_launch(DVec3::new(v_x - wind_v_x, v_y - wind_v_y, v_z), spin_angle_deg)
+        }
+        _ => None,
+    };
+    let published_strength = matches!(
+        lift_trial,
+        Some(AirborneLiftTrial::PublishedStrength | AirborneLiftTrial::Combined)
+    );
 
     let mut current_time = 0.0;
     let dt = LIVE_FLIGHT_DT_SEC; // 10ms steps
@@ -1470,14 +1527,27 @@ fn integrate_trajectory(
             let mag_dir_y = cos_s * up_y + sin_s * right_y;
             let mag_dir_z = cos_s * up_z + sin_s * right_z;
 
-            // Magnitude of the Magnus acceleration
-            let magnus_accel = MAGNUS_COEFF * rel_speed * current_spin_rate;
+            // Trial lift stops at the first ground or wall contact.
+            let initial_flight = bounce_count == 0 && fence_impact_time_sec.is_none();
+            let magnus_accel = if initial_flight && published_strength {
+                let (_, cl) = flight_reference::coefficients(rel_speed, current_spin_rate);
+                let k = 0.5 * flight_drag::DENSITY_KG_M3 * PI * flight_drag::RADIUS_M.powi(2)
+                    / flight_drag::MASS_KG;
+                k * cl * rel_speed * rel_speed
+            } else {
+                MAGNUS_COEFF * rel_speed * current_spin_rate
+            };
 
-            (
-                magnus_accel * mag_dir_x,
-                magnus_accel * mag_dir_y,
-                magnus_accel * mag_dir_z,
-            )
+            if let Some(axis) = fixed_axis.filter(|_| initial_flight) {
+                let dir = axis.cross(DVec3::new(u_x, u_y, u_z));
+                (magnus_accel * dir.x, magnus_accel * dir.y, magnus_accel * dir.z)
+            } else {
+                (
+                    magnus_accel * mag_dir_x,
+                    magnus_accel * mag_dir_y,
+                    magnus_accel * mag_dir_z,
+                )
+            }
         } else {
             (0.0, 0.0, 0.0)
         };
@@ -1742,6 +1812,30 @@ mod tests {
     use crate::domain::util::Vector3D;
 
     type TestResult = Result<(), GameError>;
+
+    #[test]
+    fn airborne_strength_and_axis_are_independent_on_planar_topspin() {
+        let stadium = Stadium::new(1, "wide".into(), 500.0, 500.0, 2.0);
+        let env = TrajectoryEnvironment {
+            wind_speed_ms: 0.0,
+            stop_at_first_ground: true,
+            ..TrajectoryEnvironment::for_stadium(&stadium)
+        };
+        let carry = |trial| {
+            integrate_trajectory(
+                46.0, 22.0, 0.0, 800.0, 180.0, &stadium, env, GROUND_FRICTION,
+                None::<fn(GrounderFlightSample)>, None, trial,
+            )
+            .unwrap().first_bounce_position.unwrap().distance
+        };
+        let current = carry(None);
+        let strength = carry(Some(AirborneLiftTrial::PublishedStrength));
+        let axis = carry(Some(AirborneLiftTrial::FixedSpinAxis));
+        let combined = carry(Some(AirborneLiftTrial::Combined));
+        assert!(strength < current - 4.0);
+        assert!((axis - current).abs() < 1e-9);
+        assert!((combined - strength).abs() < 1e-9);
+    }
 
     #[test]
     fn bat_control_trial_only_compresses_the_upper_correction() {
