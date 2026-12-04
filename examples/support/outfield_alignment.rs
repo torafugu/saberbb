@@ -33,8 +33,6 @@ use std::{
 
 const MIN_DEPTH_SAMPLE: u64 = 50;
 const MIN_SPRAY_SAMPLE: u64 = 30;
-const MIN_DEEP_SHARE: f64 = 0.25;
-const MIN_PULL_SHARE: f64 = 0.55;
 const DEEP_BALL_M: f64 = 100.0;
 const MIN_AIR_VLA_DEG: f64 = 10.0;
 const PULL_EDGE_DEG: f64 = 15.0;
@@ -68,6 +66,7 @@ struct Tendency {
     deep_balls: u64,
     airborne_spray_sample: u64,
     pulled_airborne_balls: u64,
+    opposite_airborne_balls: u64,
 }
 
 impl Tendency {
@@ -82,24 +81,58 @@ impl Tendency {
             && batting.final_hla_deg.is_finite()
         {
             self.airborne_spray_sample += 1;
-            self.pulled_airborne_balls += u64::from(side(-hand * batting.final_hla_deg) == "pull");
+            match side(-hand * batting.final_hla_deg) {
+                "pull" => self.pulled_airborne_balls += 1,
+                "opposite" => self.opposite_airborne_balls += 1,
+                _ => {}
+            }
         }
     }
 
-    fn alignment(&self) -> OutfieldBatterAlignment {
+    fn deep_share(&self) -> Option<f64> {
+        (self.depth_sample >= MIN_DEPTH_SAMPLE)
+            .then(|| self.deep_balls as f64 / self.depth_sample as f64)
+    }
+
+    fn pull_share(&self) -> Option<f64> {
+        (self.airborne_spray_sample >= MIN_SPRAY_SAMPLE)
+            .then(|| self.pulled_airborne_balls as f64 / self.airborne_spray_sample as f64)
+    }
+
+    fn alignment(
+        &self,
+        deep_cutoff: Option<f64>,
+        pull_cutoff: Option<f64>,
+    ) -> OutfieldBatterAlignment {
         OutfieldBatterAlignment {
-            deeper: self.depth_sample >= MIN_DEPTH_SAMPLE
-                && self.deep_balls as f64 / self.depth_sample as f64 >= MIN_DEEP_SHARE,
-            shade_pull: self.airborne_spray_sample >= MIN_SPRAY_SAMPLE
-                && self.pulled_airborne_balls as f64 / self.airborne_spray_sample as f64
-                    >= MIN_PULL_SHARE,
+            deeper: self.deep_balls > 0
+                && self
+                    .deep_share()
+                    .zip(deep_cutoff)
+                    .is_some_and(|(share, cutoff)| share >= cutoff),
+            shade_pull: self.pulled_airborne_balls > self.opposite_airborne_balls
+                && self
+                    .pull_share()
+                    .zip(pull_cutoff)
+                    .is_some_and(|(share, cutoff)| share >= cutoff),
         }
     }
+}
+
+fn upper_quartile(shares: impl Iterator<Item = f64>) -> Option<f64> {
+    let mut shares: Vec<_> = shares.collect();
+    if shares.is_empty() {
+        return None;
+    }
+    shares.sort_unstable_by(f64::total_cmp);
+    Some(shares[(3 * shares.len()).div_ceil(4) - 1])
 }
 
 pub(super) struct Scouting {
     seed: u64,
     tendencies: BTreeMap<i64, Tendency>,
+    deep_cutoff: Option<f64>,
+    pull_cutoff: Option<f64>,
     pub(super) alignments: Rc<BTreeMap<i64, OutfieldBatterAlignment>>,
 }
 
@@ -148,15 +181,19 @@ impl Scouting {
             "outfield alignment scouting, seed {seed}: {} games complete",
             games.len()
         );
+        let deep_cutoff = upper_quartile(tendencies.values().filter_map(Tendency::deep_share));
+        let pull_cutoff = upper_quartile(tendencies.values().filter_map(Tendency::pull_share));
         let alignments = Rc::new(
             tendencies
                 .iter()
-                .map(|(&id, t)| (id, t.alignment()))
+                .map(|(&id, t)| (id, t.alignment(deep_cutoff, pull_cutoff)))
                 .collect(),
         );
         Ok(Self {
             seed,
             tendencies,
+            deep_cutoff,
+            pull_cutoff,
             alignments,
         })
     }
@@ -172,11 +209,12 @@ impl Scouting {
             "thresholds": {
                 "minimum_depth_sample": MIN_DEPTH_SAMPLE,
                 "deep_ball_m": DEEP_BALL_M,
-                "minimum_deep_share": MIN_DEEP_SHARE,
+                "deep_share_75th_percentile": self.deep_cutoff,
                 "minimum_airborne_spray_sample": MIN_SPRAY_SAMPLE,
                 "minimum_airborne_vertical_angle_deg": MIN_AIR_VLA_DEG,
                 "pull_side_edge_deg": PULL_EDGE_DEG,
-                "minimum_pull_share": MIN_PULL_SHARE,
+                "pull_share_75th_percentile": self.pull_cutoff,
+                "requires_more_pull_than_opposite": true,
             },
             "tracked_batters": ids.iter().map(|id| json!({
                 "batter_id": id,
@@ -330,14 +368,23 @@ mod tests {
             deep_balls: 13,
             airborne_spray_sample: 20,
             pulled_airborne_balls: 20,
+            opposite_airborne_balls: 0,
         };
-        let alignment = tendency.alignment();
+        assert_eq!(
+            upper_quartile([0.55, 0.8, 0.3, 0.2].into_iter()),
+            Some(0.55)
+        );
+        assert_eq!(upper_quartile(std::iter::empty()), None);
+        let alignment = tendency.alignment(Some(0.25), Some(0.55));
         assert!(alignment.deeper && !alignment.shade_pull);
         tendency.deep_balls = 12;
         tendency.airborne_spray_sample = 40;
         tendency.pulled_airborne_balls = 22;
-        let alignment = tendency.alignment();
+        let alignment = tendency.alignment(Some(0.25), Some(0.55));
         assert!(!alignment.deeper && alignment.shade_pull);
+        tendency.airborne_spray_sample = 100;
+        tendency.opposite_airborne_balls = 29;
+        assert!(!tendency.alignment(Some(0.25), Some(0.2)).shade_pull);
         assert_eq!(side(15.0), "pull");
         assert_eq!(side(-15.0), "opposite");
         assert_eq!(side(0.0), "middle");

@@ -494,11 +494,14 @@ The ordinary alignment in this diagnostic starts all three outfielders 3 m
 deeper than the gameplay default. A separate scouting seed plays the same
 schedule at that depth. Its batter profiles are fixed before the evaluation
 seeds. The scouting sample uses fair non-home-run balls in play. A batter
-qualifies for extra depth with at least 50 measured first impacts and at least
-25% at 100 m or deeper. The spray sample requires a launch angle of at least
-10° and a recorded launch direction. A batter qualifies for pull-side shading
-with at least 30 spray samples and at least 55% launched 15° or more toward the
-pull side. These are experimental cutoffs, recorded in `outfield_scouting`.
+qualifies for extra depth with at least 50 measured first impacts and a share
+at 100 m or deeper at or above the scouting league's 75th percentile. The spray
+sample requires a launch angle of at least 10° and a recorded launch direction.
+A batter qualifies for pull-side shading with at least 30 spray samples, a
+share pulled 15° or more at or above the scouting league's 75th percentile,
+and more pull-side than opposite-field samples (same 15° boundary). Both
+percentiles are calculated among batters meeting the respective sample minimum,
+and are recorded in `outfield_scouting`.
 
 The `depth_only` arm places all three outfielders 6 m deeper than the gameplay
 default for eligible batters. The `pull_side_only` arm shades the center
