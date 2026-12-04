@@ -81,6 +81,8 @@ mod swing_speed_comparison;
 mod batting_ability_sweep;
 #[path = "support/throw_origin_audit.rs"]
 mod throw_origin_audit;
+#[path = "support/upper_angle_fence_plays.rs"]
+mod upper_angle_fence_plays;
 #[path = "support/upper_angle_batted_ball.rs"]
 mod upper_angle_batted_ball;
 #[path = "support/vertical_contact_game_sweep.rs"]
@@ -369,6 +371,9 @@ struct Args {
     /// Trace fair launches at vertical angles from 20 to below 35 degrees through fielding and running.
     #[arg(long, requires = "batted_ball_hit_conversion_batter_ids")]
     upper_angle_batted_ball_diagnostics: bool,
+    /// Record individual near-fence launches with trajectory and airborne fielding opportunities.
+    #[arg(long, requires = "upper_angle_batted_ball_diagnostics")]
+    upper_angle_fence_play_diagnostics: bool,
     /// Report these batters' season lines in addition to the full league.
     #[arg(long, value_delimiter = ',', requires = "pitch_timing_noise_floor_comparison")]
     pitch_timing_noise_floor_batter_ids: Vec<i64>,
@@ -2103,6 +2108,10 @@ mod tests {
         let traced = Args::try_parse_from(flags.into_iter().chain([upper_angle])).unwrap();
         assert!(traced.upper_angle_batted_ball_diagnostics);
         assert!(Args::try_parse_from(["check", "--season", "2026", upper_angle]).is_err());
+        let fence = "--upper-angle-fence-play-diagnostics";
+        assert!(Args::try_parse_from(flags.into_iter().chain([fence])).is_err());
+        let traced = Args::try_parse_from(flags.into_iter().chain([upper_angle, fence])).unwrap();
+        assert!(traced.upper_angle_fence_play_diagnostics);
         for conflicting in [
             "--pitch-timing-noise-floor-comparison",
             "--paired-batting-eye-timing",

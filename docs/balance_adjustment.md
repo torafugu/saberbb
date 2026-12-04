@@ -313,6 +313,39 @@ can differ when a subsequent advance is scored separately.
 league among landed outfield hits with a known batter base, matching the
 first-bounce distance, direction and stadium.
 
+Add the fence-play detail to trace one batter's individual plays:
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 73,101,20261204 --batted-ball-hit-conversion-batter-ids 627 --upper-angle-batted-ball-diagnostics --upper-angle-fence-play-diagnostics > upper_angle_fence_plays_2026.json
+```
+
+The `upper_angle_fence_plays` report covers the same [20°, 35°) vertical
+angle range. A play qualifies when the unfielded trajectory contacts or
+clears the fence, or when its first bounce is within 12 m of the fence.
+This uses the trajectory before considering the actual catch, so a fly
+out recorded in front of the fence can be included. The report compares
+near-fence plays with other batters in the same launch, spin and stadium
+bands, requiring at least five reference plays per band.
+
+For each tracked play, the integrated flight supplies the first fence
+event, its signed height relative to the top of the fence, and each
+outfielder's best arrival margin before the first bounce or fence
+contact. A positive arrival margin means the fielder can arrive before
+the ball at a point within reach. The required risk margin is reported
+separately. The flight replay checks the original trajectory result and
+positions before using the integrated probe. It does not draw random
+values. The recorded fielding result and candidate search are reported
+alongside it, with absent records kept distinct from failed searches.
+The unfielded fence event is a projection and can follow an actual catch.
+
+Use the `air_path` counts to distinguish arrived-too-late, below-risk,
+and viable but outside ordinary filters. An integrated opportunity
+is geometric feasibility. The actual search also uses its own sampled
+trajectory and can stop early, reject a candidate or encounter a
+fielding error. Check the recorded candidate search and result before
+attributing a difference to any one of these mechanics. Individual
+plays appear in the pooled report for the tracked batter IDs.
+
 To investigate a specific outlier, select the displayed PA and HR or supply
 `--batter-id ID`. Omit `--season` when matching the career batting screen.
 
