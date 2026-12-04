@@ -17,6 +17,8 @@ const AIR_DRAG_FACTOR: f64 = 0.95;
 const TIMING_OBSERVATION_TIMES_SEC: [f64; 2] = [0.050, 0.150];
 // Longitudinal position uncertainty and the batter's prior speed uncertainty.
 const TIMING_POSITION_SIGMA_M: f64 = 0.040;
+/// Irreducible longitudinal observation uncertainty used by the pitch timing model.
+pub const DEFAULT_PITCH_TIMING_OBSERVATION_NOISE_FLOOR_MM: f64 = 23.1;
 const TIMING_PRIOR_SPEED_SIGMA_MS: f64 = 2.5;
 
 #[derive(Clone, Copy, Default)]
@@ -26,7 +28,9 @@ pub(crate) struct PitchTimingObservation {
 }
 
 thread_local! {
-    static OBSERVATION_NOISE_FLOOR_M: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+    static OBSERVATION_NOISE_FLOOR_M: std::cell::Cell<f64> = const {
+        std::cell::Cell::new(DEFAULT_PITCH_TIMING_OBSERVATION_NOISE_FLOOR_MM / 1000.0)
+    };
 }
 
 impl PitchTimingObservation {
@@ -1226,13 +1230,15 @@ mod tests {
     #[test]
     fn scheduled_observation_floor_is_scoped_to_the_replay() {
         let floor = || PitchTimingObservation::for_game(true).position_noise_floor_m;
-        assert_eq!(floor(), 0.0);
+        let live = DEFAULT_PITCH_TIMING_OBSERVATION_NOISE_FLOOR_MM / 1000.0;
+        assert_eq!(floor(), live);
+        with_pitch_timing_observation_noise_floor(0.0, || assert_eq!(floor(), 0.0));
         with_pitch_timing_observation_noise_floor(0.0189, || {
             assert_eq!(floor(), 0.0189);
             with_pitch_timing_observation_noise_floor(0.0231, || assert_eq!(floor(), 0.0231));
             assert_eq!(floor(), 0.0189);
         });
-        assert_eq!(floor(), 0.0);
+        assert_eq!(floor(), live);
     }
 
     #[test]

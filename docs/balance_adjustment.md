@@ -257,6 +257,26 @@ per PA. Each seed report includes `qualified_batting` and the requested
 `tracked_batters`, with their batting lines and qualification status. As in
 the other scheduled comparisons, diagnostic AB includes sacrifice-fly outs.
 
+The observation-based timing model uses a 23.1 mm longitudinal noise floor in
+scheduled games. To examine how the remaining batting-average leaders turn
+balls in play into hits under that setting, run:
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 73,101,20261204 --batted-ball-hit-conversion-batter-ids 627,521 > batted_ball_hit_conversion_2026.json
+```
+
+The audit groups non-home-run balls in play and home runs by exit speed,
+vertical launch angle and stadium-relative horizontal direction. The hit rate
+counts singles, doubles and triples per non-home-run ball in play. For each
+batter and each band, the comparison uses the other players' hit rate. It then
+weights those rates by the batter's own mix of balls in play. The weighted
+rate estimates how much that mix contributes, and the gap between the batter's
+actual rate and the weighted rate measures the remaining within-band
+difference. The rates apply to common bands with known launch data, so check
+`batter_bip_coverage` alongside both differences. Within-band differences can
+still reflect factors such as running speed, spin or opposing defenses.
+Home-run counts and detailed pooled band counts are also included.
+
 To investigate a specific outlier, select the displayed PA and HR or supply
 `--batter-id ID`. Omit `--season` when matching the career batting screen.
 
