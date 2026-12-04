@@ -209,6 +209,7 @@ mod tests {
             protection_plays: None,
             vertical_break_plays: None,
             predicted_contact_correction_m: None,
+            batting_eye_timing: None,
         };
         let mut counts = TwoStrikeApproach::default();
         counts

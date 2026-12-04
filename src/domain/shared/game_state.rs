@@ -60,8 +60,8 @@ mod fielding_scoring;
 use fielding_scoring::{DefenseMisplay, PlayOutcome};
 mod intent_aim_audit;
 pub use intent_aim_audit::{
-    IntentAimOffsets, IntentAimPlay, IntentAimSwing, LineDriveAttackTimingTrial,
-    PitchBatTimingTrial, TwoStrikePitch, with_attack_angle_audit, with_bat_control_audit,
+    BattingEyeTimingReplay, IntentAimOffsets, IntentAimPlay, IntentAimSwing, LineDriveAttackTimingTrial,
+    PitchBatTimingTrial, TwoStrikePitch, with_attack_angle_audit, with_bat_control_audit, with_batting_eye_timing_audit,
     with_contact_approach_audit, with_contact_first_speed_audit, with_contact_length_audit,
     with_downward_timing_height_audit, with_intent_aim_audit, with_line_drive_attack_timing_audit,
     with_pitch_bat_timing_audit, with_predicted_contact_correction_audit,
@@ -1566,6 +1566,22 @@ impl GameState {
 
         let location_bias = calculate_location_bias(pitched_ball.actual_location);
 
+        // Fork before either timing draw so both eyes see the same observation noise.
+        let trial_timing = if let Some(eye) = intent_aim_audit::batting_eye_timing_median() {
+            let mut rng = self.rng.fork().ok_or(GameError::PairedContactRng)?;
+            Some(calculate_pitch_offset_with_timing(
+                rng.as_mut(),
+                &pitched_ball,
+                &expected_ball,
+                &matchup,
+                &location_bias,
+                eye,
+                self.base_four_seam_speed,
+                self.observe_pitch_timing,
+            ).timing_offset_sec)
+        } else {
+            None
+        };
         let pitch_displacement = calculate_pitch_offset_with_timing(
             self.rng.as_mut(),
             &pitched_ball,
@@ -1662,7 +1678,7 @@ impl GameState {
             let (swing_contact, paired_swing) = self.evaluate_swing_contact(
                 &batter,
                 (&pitched_ball, &expected_ball),
-                &pitch_displacement,
+                (&pitch_displacement, trial_timing),
                 &batting_factor,
                 intent,
             )?;
@@ -1801,7 +1817,7 @@ impl GameState {
         &mut self,
         batter: &BatterInfo,
         (pitched_ball, expected_ball): (&PitchedBall, &PitchedBall),
-        pitch_displacement: &PitchDisplacement,
+        (pitch_displacement, trial_timing): (&PitchDisplacement, Option<f64>),
         batting_factor: &BattingFactor,
         intent: BattedBallIntent,
     ) -> Result<(SwingContactResult, Option<PairedSwing>), GameError> {
@@ -1827,7 +1843,7 @@ impl GameState {
             intent,
             batter,
             (*pitched_ball, *expected_ball),
-            pitch_displacement,
+            (pitch_displacement, trial_timing),
             batting_factor,
             &swing_error,
         )?;

@@ -208,6 +208,21 @@ world X, timing displacement and bat-frame offsets appear under
 `contact_geometry`. The after-execution stage includes the applied aim and
 contact-policy adjustments.
 
+To isolate the contribution of the batter's timing ability, replay scheduled
+swings against the same pitch, expected pitch and observation-noise draws:
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 36 --paired-batting-eye-timing > batting_eye_timing_2026.json
+```
+
+Under `paired_batting_eye_timing.by_batter`, compare `live` with `median_eye` for
+each pre-pitch strike count. The reference is the median of current non-pitcher
+batters on the full season rosters, after the usual scheduled-game adjustment.
+It enters only the pitch timing estimate. The original swing decisions and
+the rest of each simulated game follow the live arm. `timing_error_ms` shows
+the error at each stage, and `whiffs_gained` and `whiffs_lost` count paired
+outcome changes. The report covers swings, including misses and fouls.
+
 To investigate a specific outlier, select the displayed PA and HR or supply
 `--batter-id ID`. Omit `--season` when matching the career batting screen.
 

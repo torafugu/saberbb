@@ -225,7 +225,7 @@ mod tests {
             let (contact, _) = game.evaluate_swing_contact(
                 &active.batter,
                 (&pitch, &pitch),
-                &displacement,
+                (&displacement, None),
                 &factor,
                 BattedBallIntent::LineDrive,
             )?;
