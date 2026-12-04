@@ -9,7 +9,12 @@ use saberbb::domain::{
         ScheduledGameSimulation, roster_swing_power_median,
     },
     random_provider::RealRng,
-    resolver::{batting_resolver::SwingContactType, pitching_resolver::pitch_timing_observation_sigma_m},
+    resolver::{
+        batting_resolver::SwingContactType,
+        pitching_resolver::{
+            DEFAULT_PITCH_TIMING_OBSERVATION_NOISE_FLOOR_MM, pitch_timing_observation_sigma_m,
+        },
+    },
     shared::{
         ball::OutboundResult,
         game::{BattingResult, GameResult},
@@ -981,6 +986,10 @@ pub(super) fn run_batting_eye_timing(
     let roster_median = eyes[(n - 1) / 2].midpoint(eyes[n / 2]);
     let live_median = roster_median - GAME_BATTING_EYE_REDUCTION;
     let median_sigma_m = pitch_timing_observation_sigma_m(live_median);
+    let live_floor_mm = simulation
+        .settings()
+        .observe_pitch_timing
+        .then_some(DEFAULT_PITCH_TIMING_OBSERVATION_NOISE_FLOOR_MM);
     let floor_fractions = [0.35, 0.45, 0.55];
     let floor_sweep = args.pitch_timing_noise_floor_sweep;
     let trials = if floor_sweep {
@@ -1054,14 +1063,16 @@ pub(super) fn run_batting_eye_timing(
     }
     ensure!(!by_batter.is_empty(), "no live swings for batting-eye timing");
     let intervention = if floor_sweep {
-        "Trial floors raise the position uncertainty only when the live sigma is lower. The floor applies to both simulated position error and the estimator's assumed uncertainty. The batting-eye rating and the legacy timing fallback use their normal values."
+        "Each trial replaces the live floor and limits how low the batter-specific position uncertainty can go. The floor applies to both simulated position error and the estimator's assumed uncertainty. The batting-eye rating and the legacy timing fallback use their normal values."
     } else {
         "The median arm changes batting eye only in pitch timing."
     };
     let batter_rows = by_batter.iter().map(|(&id, (eye, counts))| {
         let mut row = json!({"batter_id": id, "live_batting_eye": eye, "by_strikes": report(counts)});
         if floor_sweep {
-            row["live_observation_sigma_mm"] = json!(pitch_timing_observation_sigma_m(*eye) * 1000.0);
+            row["live_observation_sigma_mm"] = json!(
+                live_floor_mm.map(|floor| (pitch_timing_observation_sigma_m(*eye) * 1000.0).max(floor))
+            );
         }
         row
     }).collect::<Vec<_>>();
@@ -1070,6 +1081,7 @@ pub(super) fn run_batting_eye_timing(
         "season_roster_batters": n,
         "roster_median_batting_eye": roster_median,
         "live_median_batting_eye": live_median,
+        "live_observation_noise_floor_mm": live_floor_mm,
         "simulation_settings": simulation.settings(),
         "roster_swing_power_median": power_median,
         "pooled_by_strikes": report(&pooled),

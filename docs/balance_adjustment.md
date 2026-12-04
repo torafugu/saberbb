@@ -231,9 +231,9 @@ cargo run --locked --release --example offense_season_check -- --season 2026 --g
 
 `paired_pitch_timing_noise_floor` compares the live model with minimum
 longitudinal position noise at 35%, 45%, and 55% of the median hitter's
-standard deviation. The same normal draws enter all arms. A trial raises the
-actual observation noise and the estimator's assumed uncertainty together
-when a hitter would otherwise have a lower standard deviation.
+standard deviation before applying any floor. The same normal draws enter all
+arms. Each trial substitutes its own floor for the live floor. That floor
+applies to both sampled observations and the estimator's assumed uncertainty.
 
 Use `pooled_by_strikes` and `by_batter` to compare paired whiff and home-run
 transitions, hard fair contact, and timing errors by count. The report
@@ -241,7 +241,7 @@ includes the actual floors in millimeters and the baseline noise by batter.
 Values are chosen for screening. The live decision determines subsequent
 pitches in all arms.
 
-To test the two selected floors over full games, run the scheduled comparison:
+To compare the fixed floors over full games, run the scheduled comparison:
 
 ```sh
 cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 7,42,20261108 --pitch-timing-noise-floor-comparison --pitch-timing-noise-floor-batter-ids 584,616 > pitch_timing_noise_floor_season_2026.json
