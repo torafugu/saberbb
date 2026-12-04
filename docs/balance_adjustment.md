@@ -463,6 +463,26 @@ The scheduled game advances using its ordinary results and opens the source
 database read-only. The replay counts measure effects on the fixed set of
 contacts and can be used to choose a depth to test in a full-season experiment.
 
+### Full-game outfield depth comparison
+
+```sh
+export SABERBB_DB="/path/to/saberbb.db"
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 73,101,20261204 --outfield-depth-comparison --outfield-depth-batter-ids 627,521 > outfield_depth_comparison_2026.json
+```
+
+The three arms play the same regular-season schedule at 0, +3 and +6 m. The
+fielding trial applies to both defenses throughout each game. Each game starts
+with the same derived seed and saved pregame history in every arm. Fielding
+outcomes can change later plate appearances, so home-run totals can change
+across games. Each scheduled game reads its own pregame history from the source
+database. The comparison does not save any results.
+
+Use `arms[].outfield_depth_offset_m` to identify the arm. Compare league batting
+average, BABIP, home runs per PA, singles and doubles in `pooled.league` and the
+individual seed reports. `pooled.tracked_batters` includes the requested hitters.
+Each seed's `qualified_batting` includes the highest qualified batting average
+and the number of qualified hitters at or above .400.
+
 To investigate a specific outlier, select the displayed PA and HR or supply
 `--batter-id ID`. Omit `--season` when matching the career batting screen.
 

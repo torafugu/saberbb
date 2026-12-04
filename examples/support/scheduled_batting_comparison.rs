@@ -32,7 +32,7 @@ use saberbb::{
             game::{BattingResult, GameResult},
             game_state::{
                 with_airborne_lift_audit, with_airborne_lift_line_drive_trace, with_fence_play_audit,
-                with_outfield_depth_audit,
+                with_outfield_depth_audit, with_outfield_depth_trial,
             },
             game_stats::PlayerGameBatting,
         },
@@ -51,6 +51,7 @@ pub(super) enum Comparison {
     TwoStrikeBatControlCorrection,
     BatTransfer,
     OutfieldAirDirection,
+    OutfieldDepth,
     PitchTimingNoiseFloor,
     BattedBallHitConversion,
 }
@@ -65,6 +66,7 @@ impl Comparison {
             }
             Self::BatTransfer => with_bat_transfer_trial(factor, run),
             Self::OutfieldAirDirection => with_outfield_air_direction_expansion(factor, run),
+            Self::OutfieldDepth => with_outfield_depth_trial(factor as i8, run),
             Self::PitchTimingNoiseFloor => {
                 with_pitch_timing_observation_noise_floor(factor / 1000.0, run)
             }
@@ -276,6 +278,14 @@ pub(super) fn run(
             "pitch_timing_observation_noise_floor_mm",
             "The position-noise floor is an absolute value in millimeters and applies to both sampled observations and estimated uncertainty. Qualification is 3.1 PA per simulated team game, rounded half up. The diagnostic AB counts sacrifice-fly outs as at-bats.",
         ),
+        Comparison::OutfieldDepth => (
+            None,
+            &[0.0, 3.0, 6.0],
+            "outfield_depth_offset_m",
+            "Each arm moves all three outfielders radially farther from home by the specified \
+             depth, with their usual starting angles. Qualification is 3.1 PA per simulated \
+             team game, rounded half up. Diagnostic AB counts sacrifice-fly outs as at-bats.",
+        ),
         Comparison::BattedBallHitConversion => (
             None,
             &[DEFAULT_PITCH_TIMING_OBSERVATION_NOISE_FLOOR_MM],
@@ -315,6 +325,7 @@ pub(super) fn run(
         Comparison::TwoStrikeBatControlCorrection
             | Comparison::PitchTimingNoiseFloor
             | Comparison::BattedBallHitConversion
+            | Comparison::OutfieldDepth
     )
     .then(|| {
         games
@@ -323,10 +334,11 @@ pub(super) fn run(
             .flat_map(|team| team.players.iter().map(move |player| (player.info.id, team.id)))
             .collect::<BTreeMap<_, _>>()
     });
-    let tracked_ids: BTreeSet<_> = if audit_hit_conversion {
-        &args.batted_ball_hit_conversion_batter_ids
-    } else {
-        &args.pitch_timing_noise_floor_batter_ids
+    let tracked_ids: BTreeSet<_> = match comparison {
+        Comparison::BattedBallHitConversion => args.batted_ball_hit_conversion_batter_ids.as_slice(),
+        Comparison::PitchTimingNoiseFloor => args.pitch_timing_noise_floor_batter_ids.as_slice(),
+        Comparison::OutfieldDepth => args.outfield_depth_batter_ids.as_slice(),
+        _ => &[],
     }
     .iter()
     .copied()

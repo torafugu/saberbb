@@ -107,8 +107,8 @@ mod vertical_contact_replay;
     "balance_live_median_power_speed_tail_sweep", "balance_live_current_power_speed_tail_sweep",
     "balance_live_half_power_speed_cap", "balance_live_capped_collision_power_percent"
 ])))]
-#[command(group(clap::ArgGroup::new("scheduled_pitch_timing_mode")
-    .args(["pitch_timing_noise_floor_comparison", "batted_ball_hit_conversion_batter_ids"])
+#[command(group(clap::ArgGroup::new("scheduled_pitch_timing_and_fielding_mode")
+    .args(["pitch_timing_noise_floor_comparison", "batted_ball_hit_conversion_batter_ids", "outfield_depth_comparison"])
     .conflicts_with_all([
         "paired_bat_control", "paired_attack_angle", "paired_batting_eye_timing",
         "batting_balance_comparison", "bat_control_correction_comparison",
@@ -388,6 +388,12 @@ struct Args {
     /// Replay the same contacts at baseline and four alternate outfield starting depths.
     #[arg(long, requires = "batted_ball_hit_conversion_batter_ids")]
     outfield_depth_sweep: bool,
+    /// Play full regular-season games with outfield starting depths at 0, +3 and +6 m from baseline.
+    #[arg(long, conflicts_with = "balance_contact_audit_mode")]
+    outfield_depth_comparison: bool,
+    /// Include these batters' season lines in the full-game outfield depth comparison.
+    #[arg(long, value_delimiter = ',', requires = "outfield_depth_comparison")]
+    outfield_depth_batter_ids: Vec<i64>,
     /// Trace fair launches at vertical angles from 20 to below 35 degrees through fielding and running.
     #[arg(long, requires = "batted_ball_hit_conversion_batter_ids")]
     upper_angle_batted_ball_diagnostics: bool,
@@ -1222,6 +1228,7 @@ fn schedules(
             || args.paired_bat_control_live
             || args.paired_batting_eye_timing
             || args.pitch_timing_noise_floor_comparison
+            || args.outfield_depth_comparison
             || !args.batted_ball_hit_conversion_batter_ids.is_empty()
             || args.bat_control_correction_comparison
             || args.bat_transfer_comparison
@@ -1411,6 +1418,8 @@ fn run(args: Args) -> Result<()> {
     I18nManager::init("en-US");
     let comparison = if args.pitch_timing_noise_floor_comparison {
         Some(scheduled_batting_comparison::Comparison::PitchTimingNoiseFloor)
+    } else if args.outfield_depth_comparison {
+        Some(scheduled_batting_comparison::Comparison::OutfieldDepth)
     } else if !args.batted_ball_hit_conversion_batter_ids.is_empty() {
         Some(scheduled_batting_comparison::Comparison::BattedBallHitConversion)
     } else if args.bat_control_correction_two_strike {
@@ -2111,6 +2120,34 @@ mod tests {
             Args::try_parse_from(base.into_iter().chain(comparison).chain(["--paired-batting-eye-timing"]))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn outfield_depth_comparison_runs_as_its_own_scheduled_mode() {
+        let base = ["check", "--season", "2026"];
+        let comparison = "--outfield-depth-comparison";
+        let batters = ["--outfield-depth-batter-ids", "627,521"];
+        assert!(Args::try_parse_from(base.into_iter().chain(batters)).is_err());
+        assert!(Args::try_parse_from(base.into_iter().chain([comparison])).is_ok());
+        let args =
+            Args::try_parse_from(base.into_iter().chain([comparison]).chain(batters)).unwrap();
+        assert!(args.outfield_depth_comparison);
+        assert_eq!(args.outfield_depth_batter_ids, [627, 521]);
+        for incompatible in [
+            &[
+                "--batted-ball-hit-conversion-batter-ids",
+                "627",
+                "--outfield-depth-sweep",
+            ][..],
+            &["--pitch-timing-noise-floor-comparison"],
+            &["--outfield-air-direction-comparison"],
+            &["--balance-batting-eye-sweep"],
+        ] {
+            assert!(
+                Args::try_parse_from(base.into_iter().chain([comparison]).chain(incompatible.iter().copied()))
+                    .is_err()
+            );
+        }
     }
 
     #[test]
