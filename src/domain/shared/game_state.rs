@@ -145,6 +145,22 @@ pub fn with_ground_rule_double_catch_trial<T>(enabled: bool, run: impl FnOnce() 
     run()
 }
 
+thread_local! {
+    static TRIAL_OUTFIELD_DEPTH_OFFSET_M: std::cell::Cell<i8> = const { std::cell::Cell::new(0) };
+}
+
+/// Set the radial depth offset for games created during a synchronous diagnostic run.
+pub fn with_outfield_depth_trial<T>(offset_m: i8, run: impl FnOnce() -> T) -> T {
+    struct Restore(i8);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TRIAL_OUTFIELD_DEPTH_OFFSET_M.set(self.0);
+        }
+    }
+    let _restore = Restore(TRIAL_OUTFIELD_DEPTH_OFFSET_M.replace(offset_m));
+    run()
+}
+
 #[derive(Clone, Copy, Default, Serialize)]
 pub struct LineDriveLiftStats {
     pub swings: u64,
@@ -558,7 +574,7 @@ pub struct GameState {
     /// Collect detailed contact diagnostics only for analysis runs.
     pub record_contact_states: bool,
     pub(crate) track_position_player_workload: bool,
-    // Set only on the isolated game state used by the paired depth audit.
+    // Shared by the full-game depth trial and isolated fielding replays.
     outfield_depth_offset_m: i8,
     pub(crate) pitch_location_settings: PitchLocationSettings,
     pub(crate) pitch_border_1_2: bool,
@@ -619,7 +635,7 @@ impl GameState {
         Ok(GameState {
             record_contact_states: false,
             track_position_player_workload: pregame.is_some(),
-            outfield_depth_offset_m: 0,
+            outfield_depth_offset_m: TRIAL_OUTFIELD_DEPTH_OFFSET_M.get(),
             pitch_location_settings: PitchLocationSettings::default(),
             pitch_border_1_2: false,
             third_base_pitch_risk_weight: 0.0,
@@ -3473,6 +3489,27 @@ mod tests {
         assert_eq!(game.current_pitcher()?.id, 1);
 
         Ok(())
+    }
+
+    #[test]
+    fn outfield_depth_trial_applies_to_both_defending_teams_and_restores_the_default() {
+        let mut baseline = game_state();
+        for offset_m in [3, 6, 0] {
+            let mut trial = with_outfield_depth_trial(offset_m, game_state);
+            for half in [TB::Top, TB::Bottom] {
+                trial.inning_tb = half;
+                baseline.inning_tb = half;
+                let mut expected = baseline.current_fielders();
+                for fielder in expected.iter_mut().filter(|f| f.position.is_outfielder()) {
+                    fielder.polar_position = PolarPosition::new(
+                        fielder.distance() + f64::from(offset_m),
+                        fielder.angle(),
+                    );
+                }
+                assert_eq!(trial.current_fielders(), expected);
+            }
+            assert_eq!(game_state().current_fielders(), baseline.current_fielders());
+        }
     }
 
     #[test]
