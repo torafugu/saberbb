@@ -65,6 +65,8 @@ pub use airborne_lift_audit::{
 };
 mod lift_line_drive_trace;
 pub use lift_line_drive_trace::{LineDriveArm, LineDriveTrace};
+mod outfield_depth_audit;
+pub use outfield_depth_audit::{OUTFIELD_DEPTH_OFFSETS_M, OutfieldDepthPlay, with_outfield_depth_audit};
 mod fence_play_audit;
 pub use fence_play_audit::{
     FencePlayAudit, FencePlayFlight, NEAR_FENCE_BOUNCE_GAP_M, UPPER_ANGLE_MAX_DEG,
@@ -556,6 +558,8 @@ pub struct GameState {
     /// Collect detailed contact diagnostics only for analysis runs.
     pub record_contact_states: bool,
     pub(crate) track_position_player_workload: bool,
+    // Set only on the isolated game state used by the paired depth audit.
+    outfield_depth_offset_m: i8,
     pub(crate) pitch_location_settings: PitchLocationSettings,
     pub(crate) pitch_border_1_2: bool,
     pub(crate) third_base_pitch_risk_weight: f64,
@@ -615,6 +619,7 @@ impl GameState {
         Ok(GameState {
             record_contact_states: false,
             track_position_player_workload: pregame.is_some(),
+            outfield_depth_offset_m: 0,
             pitch_location_settings: PitchLocationSettings::default(),
             pitch_border_1_2: false,
             third_base_pitch_risk_weight: 0.0,
@@ -796,11 +801,20 @@ impl GameState {
     }
 
     pub fn current_fielders(&self) -> Vec<ActiveFielder> {
-        if self.inning_tb == TB::Top {
+        let mut fielders = if self.inning_tb == TB::Top {
             self.home_lineup.fielders()
         } else {
             self.away_lineup.fielders()
+        };
+        if self.outfield_depth_offset_m != 0 {
+            for fielder in fielders.iter_mut().filter(|f| f.position.is_outfielder()) {
+                fielder.polar_position = PolarPosition::new(
+                    fielder.distance() + f64::from(self.outfield_depth_offset_m),
+                    fielder.angle(),
+                );
+            }
         }
+        fielders
     }
 
     pub fn change_risk_tolerance(&mut self, risk_tolerance: FielderRiskTolerance) {
@@ -1982,6 +1996,14 @@ impl GameState {
             swing_contact,
             flight,
         );
+        let depth_play = outfield_depth_audit::prepare(
+            self,
+            pitcher_id,
+            batter_id,
+            batter.batting_side,
+            swing_contact,
+            flight,
+        );
         let count_seq = self.count_seq;
         self.commit_swing(
             pitcher_id,
@@ -1994,6 +2016,9 @@ impl GameState {
             pair.record(self, count_seq, flight);
         }
         if let Some(play) = lift_play {
+            play.record(self, count_seq);
+        }
+        if let Some(play) = depth_play {
             play.record(self, count_seq);
         }
         Ok(())

@@ -233,8 +233,18 @@ impl GameState {
         flight: Flight,
         rng: Box<dyn RandomProvider>,
     ) -> Result<Play, GameError> {
+        self.swing_replay_state(rng).resolve_replayed_swing(
+            pitcher_id,
+            batter_id,
+            batting_side,
+            contact,
+            flight,
+        )
+    }
+
+    pub(super) fn swing_replay_state(&self, rng: Box<dyn RandomProvider>) -> GameState {
         let live = self;
-        let mut replay = GameState {
+        GameState {
             pitch_location_settings: self.pitch_location_settings,
             pitch_border_1_2: self.pitch_border_1_2,
             third_base_pitch_risk_weight: self.third_base_pitch_risk_weight,
@@ -242,6 +252,7 @@ impl GameState {
             observe_pitch_timing: self.observe_pitch_timing,
             record_contact_states: false,
             track_position_player_workload: false,
+            outfield_depth_offset_m: self.outfield_depth_offset_m,
             away_manager: live.away_manager.clone(),
             home_manager: live.home_manager.clone(),
             batter_characters: live.batter_characters.clone(),
@@ -269,13 +280,20 @@ impl GameState {
             stadium: live.stadium.clone(),
             max_inning: live.max_inning,
             base_four_seam_speed: live.base_four_seam_speed,
-        };
-        replay.commit_swing(pitcher_id, batter_id, batting_side, contact, flight)?;
-        Ok(Play::from_result(
-            &replay.game_result,
-            live.count_seq,
-            flight,
-        ))
+        }
+    }
+
+    pub(super) fn resolve_replayed_swing(
+        mut self,
+        pitcher_id: i64,
+        batter_id: i64,
+        batting_side: RL,
+        contact: &SwingContactResult,
+        flight: Flight,
+    ) -> Result<Play, GameError> {
+        let count_seq = self.count_seq;
+        self.commit_swing(pitcher_id, batter_id, batting_side, contact, flight)?;
+        Ok(Play::from_result(&self.game_result, count_seq, flight))
     }
 }
 

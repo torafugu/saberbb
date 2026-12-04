@@ -19,7 +19,7 @@ use crate::domain::{
 };
 use std::cell::RefCell;
 
-type Replay = Result<LiftOutcome, &'static str>;
+pub(super) type Replay = Result<LiftOutcome, &'static str>;
 type Launch = (BattedBall, PlayerGameBattingMetrics);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,11 +45,27 @@ impl LiftOutcome {
         }
     }
 
-    fn from_replay(play: &Play) -> Replay {
+    pub(super) fn from_replay(play: &Play) -> Replay {
         let batting = play
             .batting_result
             .ok_or("missing_replayed_batting_result")?;
         Ok(Self::new(batting, play.fielding.as_ref()))
+    }
+
+    pub(super) fn from_live(state: &GameState, count_seq: u16) -> Replay {
+        let result = &state.game_result;
+        let batting = result
+            .player_battings
+            .last()
+            .filter(|row| row.count_seq == count_seq)
+            .ok_or("missing_live_batting_result")?;
+        let fielding = result
+            .player_fieldings
+            .iter()
+            .rev()
+            .take_while(|row| row.count_seq == count_seq)
+            .find(|row| row.seq == 1);
+        Ok(Self::new(batting.result, fielding))
     }
 }
 
@@ -183,20 +199,7 @@ pub(super) fn prepare(
 
 impl LiftPlay {
     pub(super) fn record(mut self, state: &GameState, count_seq: u16) {
-        let result = &state.game_result;
-        if let Some(batting) = result
-            .player_battings
-            .last()
-            .filter(|row| row.count_seq == count_seq)
-        {
-            let fielding = result
-                .player_fieldings
-                .iter()
-                .rev()
-                .take_while(|row| row.count_seq == count_seq)
-                .find(|row| row.seq == 1);
-            self.observed = Ok(LiftOutcome::new(batting.result, fielding));
-        }
+        self.observed = LiftOutcome::from_live(state, count_seq);
         CAPTURE.with_borrow_mut(|slot| {
             slot.as_mut()
                 .expect("airborne lift audit is active")

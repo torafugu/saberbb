@@ -61,6 +61,8 @@ mod contact_first_ev_terms;
 mod count_intent_comparison;
 #[path = "support/lift_line_drive_transitions.rs"]
 mod lift_line_drive_transitions;
+#[path = "support/outfield_depth_sweep.rs"]
+mod outfield_depth_sweep;
 #[path = "support/paired_airborne_lift.rs"]
 mod paired_airborne_lift;
 #[path = "support/flight_carry_diagnostics.rs"]
@@ -383,6 +385,9 @@ struct Args {
     /// Trace top-spun 10 to under 20 degree contacts that swap between an out and a single.
     #[arg(long, requires = "paired_airborne_lift_diagnostics")]
     lift_line_drive_transitions: bool,
+    /// Replay the same contacts at baseline and four alternate outfield starting depths.
+    #[arg(long, requires = "batted_ball_hit_conversion_batter_ids")]
+    outfield_depth_sweep: bool,
     /// Trace fair launches at vertical angles from 20 to below 35 degrees through fielding and running.
     #[arg(long, requires = "batted_ball_hit_conversion_batter_ids")]
     upper_angle_batted_ball_diagnostics: bool,
@@ -2131,6 +2136,10 @@ mod tests {
         assert!(Args::try_parse_from(flags.into_iter().chain([line_drives])).is_err());
         let traced = Args::try_parse_from(flags.into_iter().chain([lift, line_drives])).unwrap();
         assert!(traced.lift_line_drive_transitions);
+        let depth = "--outfield-depth-sweep";
+        assert!(Args::try_parse_from(["check", "--season", "2026", depth]).is_err());
+        let with_depth = Args::try_parse_from(flags.into_iter().chain([depth])).unwrap();
+        assert!(with_depth.outfield_depth_sweep);
         let upper_angle = "--upper-angle-batted-ball-diagnostics";
         let traced = Args::try_parse_from(flags.into_iter().chain([upper_angle])).unwrap();
         assert!(traced.upper_angle_batted_ball_diagnostics);

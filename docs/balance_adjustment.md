@@ -436,6 +436,33 @@ can include flight after a wall impact. A difference summary includes
 only pairs with both measurements. A positive first-base throw margin
 means the modeled defensive play arrives before the runner.
 
+### Paired outfield depth sweep
+
+```sh
+export SABERBB_DB="/path/to/saberbb.db"
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 73,101,20261204 --batted-ball-hit-conversion-batter-ids 627,521 --outfield-depth-sweep > outfield_depth_sweep_2026.json
+```
+
+In `pooled.outfield_depth_sweep` and the per-seed reports, compare the baseline
+with offsets of −6, −3, +3 and +6 m. Positive offsets move all three outfielders
+farther from home plate at their usual angles. Each replay uses the same launch,
+trajectory, game state and initial fielding RNG, including for balls that never
+reach the outfield. A pair enters the common denominator only when the 0 m
+control reproduces the observed batting and airborne-catch outcomes and all four
+alternatives resolve. `statuses` counts the contacts and any replay failures.
+
+Use `league.fair` and the corresponding profiles for the specified batters to
+compare gains and losses in outfield air catches, hits and home runs. The
+`batting_result_transitions` tables show which outcomes replace each other.
+The fair depth bands use the projected first ground or wall contact of the
+unfielded ball, which can be later than an actual catch. The pooled report also
+crosses these bands with vertical launch angles. `overall` includes foul
+contacts, which are available separately in `foul`.
+
+The scheduled game advances using its ordinary results and opens the source
+database read-only. The replay counts measure effects on the fixed set of
+contacts and can be used to choose a depth to test in a full-season experiment.
+
 To investigate a specific outlier, select the displayed PA and HR or supply
 `--batter-id ID`. Omit `--season` when matching the career batting screen.
 
