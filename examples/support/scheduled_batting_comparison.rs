@@ -1,6 +1,6 @@
 use super::{
     Args, Counts, GameSchedule, accumulate, batted_ball_hit_conversion, bip_audit::is_bip,
-    derived_seed,
+    derived_seed, upper_angle_batted_ball,
 };
 use anyhow::{Context, Result, ensure};
 use saberbb::{
@@ -345,10 +345,16 @@ pub(super) fn run(
         let new_audit =
             || audit_hit_conversion.then(|| batted_ball_hit_conversion::Audit::new(&tracked_ids));
         let mut pooled_hit_conversion = new_audit();
+        let new_upper_angle = || {
+            args.upper_angle_batted_ball_diagnostics
+                .then(|| upper_angle_batted_ball::Audit::new(&tracked_ids))
+        };
+        let mut pooled_upper_angle = new_upper_angle();
         let mut reports = Vec::new();
         for &seed in &args.seeds {
             let mut summary = Summary::default();
             let mut hit_conversion = new_audit();
+            let mut upper_angle = new_upper_angle();
             let mut teams = BTreeMap::new();
             let mut players = BTreeMap::new();
             for game in games {
@@ -367,6 +373,9 @@ pub(super) fn run(
                 })?;
                 accumulate(&mut summary.league, &mut teams, &mut players, game, &result)?;
                 summary.fielding.observe(&result);
+                if let Some(audit) = &mut upper_angle {
+                    audit.observe(game, &result);
+                }
                 for batting in &result.player_battings {
                     summary.league_launches.observe(batting);
                     if let Some(audit) = &mut hit_conversion {
@@ -401,6 +410,12 @@ pub(super) fn run(
                     pooled_audit.merge(audit);
                 }
             }
+            if let Some(audit) = upper_angle {
+                report["upper_angle_batted_ball"] = audit.report(false);
+                if let Some(pooled_audit) = &mut pooled_upper_angle {
+                    pooled_audit.merge(audit);
+                }
+            }
             reports.push(report);
             pooled.merge(summary);
             eprintln!(
@@ -425,6 +440,14 @@ pub(super) fn run(
         }
         if let Some(audit) = pooled_hit_conversion {
             arm["pooled"]["batted_ball_hit_conversion"] = audit.report(true);
+        }
+        if let Some(audit) = pooled_upper_angle {
+            arm["pooled"]["upper_angle_batted_ball"] = audit.report(true);
+            arm["stadiums"] = json!(
+                games.iter()
+                    .map(|game| (game.stadium.id, &game.stadium.name))
+                    .collect::<BTreeMap<_, _>>()
+            );
         }
         arms.push(arm);
     }
