@@ -6,6 +6,7 @@ use saberbb::domain::{
     shared::{
         ball::OutboundResult,
         game::{BattingResult, GameResult, GameSchedule},
+        game_state::{UPPER_ANGLE_MAX_DEG, UPPER_ANGLE_MIN_DEG},
         game_stats::{PlayerGameBatting, PlayerGameFielding, PlayerGameRunning},
     },
 };
@@ -14,8 +15,6 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use strum::{EnumCount, EnumIter, IntoEnumIterator};
 
-const VLA_MIN: f64 = 20.0;
-const VLA_MAX: f64 = 35.0;
 const EV_EDGES: &[f64] = &[32.5, 35.0, 37.5, 40.0, 42.5, 45.0, 47.5, 50.0, 52.5];
 const VLA_EDGES: &[f64] = &[22.5, 25.0, 27.5, 30.0, 32.5];
 const HLA_EDGES: &[f64] = &[-30.0, -15.0, 15.0, 30.0];
@@ -191,6 +190,32 @@ fn merge_bands<K: Ord>(into: &mut BTreeMap<K, Counts>, from: BTreeMap<K, Counts>
     }
 }
 
+fn launch_band(batting: &PlayerGameBatting) -> Option<String> {
+    let ball = &batting.ball;
+    (batting.hla_model_version == Some(2) && batting.final_hla_deg.is_finite()).then(|| {
+        let ev = band(ball.launch_speed, EV_EDGES);
+        let vla = band(ball.launch_angle, VLA_EDGES);
+        let hla = band(batting.final_hla_deg, HLA_EDGES);
+        format!("EV_ms:{ev}|VLA_deg:{vla}|HLA_deg:{hla}")
+    })
+}
+
+fn spin_band(batting: &PlayerGameBatting) -> Option<String> {
+    let ball = &batting.ball;
+    (ball.spin_rate.is_finite() && ball.spin_angle.is_finite()).then(|| {
+        let angle = ball.spin_angle.to_radians();
+        let backspin = band(ball.spin_rate * angle.cos(), BACKSPIN_EDGES);
+        let sidespin = band(ball.spin_rate * angle.sin(), SIDESPIN_EDGES);
+        format!("backspin_rpm:{backspin}|sidespin_rpm:{sidespin}")
+    })
+}
+
+pub(super) fn launch_spin_stadium_band(stadium: u16, batting: &PlayerGameBatting) -> Option<String> {
+    let launch = launch_band(batting)?;
+    let spin = spin_band(batting)?;
+    Some(format!("{launch}|{spin}|stadium:{stadium}"))
+}
+
 struct Observation {
     stadium: u16,
     launch: Option<String>,
@@ -240,19 +265,8 @@ impl Observation {
             [row.runner_1st_id, row.runner_2nd_id, row.runner_3rd_id]
                 .contains(&Some(batting.batter_id))
         });
-        let launch = (batting.hla_model_version == Some(2) && batting.final_hla_deg.is_finite())
-            .then(|| {
-                let ev = band(ball.launch_speed, EV_EDGES);
-                let vla = band(ball.launch_angle, VLA_EDGES);
-                let hla = band(batting.final_hla_deg, HLA_EDGES);
-                format!("EV_ms:{ev}|VLA_deg:{vla}|HLA_deg:{hla}")
-            });
-        let spin = (ball.spin_rate.is_finite() && ball.spin_angle.is_finite()).then(|| {
-            let angle = ball.spin_angle.to_radians();
-            let backspin = band(ball.spin_rate * angle.cos(), BACKSPIN_EDGES);
-            let sidespin = band(ball.spin_rate * angle.sin(), SIDESPIN_EDGES);
-            format!("backspin_rpm:{backspin}|sidespin_rpm:{sidespin}")
-        });
+        let launch = launch_band(batting);
+        let spin = spin_band(batting);
         let landing = ball.first_bounce_position.filter(|_| landed).map(|p| {
             let distance = band(p.distance, LANDING_DISTANCE_EDGES);
             let angle = band(p.angle, HLA_EDGES);
@@ -418,7 +432,7 @@ impl Audit {
         for batting in &result.player_battings {
             let ball = &batting.ball;
             if !(is_bip(batting.result) || batting.result == BattingResult::HomeRun)
-                || !(VLA_MIN..VLA_MAX).contains(&ball.launch_angle)
+                || !(UPPER_ANGLE_MIN_DEG..UPPER_ANGLE_MAX_DEG).contains(&ball.launch_angle)
                 || !ball.launch_speed.is_finite()
                 || ball.launch_speed <= 0.0
             {
@@ -459,7 +473,7 @@ impl Audit {
             row
         }).collect::<Vec<_>>();
         json!({
-            "launch_angle_deg": {"min_inclusive": VLA_MIN, "max_exclusive": VLA_MAX},
+            "launch_angle_deg": {"min_inclusive": UPPER_ANGLE_MIN_DEG, "max_exclusive": UPPER_ANGLE_MAX_DEG},
             "min_reference_plays_per_matched_band": MIN_REFERENCE_PLAYS,
             "band_edges": {
                 "exit_speed_ms": EV_EDGES, "vertical_angle_deg": VLA_EDGES, "horizontal_angle_deg": HLA_EDGES,

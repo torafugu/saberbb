@@ -1,6 +1,6 @@
 use super::{
     Args, Counts, GameSchedule, accumulate, batted_ball_hit_conversion, bip_audit::is_bip,
-    derived_seed, upper_angle_batted_ball,
+    derived_seed, upper_angle_batted_ball, upper_angle_fence_plays,
 };
 use anyhow::{Context, Result, ensure};
 use saberbb::{
@@ -27,6 +27,7 @@ use saberbb::{
         },
         shared::{
             game::{BattingResult, GameResult},
+            game_state::with_fence_play_audit,
             game_stats::PlayerGameBatting,
         },
     },
@@ -350,27 +351,41 @@ pub(super) fn run(
                 .then(|| upper_angle_batted_ball::Audit::new(&tracked_ids))
         };
         let mut pooled_upper_angle = new_upper_angle();
+        let new_fence_audit = || {
+            args.upper_angle_fence_play_diagnostics
+                .then(|| upper_angle_fence_plays::Audit::new(&tracked_ids))
+        };
+        let mut pooled_fence = new_fence_audit();
         let mut reports = Vec::new();
         for &seed in &args.seeds {
             let mut summary = Summary::default();
             let mut hit_conversion = new_audit();
             let mut upper_angle = new_upper_angle();
+            let mut fence = new_fence_audit();
             let mut teams = BTreeMap::new();
             let mut players = BTreeMap::new();
             for game in games {
-                let result = comparison.simulate(factor, || {
-                    simulation.simulate(
-                        repo,
-                        game.clone(),
-                        Box::new(RealRng::from_seed(derived_seed(seed, game.id))),
-                        power_median,
-                        Some(args.max_pitches),
-                        false,
-                    )
-                })
-                .with_context(|| {
-                    format!("{label}, seed {seed}, game {}", game.id)
-                })?;
+                let simulate = || {
+                    comparison.simulate(factor, || {
+                        simulation.simulate(
+                            repo,
+                            game.clone(),
+                            Box::new(RealRng::from_seed(derived_seed(seed, game.id))),
+                            power_median,
+                            Some(args.max_pitches),
+                            false,
+                        )
+                    })
+                };
+                let (result, fence_plays) = if fence.is_some() {
+                    with_fence_play_audit(simulate)
+                } else {
+                    (simulate(), Vec::new())
+                };
+                let result = result.with_context(|| format!("{label}, seed {seed}, game {}", game.id))?;
+                if let Some(audit) = &mut fence {
+                    audit.observe(seed, game, &result, fence_plays)?;
+                }
                 accumulate(&mut summary.league, &mut teams, &mut players, game, &result)?;
                 summary.fielding.observe(&result);
                 if let Some(audit) = &mut upper_angle {
@@ -416,6 +431,12 @@ pub(super) fn run(
                     pooled_audit.merge(audit);
                 }
             }
+            if let Some(audit) = fence {
+                report["upper_angle_fence_plays"] = audit.report(false);
+                if let Some(pooled_audit) = &mut pooled_fence {
+                    pooled_audit.merge(audit);
+                }
+            }
             reports.push(report);
             pooled.merge(summary);
             eprintln!(
@@ -448,6 +469,9 @@ pub(super) fn run(
                     .map(|game| (game.stadium.id, &game.stadium.name))
                     .collect::<BTreeMap<_, _>>()
             );
+        }
+        if let Some(audit) = pooled_fence {
+            arm["pooled"]["upper_angle_fence_plays"] = audit.report(true);
         }
         arms.push(arm);
     }

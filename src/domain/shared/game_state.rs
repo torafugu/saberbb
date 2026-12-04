@@ -59,6 +59,11 @@ mod count_intent_audit;
 pub use count_intent_audit::{CountIntentSwing, with_count_intent_audit};
 mod fielding_scoring;
 use fielding_scoring::{DefenseMisplay, PlayOutcome};
+mod fence_play_audit;
+pub use fence_play_audit::{
+    FencePlayAudit, FencePlayFlight, NEAR_FENCE_BOUNCE_GAP_M, UPPER_ANGLE_MAX_DEG,
+    UPPER_ANGLE_MIN_DEG, with_fence_play_audit,
+};
 mod intent_aim_audit;
 pub use intent_aim_audit::{
     BattingEyeTimingReplay, IntentAimOffsets, IntentAimPlay, IntentAimSwing, LineDriveAttackTimingTrial,
@@ -1960,6 +1965,9 @@ impl GameState {
             })
             .transpose()?;
 
+        if let Some((ball, metrics)) = flight.as_ref() {
+            fence_play_audit::record(self, batter_id, ball, metrics);
+        }
         let count_seq = self.count_seq;
         self.commit_swing(
             pitcher_id,

@@ -1309,8 +1309,8 @@ pub(crate) fn replay_grounder_flight(
     )
 }
 
-#[derive(Serialize)]
-pub(crate) struct FairFenceEvent {
+#[derive(Clone, Copy, Serialize)]
+pub struct FairFenceEvent {
     pub time_sec: f64,
     pub position: PolarPosition,
     pub ball_height_m: f64,
@@ -1326,8 +1326,17 @@ pub(crate) fn replay_fence_flight(
     stadium: &Stadium,
     observe: impl FnMut(GrounderFlightSample),
 ) -> Result<Vec<FairFenceEvent>, GameError> {
+    reconstruct_fence_flight(ball, hla_deg, stadium, observe).map(|(_, events)| events)
+}
+
+pub(crate) fn reconstruct_fence_flight(
+    ball: &BattedBall,
+    hla_deg: f64,
+    stadium: &Stadium,
+    observe: impl FnMut(GrounderFlightSample),
+) -> Result<(BattedBall, Vec<FairFenceEvent>), GameError> {
     let mut events = Vec::new();
-    integrate_trajectory(
+    let replayed = integrate_trajectory(
         ball.launch_speed,
         ball.launch_angle,
         hla_deg,
@@ -1339,7 +1348,7 @@ pub(crate) fn replay_fence_flight(
         Some(observe),
         Some(&mut events),
     )?;
-    Ok(events)
+    Ok((replayed, events))
 }
 
 fn integrate_trajectory(
