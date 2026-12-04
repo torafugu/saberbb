@@ -1,4 +1,4 @@
-//! Replay the full fielding play with only the outfield starting depths changed.
+//! Replay the full fielding play with alternative outfield starting positions.
 
 use super::{
     GameState,
@@ -9,9 +9,21 @@ use crate::domain::{
     shared::{ball::BattedBall, game_stats::PlayerGameBattingMetrics, player::RL},
 };
 use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
 
 /// Signed radial offsets from the ordinary starting positions, in meters.
 pub const OUTFIELD_DEPTH_OFFSETS_M: [i8; 4] = [-6, -3, 3, 6];
+pub const ALIGNMENT_BASE_DEPTH_M: i8 = 3;
+pub const ALIGNMENT_DEEP_DEPTH_M: i8 = 6;
+pub const ALIGNMENT_PULL_SHADE_DEG: f64 = 4.0;
+pub const OUTFIELD_ALIGNMENT_ARMS: [&str; 3] = ["depth_only", "pull_side_only", "combined"];
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct OutfieldBatterAlignment {
+    pub deeper: bool,
+    pub shade_pull: bool,
+}
 
 pub struct OutfieldDepthPlay {
     pub batter_id: i64,
@@ -21,8 +33,24 @@ pub struct OutfieldDepthPlay {
     pub alternatives: [Replay; OUTFIELD_DEPTH_OFFSETS_M.len()],
 }
 
+pub struct OutfieldAlignmentPlay {
+    pub batter_id: i64,
+    pub ball: BattedBall,
+    pub pull_angle_deg: f64,
+    pub alignment: OutfieldBatterAlignment,
+    pub control: Replay,
+    pub observed: Replay,
+    pub alternatives: [Replay; OUTFIELD_ALIGNMENT_ARMS.len()],
+}
+
+struct AlignmentCapture {
+    by_batter: Rc<BTreeMap<i64, OutfieldBatterAlignment>>,
+    plays: Vec<OutfieldAlignmentPlay>,
+}
+
 thread_local! {
     static PLAYS: RefCell<Option<Vec<OutfieldDepthPlay>>> = const { RefCell::new(None) };
+    static ALIGNMENT: RefCell<Option<AlignmentCapture>> = const { RefCell::new(None) };
 }
 
 /// Collect paired depth replays during a synchronous game simulation.
@@ -39,33 +67,145 @@ pub fn with_outfield_depth_audit<T>(run: impl FnOnce() -> T) -> (T, Vec<Outfield
     (result, plays)
 }
 
+/// Capture alignment replays against profiles fixed before the simulated games.
+pub fn with_outfield_alignment_audit<T>(
+    by_batter: Rc<BTreeMap<i64, OutfieldBatterAlignment>>,
+    run: impl FnOnce() -> T,
+) -> (T, Vec<OutfieldAlignmentPlay>) {
+    struct Restore(Option<AlignmentCapture>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ALIGNMENT.replace(self.0.take());
+        }
+    }
+    let _restore = Restore(ALIGNMENT.replace(Some(AlignmentCapture {
+        by_batter,
+        plays: Vec::new(),
+    })));
+    let result = run();
+    let capture = ALIGNMENT.take().expect("alignment audit is active");
+    (result, capture.plays)
+}
+
+type Launch = (BattedBall, PlayerGameBattingMetrics);
+
+fn replay_outfield(
+    state: &GameState,
+    pitcher_id: i64,
+    batter_id: i64,
+    batting_side: RL,
+    contact: &SwingContactResult,
+    launch: Launch,
+    depth_m: i8,
+    center_angle_offset_deg: f64,
+) -> Replay {
+    let rng = state.rng.fork().ok_or("unforkable_rng")?;
+    let mut replay = state.swing_replay_state(rng);
+    replay.outfield_depth_offset_m = depth_m;
+    replay.center_field_angle_offset_deg = center_angle_offset_deg;
+    let play = replay
+        .resolve_replayed_swing(pitcher_id, batter_id, batting_side, contact, Some(launch))
+        .map_err(|_| "play_replay_error")?;
+    LiftOutcome::from_replay(&play)
+}
+
 pub(super) fn prepare(
     state: &GameState,
     pitcher_id: i64,
     batter_id: i64,
     batting_side: RL,
     contact: &SwingContactResult,
-    launch: Option<(BattedBall, PlayerGameBattingMetrics)>,
+    launch: Option<Launch>,
 ) -> Option<OutfieldDepthPlay> {
     if !PLAYS.with_borrow(Option::is_some) {
         return None;
     }
-    let (ball, _) = launch?;
+    let launch = launch?;
     let replay = |depth_m| {
-        let rng = state.rng.fork().ok_or("unforkable_rng")?;
-        let mut replay = state.swing_replay_state(rng);
-        replay.outfield_depth_offset_m = depth_m;
-        let play = replay
-            .resolve_replayed_swing(pitcher_id, batter_id, batting_side, contact, launch)
-            .map_err(|_| "play_replay_error")?;
-        LiftOutcome::from_replay(&play)
+        replay_outfield(
+            state,
+            pitcher_id,
+            batter_id,
+            batting_side,
+            contact,
+            launch,
+            depth_m,
+            0.0,
+        )
     };
     Some(OutfieldDepthPlay {
         batter_id,
-        ball,
+        ball: launch.0,
         control: replay(0),
         observed: Err("missing_live_batting_result"),
         alternatives: OUTFIELD_DEPTH_OFFSETS_M.map(replay),
+    })
+}
+
+pub(super) fn prepare_alignment(
+    state: &GameState,
+    pitcher_id: i64,
+    batter_id: i64,
+    batting_side: RL,
+    contact: &SwingContactResult,
+    launch: Option<Launch>,
+) -> Option<OutfieldAlignmentPlay> {
+    let alignment = ALIGNMENT.with_borrow(|capture| {
+        capture
+            .as_ref()
+            .map(|c| c.by_batter.get(&batter_id).copied().unwrap_or_default())
+    })?;
+    let launch = launch?;
+    let base_depth_m = state.outfield_depth_offset_m;
+    let base_angle_deg = state.center_field_angle_offset_deg;
+    let pull_sign = -batting_side.handedness_sign();
+    let replay = |depth_m, angle_deg| {
+        replay_outfield(
+            state,
+            pitcher_id,
+            batter_id,
+            batting_side,
+            contact,
+            launch,
+            depth_m,
+            angle_deg,
+        )
+    };
+    let control = replay(base_depth_m, base_angle_deg);
+    let depth_m = if alignment.deeper {
+        base_depth_m + (ALIGNMENT_DEEP_DEPTH_M - ALIGNMENT_BASE_DEPTH_M)
+    } else {
+        base_depth_m
+    };
+    let angle_deg = if alignment.shade_pull {
+        base_angle_deg + pull_sign * ALIGNMENT_PULL_SHADE_DEG
+    } else {
+        base_angle_deg
+    };
+    let depth_only = if alignment.deeper {
+        replay(depth_m, base_angle_deg)
+    } else {
+        control
+    };
+    let pull_side_only = if alignment.shade_pull {
+        replay(base_depth_m, angle_deg)
+    } else {
+        control
+    };
+    let combined = match (alignment.deeper, alignment.shade_pull) {
+        (true, true) => replay(depth_m, angle_deg),
+        (true, false) => depth_only,
+        (false, true) => pull_side_only,
+        (false, false) => control,
+    };
+    Some(OutfieldAlignmentPlay {
+        batter_id,
+        ball: launch.0,
+        pull_angle_deg: pull_sign * launch.1.final_hla_deg,
+        alignment,
+        control,
+        observed: Err("missing_live_batting_result"),
+        alternatives: [depth_only, pull_side_only, combined],
     })
 }
 
@@ -74,6 +214,18 @@ impl OutfieldDepthPlay {
         self.observed = LiftOutcome::from_live(state, count_seq);
         PLAYS.with_borrow_mut(|slot| {
             slot.as_mut().expect("depth audit is active").push(self);
+        });
+    }
+}
+
+impl OutfieldAlignmentPlay {
+    pub(super) fn record(mut self, state: &GameState, count_seq: u16) {
+        self.observed = LiftOutcome::from_live(state, count_seq);
+        ALIGNMENT.with_borrow_mut(|slot| {
+            slot.as_mut()
+                .expect("alignment audit is active")
+                .plays
+                .push(self);
         });
     }
 }

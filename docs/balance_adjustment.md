@@ -483,6 +483,37 @@ individual seed reports. `pooled.tracked_batters` includes the requested hitters
 Each seed's `qualified_batting` includes the highest qualified batting average
 and the number of qualified hitters at or above .400.
 
+### Paired batter-specific outfield alignment
+
+```sh
+export SABERBB_DB="/path/to/saberbb.db"
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 73,101,20261204 --outfield-alignment-audit --outfield-alignment-batter-ids 627,521 > outfield_alignment_2026.json
+```
+
+The ordinary alignment in this diagnostic starts all three outfielders 3 m
+deeper than the gameplay default. A separate scouting seed plays the same
+schedule at that depth. Its batter profiles are fixed before the evaluation
+seeds. The scouting sample uses fair non-home-run balls in play. A batter
+qualifies for extra depth with at least 50 measured first impacts and at least
+25% at 100 m or deeper. The spray sample requires a launch angle of at least
+10° and a recorded launch direction. A batter qualifies for pull-side shading
+with at least 30 spray samples and at least 55% launched 15° or more toward the
+pull side. These are experimental cutoffs, recorded in `outfield_scouting`.
+
+The `depth_only` arm places all three outfielders 6 m deeper than the gameplay
+default for eligible batters. The `pull_side_only` arm shades the center
+fielder 4° toward the eligible batter's pull side, closing the gap to that
+corner outfielder. The `combined` arm applies both decisions independently.
+The full scheduled game advances at the fixed 3 m baseline. Alternative
+plays reuse the original trajectory and starting fielding RNG.
+
+In `pooled.outfield_alignment`, compare hit and catch gains and losses in
+`league.fair` and the tracked `batters`. The spray and depth breakdowns count
+where hits are prevented or conceded. The eligibility breakdown includes
+contacts from batters assigned the standard alignment, so the league totals
+describe the entire evaluated cohort. The per-seed reports use the same
+scouting profiles. The comparison opens the database read-only.
+
 To investigate a specific outlier, select the displayed PA and HR or supply
 `--batter-id ID`. Omit `--season` when matching the career batting screen.
 
