@@ -1,6 +1,6 @@
 use super::{
     Args, Counts, GameSchedule, accumulate, batted_ball_hit_conversion, bip_audit::is_bip,
-    derived_seed, upper_angle_batted_ball, upper_angle_fence_plays,
+    derived_seed, flight_carry_diagnostics, upper_angle_batted_ball, upper_angle_fence_plays,
 };
 use anyhow::{Context, Result, ensure};
 use saberbb::{
@@ -356,12 +356,18 @@ pub(super) fn run(
                 .then(|| upper_angle_fence_plays::Audit::new(&tracked_ids))
         };
         let mut pooled_fence = new_fence_audit();
+        let new_carry_audit = || {
+            args.flight_carry_diagnostics
+                .then(|| flight_carry_diagnostics::Audit::new(&tracked_ids))
+        };
+        let mut pooled_carry = new_carry_audit();
         let mut reports = Vec::new();
         for &seed in &args.seeds {
             let mut summary = Summary::default();
             let mut hit_conversion = new_audit();
             let mut upper_angle = new_upper_angle();
             let mut fence = new_fence_audit();
+            let mut carry = new_carry_audit();
             let mut teams = BTreeMap::new();
             let mut players = BTreeMap::new();
             for game in games {
@@ -388,6 +394,9 @@ pub(super) fn run(
                 }
                 accumulate(&mut summary.league, &mut teams, &mut players, game, &result)?;
                 summary.fielding.observe(&result);
+                if let Some(audit) = &mut carry {
+                    audit.observe(game, &result);
+                }
                 if let Some(audit) = &mut upper_angle {
                     audit.observe(game, &result);
                 }
@@ -437,6 +446,12 @@ pub(super) fn run(
                     pooled_audit.merge(audit);
                 }
             }
+            if let Some(audit) = carry {
+                report["flight_carry_diagnostics"] = audit.report(false);
+                if let Some(pooled_audit) = &mut pooled_carry {
+                    pooled_audit.merge(audit);
+                }
+            }
             reports.push(report);
             pooled.merge(summary);
             eprintln!(
@@ -472,6 +487,9 @@ pub(super) fn run(
         }
         if let Some(audit) = pooled_fence {
             arm["pooled"]["upper_angle_fence_plays"] = audit.report(true);
+        }
+        if let Some(audit) = pooled_carry {
+            arm["pooled"]["flight_carry_diagnostics"] = audit.report(true);
         }
         arms.push(arm);
     }
