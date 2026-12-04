@@ -45,7 +45,9 @@ use crate::domain::util::{PolarPosition, calculate_polar_distance};
 use crate::error::AppError;
 use crate::t;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::Arc;
 use strum_macros::{AsRefStr, EnumString};
 use tracing::info;
 
@@ -152,6 +154,8 @@ pub fn with_ground_rule_double_catch_trial<T>(enabled: bool, run: impl FnOnce() 
 
 thread_local! {
     static TRIAL_OUTFIELD_DEPTH_OFFSET_M: std::cell::Cell<i8> = const { std::cell::Cell::new(0) };
+    static TRIAL_DEEP_BATTERS: std::cell::RefCell<Option<Arc<BTreeSet<i64>>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Set the radial depth offset for games created during a synchronous diagnostic run.
@@ -164,6 +168,21 @@ pub fn with_outfield_depth_trial<T>(offset_m: i8, run: impl FnOnce() -> T) -> T 
     }
     let _restore = Restore(TRIAL_OUTFIELD_DEPTH_OFFSET_M.replace(offset_m));
     run()
+}
+
+/// Play a diagnostic game at the scouted depths, selecting the depth by active batter.
+pub fn with_batter_outfield_depth_trial<T>(
+    deep_batters: Arc<BTreeSet<i64>>,
+    run: impl FnOnce() -> T,
+) -> T {
+    struct Restore(Option<Arc<BTreeSet<i64>>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TRIAL_DEEP_BATTERS.replace(self.0.take());
+        }
+    }
+    let _restore = Restore(TRIAL_DEEP_BATTERS.replace(Some(deep_batters)));
+    with_outfield_depth_trial(ALIGNMENT_BASE_DEPTH_M, run)
 }
 
 #[derive(Clone, Copy, Default, Serialize)]
@@ -581,6 +600,7 @@ pub struct GameState {
     pub(crate) track_position_player_workload: bool,
     // Shared by the full-game depth trial and isolated fielding replays.
     outfield_depth_offset_m: i8,
+    outfield_deep_batters: Option<Arc<BTreeSet<i64>>>,
     center_field_angle_offset_deg: f64,
     pub(crate) pitch_location_settings: PitchLocationSettings,
     pub(crate) pitch_border_1_2: bool,
@@ -642,6 +662,7 @@ impl GameState {
             record_contact_states: false,
             track_position_player_workload: pregame.is_some(),
             outfield_depth_offset_m: TRIAL_OUTFIELD_DEPTH_OFFSET_M.get(),
+            outfield_deep_batters: TRIAL_DEEP_BATTERS.with_borrow(Clone::clone),
             center_field_angle_offset_deg: 0.0,
             pitch_location_settings: PitchLocationSettings::default(),
             pitch_border_1_2: false,
@@ -823,13 +844,25 @@ impl GameState {
         }
     }
 
+    fn current_outfield_depth_offset_m(&self) -> i8 {
+        if let Some(deep_batters) = &self.outfield_deep_batters
+            && let Some(batter) = &self.inning_state.active_batter
+            && deep_batters.contains(&batter.id)
+        {
+            ALIGNMENT_DEEP_DEPTH_M
+        } else {
+            self.outfield_depth_offset_m
+        }
+    }
+
     pub fn current_fielders(&self) -> Vec<ActiveFielder> {
         let mut fielders = if self.inning_tb == TB::Top {
             self.home_lineup.fielders()
         } else {
             self.away_lineup.fielders()
         };
-        if self.outfield_depth_offset_m != 0 || self.center_field_angle_offset_deg != 0.0 {
+        let depth_offset_m = self.current_outfield_depth_offset_m();
+        if depth_offset_m != 0 || self.center_field_angle_offset_deg != 0.0 {
             for fielder in fielders.iter_mut().filter(|f| f.position.is_outfielder()) {
                 let angle = if fielder.position == Position::CF {
                     fielder.angle() + self.center_field_angle_offset_deg
@@ -837,7 +870,7 @@ impl GameState {
                     fielder.angle()
                 };
                 fielder.polar_position = PolarPosition::new(
-                    fielder.distance() + f64::from(self.outfield_depth_offset_m),
+                    fielder.distance() + f64::from(depth_offset_m),
                     angle,
                 );
             }
@@ -3533,6 +3566,36 @@ mod tests {
             }
             assert_eq!(game_state().current_fielders(), baseline.current_fielders());
         }
+    }
+
+    #[test]
+    fn scouted_outfield_depth_follows_the_active_batter_in_both_half_innings() {
+        let mut lineup_check = game_state();
+        let mut deep_batters = BTreeSet::new();
+        for _ in 0..2 {
+            lineup_check.advance_half_inning().unwrap();
+            deep_batters.insert(lineup_check.active_batter_for_count().unwrap().id);
+        }
+        let mut game = with_batter_outfield_depth_trial(Arc::new(deep_batters), game_state);
+        for _ in 0..2 {
+            game.advance_half_inning().unwrap();
+            let baseline_fielders = game.current_fielders();
+            assert_eq!(game.current_outfield_depth_offset_m(), ALIGNMENT_BASE_DEPTH_M);
+            let first = game.active_batter_for_count().unwrap();
+            assert_eq!(game.current_outfield_depth_offset_m(), ALIGNMENT_DEEP_DEPTH_M);
+            for (fielder, baseline) in game.current_fielders().into_iter().zip(&baseline_fielders) {
+                let extra = if fielder.position.is_outfielder() { 3.0 } else { 0.0 };
+                assert_eq!(fielder.distance(), baseline.distance() + extra);
+                assert_eq!(fielder.angle(), baseline.angle());
+            }
+            assert_eq!(game.active_batter_for_count().unwrap().id, first.id);
+            let replay = game.swing_replay_state(game.rng.fork().unwrap());
+            assert_eq!(replay.current_fielders(), game.current_fielders());
+            game.finish_plate_appearance();
+            assert_ne!(game.active_batter_for_count().unwrap().id, first.id);
+            assert_eq!(game.current_fielders(), baseline_fielders);
+        }
+        assert_eq!(game_state().current_outfield_depth_offset_m(), 0);
     }
 
     #[test]

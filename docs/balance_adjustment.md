@@ -517,6 +517,29 @@ contacts from batters assigned the standard alignment, so the league totals
 describe the entire evaluated cohort. The per-seed reports use the same
 scouting profiles. The comparison opens the database read-only.
 
+### Full-game batter-specific outfield depth
+
+```sh
+export SABERBB_DB="/path/to/saberbb.db"
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 73,101,20261204 --outfield-depth-policy-comparison --outfield-depth-policy-batter-ids 627,521 > outfield_depth_policy_2026.json
+```
+
+The `fixed` arm plays every batter at +3 m. In the `batter_specific` arm, both
+teams play at +6 m against the depth-eligible batters and at +3 m otherwise.
+This comparison reuses the separate scouting seed and depth classification
+from the paired alignment diagnostic. The profiles are reported once in
+`outfield_scouting`. The two arms keep the ordinary outfield angles.
+
+Both arms start each scheduled game with the same seed and saved pregame
+history. The game advances using the arm's fielding results, so later batting
+opportunities and home-run totals can differ. Each game reads its own pregame
+history from the source database. The comparison opens it read-only.
+
+Use the `pooled.league` and per-seed `league` summaries to compare batting
+average, BABIP, doubles and home runs per PA. `tracked_batters` includes the
+requested hitters. Each seed's `qualified_batting` records the qualifying
+batting leaders and the number at or above .400.
+
 To investigate a specific outlier, select the displayed PA and HR or supply
 `--batter-id ID`. Omit `--season` when matching the career batting screen.
 
