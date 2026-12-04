@@ -160,7 +160,7 @@ fn merge_groups(target: &mut BTreeMap<String, Group>, source: BTreeMap<String, G
     }
 }
 
-fn verified_play(play: &LiftPlay) -> Result<(LiftOutcome, [LiftOutcome; 3]), String> {
+pub(super) fn verified_play(play: &LiftPlay) -> Result<(LiftOutcome, [LiftOutcome; 3]), String> {
     let observed = play.observed.map_err(|error| format!("live:{error}"))?;
     let control = play.control.map_err(|error| format!("control:{error}"))?;
     if control != observed {
@@ -314,6 +314,7 @@ mod tests {
             published_strength: Ok(hr),
             fixed_spin_axis: Ok(out),
             combined: Ok(hr),
+            line_drive_trace: None,
         };
         let mut p = Profile::default();
         p.observe(&play);

@@ -1,6 +1,7 @@
 use super::{
     Args, Counts, GameSchedule, accumulate, batted_ball_hit_conversion, bip_audit::is_bip,
-    derived_seed, flight_carry_diagnostics, paired_airborne_lift, upper_angle_batted_ball,
+    derived_seed, flight_carry_diagnostics, lift_line_drive_transitions, paired_airborne_lift,
+    upper_angle_batted_ball,
     upper_angle_fence_plays,
 };
 use anyhow::{Context, Result, ensure};
@@ -28,7 +29,7 @@ use saberbb::{
         },
         shared::{
             game::{BattingResult, GameResult},
-            game_state::{with_airborne_lift_audit, with_fence_play_audit},
+            game_state::{with_airborne_lift_audit, with_airborne_lift_line_drive_trace, with_fence_play_audit},
             game_stats::PlayerGameBatting,
         },
     },
@@ -367,6 +368,11 @@ pub(super) fn run(
                 .then(|| paired_airborne_lift::Audit::new(&tracked_ids))
         };
         let mut pooled_lift = new_lift_audit();
+        let new_line_drive_audit = || {
+            args.lift_line_drive_transitions
+                .then(|| lift_line_drive_transitions::Audit::new(&tracked_ids))
+        };
+        let mut pooled_line_drives = new_line_drive_audit();
         let mut reports = Vec::new();
         for &seed in &args.seeds {
             let mut summary = Summary::default();
@@ -375,6 +381,7 @@ pub(super) fn run(
             let mut fence = new_fence_audit();
             let mut carry = new_carry_audit();
             let mut lift = new_lift_audit();
+            let mut line_drives = new_line_drive_audit();
             let mut teams = BTreeMap::new();
             let mut players = BTreeMap::new();
             for game in games {
@@ -397,13 +404,18 @@ pub(super) fn run(
                         (simulate(), Vec::new())
                     }
                 };
-                let ((result, fence_plays), lift_plays) = if lift.is_some() {
+                let ((result, fence_plays), lift_plays) = if line_drives.is_some() {
+                    with_airborne_lift_line_drive_trace(simulate_and_capture_fence)
+                } else if lift.is_some() {
                     with_airborne_lift_audit(simulate_and_capture_fence)
                 } else {
                     (simulate_and_capture_fence(), Vec::new())
                 };
                 if let Some(audit) = &mut lift {
                     audit.observe(&lift_plays);
+                }
+                if let Some(audit) = &mut line_drives {
+                    audit.observe(seed, game.id, game.stadium.id, lift_plays);
                 }
                 let result = result.with_context(|| format!("{label}, seed {seed}, game {}", game.id))?;
                 if let Some(audit) = &mut fence {
@@ -475,6 +487,12 @@ pub(super) fn run(
                     pooled_audit.merge(audit);
                 }
             }
+            if let Some(audit) = line_drives {
+                report["lift_line_drive_transitions"] = audit.report(false);
+                if let Some(pooled_audit) = &mut pooled_line_drives {
+                    pooled_audit.merge(audit);
+                }
+            }
             reports.push(report);
             pooled.merge(summary);
             eprintln!(
@@ -516,6 +534,9 @@ pub(super) fn run(
         }
         if let Some(audit) = pooled_lift {
             arm["pooled"]["paired_airborne_lift"] = audit.report(true);
+        }
+        if let Some(audit) = pooled_line_drives {
+            arm["pooled"]["lift_line_drive_transitions"] = audit.report(true);
         }
         arms.push(arm);
     }

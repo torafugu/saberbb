@@ -60,7 +60,11 @@ pub use count_intent_audit::{CountIntentSwing, with_count_intent_audit};
 mod fielding_scoring;
 use fielding_scoring::{DefenseMisplay, PlayOutcome};
 mod airborne_lift_audit;
-pub use airborne_lift_audit::{LiftOutcome, LiftPlay, with_airborne_lift_audit};
+pub use airborne_lift_audit::{
+    LiftOutcome, LiftPlay, with_airborne_lift_audit, with_airborne_lift_line_drive_trace,
+};
+mod lift_line_drive_trace;
+pub use lift_line_drive_trace::{LineDriveArm, LineDriveTrace};
 mod fence_play_audit;
 pub use fence_play_audit::{
     FencePlayAudit, FencePlayFlight, NEAR_FENCE_BOUNCE_GAP_M, UPPER_ANGLE_MAX_DEG,

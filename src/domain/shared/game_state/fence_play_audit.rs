@@ -136,7 +136,7 @@ pub(super) fn record(
     });
 }
 
-fn same_flight(recorded: &BattedBall, replayed: &BattedBall) -> bool {
+pub(super) fn same_flight(recorded: &BattedBall, replayed: &BattedBall) -> bool {
     recorded.outbound_result == replayed.outbound_result
         && recorded.final_position == replayed.final_position
         && recorded.total_time == replayed.total_time

@@ -1,6 +1,10 @@
 //! Compare alternative air forces from the same launch and pre-fielding game state.
 
-use super::{GameState, paired_contact::Play};
+use super::{
+    GameState,
+    lift_line_drive_trace::{self, LineDriveTrace},
+    paired_contact::Play,
+};
 use crate::domain::{
     resolver::{
         batting_resolver::{AirborneLiftTrial, SwingContactResult, replay_airborne_lift},
@@ -41,7 +45,7 @@ impl LiftOutcome {
         }
     }
 
-    fn from_replay(play: Play) -> Replay {
+    fn from_replay(play: &Play) -> Replay {
         let batting = play
             .batting_result
             .ok_or("missing_replayed_batting_result")?;
@@ -59,24 +63,42 @@ pub struct LiftPlay {
     pub published_strength: Replay,
     pub fixed_spin_axis: Replay,
     pub combined: Replay,
+    pub line_drive_trace: Option<Box<LineDriveTrace>>,
+}
+
+struct Capture {
+    trace_line_drives: bool,
+    plays: Vec<LiftPlay>,
 }
 
 thread_local! {
-    static CAPTURE: RefCell<Option<Vec<LiftPlay>>> = const { RefCell::new(None) };
+    static CAPTURE: RefCell<Option<Capture>> = const { RefCell::new(None) };
 }
 
 /// Scope diagnostic-only play replays to a synchronous game simulation.
 pub fn with_airborne_lift_audit<T>(run: impl FnOnce() -> T) -> (T, Vec<LiftPlay>) {
-    struct Restore(Option<Vec<LiftPlay>>);
+    with_capture(false, run)
+}
+
+/// Include physical and fielding details for low top-spun out/single transitions.
+pub fn with_airborne_lift_line_drive_trace<T>(run: impl FnOnce() -> T) -> (T, Vec<LiftPlay>) {
+    with_capture(true, run)
+}
+
+fn with_capture<T>(trace_line_drives: bool, run: impl FnOnce() -> T) -> (T, Vec<LiftPlay>) {
+    struct Restore(Option<Capture>);
     impl Drop for Restore {
         fn drop(&mut self) {
             CAPTURE.replace(self.0.take());
         }
     }
-    let _restore = Restore(CAPTURE.replace(Some(Vec::new())));
+    let _restore = Restore(CAPTURE.replace(Some(Capture {
+        trace_line_drives,
+        plays: Vec::new(),
+    })));
     let result = run();
-    let plays = CAPTURE.take().expect("airborne lift audit is active");
-    (result, plays)
+    let capture = CAPTURE.take().expect("airborne lift audit is active");
+    (result, capture.plays)
 }
 
 pub(super) fn prepare(
@@ -87,13 +109,12 @@ pub(super) fn prepare(
     contact: &SwingContactResult,
     launch: Option<Launch>,
 ) -> Option<LiftPlay> {
-    if !CAPTURE.with_borrow(Option::is_some) {
-        return None;
-    }
+    let trace_line_drives =
+        CAPTURE.with_borrow(|capture| capture.as_ref().map(|capture| capture.trace_line_drives))?;
     let (ball, metrics) = launch?;
     let replay = |flight| {
         let rng = state.rng.fork().ok_or("unforkable_rng")?;
-        let play = state
+        state
             .replay_swing(
                 pitcher_id,
                 batter_id,
@@ -102,8 +123,7 @@ pub(super) fn prepare(
                 Some((flight, metrics)),
                 rng,
             )
-            .map_err(|_| "play_replay_error")?;
-        LiftOutcome::from_replay(play)
+            .map_err(|_| "play_replay_error")
     };
     let control = replay(ball);
     let trial = |model| {
@@ -114,16 +134,50 @@ pub(super) fn prepare(
             .map_err(|_| "trajectory_replay_error")?;
         replay(trajectory)
     };
+    let strength = trial(AirborneLiftTrial::PublishedStrength);
+    let backspin_rpm = ball.spin_rate * ball.spin_angle.to_radians().cos();
+    let line_drive_trace = match (&control, &strength) {
+        (Ok(control), Ok(strength))
+            if trace_line_drives
+                && (10.0..20.0).contains(&ball.launch_angle)
+                && backspin_rpm < 0.0 =>
+        {
+            lift_line_drive_trace::compare(
+                state,
+                pitcher_id,
+                batter_id,
+                ball,
+                metrics.final_hla_deg,
+                control,
+                strength,
+            )
+            .map(Box::new)
+        }
+        _ => None,
+    };
     Some(LiftPlay {
         batter_id,
         exit_speed_ms: ball.launch_speed,
         vertical_angle_deg: ball.launch_angle,
-        backspin_rpm: ball.spin_rate * ball.spin_angle.to_radians().cos(),
-        control,
+        backspin_rpm,
+        control: control
+            .as_ref()
+            .map_err(|&e| e)
+            .and_then(LiftOutcome::from_replay),
         observed: Err("missing_live_batting_result"),
-        published_strength: trial(AirborneLiftTrial::PublishedStrength),
-        fixed_spin_axis: trial(AirborneLiftTrial::FixedSpinAxis),
-        combined: trial(AirborneLiftTrial::Combined),
+        published_strength: strength
+            .as_ref()
+            .map_err(|&e| e)
+            .and_then(LiftOutcome::from_replay),
+        fixed_spin_axis: trial(AirborneLiftTrial::FixedSpinAxis)
+            .as_ref()
+            .map_err(|&e| e)
+            .and_then(LiftOutcome::from_replay),
+        combined: trial(AirborneLiftTrial::Combined)
+            .as_ref()
+            .map_err(|&e| e)
+            .and_then(LiftOutcome::from_replay),
+        line_drive_trace,
     })
 }
 
@@ -146,6 +200,7 @@ impl LiftPlay {
         CAPTURE.with_borrow_mut(|slot| {
             slot.as_mut()
                 .expect("airborne lift audit is active")
+                .plays
                 .push(self);
         });
     }
