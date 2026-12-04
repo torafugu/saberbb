@@ -24,7 +24,7 @@ fn is_hit(result: BattingResult) -> bool {
     )
 }
 
-fn merge_counts(target: &mut BTreeMap<String, u64>, source: BTreeMap<String, u64>) {
+pub(super) fn merge_counts(target: &mut BTreeMap<String, u64>, source: BTreeMap<String, u64>) {
     for (key, n) in source {
         *target.entry(key).or_default() += n;
     }
@@ -121,15 +121,24 @@ impl Trial {
     }
 }
 
-#[derive(Default)]
-struct Group {
+pub(super) struct Group<const N: usize> {
     baseline: Outcomes,
-    trials: [Trial; 3],
+    trials: [Trial; N],
     paired: u64,
 }
 
-impl Group {
-    fn observe(&mut self, before: LiftOutcome, after: [LiftOutcome; 3]) {
+impl<const N: usize> Default for Group<N> {
+    fn default() -> Self {
+        Self {
+            baseline: Outcomes::default(),
+            trials: std::array::from_fn(|_| Trial::default()),
+            paired: 0,
+        }
+    }
+}
+
+impl<const N: usize> Group<N> {
+    pub(super) fn observe(&mut self, before: LiftOutcome, after: [LiftOutcome; N]) {
         self.paired += 1;
         self.baseline.observe(before);
         for (trial, after) in self.trials.iter_mut().zip(after) {
@@ -137,7 +146,7 @@ impl Group {
         }
     }
 
-    fn merge(&mut self, other: Self) {
+    pub(super) fn merge(&mut self, other: Self) {
         self.paired += other.paired;
         self.baseline.merge(other.baseline);
         for (a, b) in self.trials.iter_mut().zip(other.trials) {
@@ -145,16 +154,19 @@ impl Group {
         }
     }
 
-    fn report(&self) -> Value {
+    pub(super) fn report<K: Ord + Serialize>(&self, trials: [K; N]) -> Value {
         json!({
             "paired": self.paired,
             "baseline": self.baseline,
-            "trials": TRIALS.into_iter().zip(&self.trials).collect::<BTreeMap<_, _>>(),
+            "trials": trials.into_iter().zip(&self.trials).collect::<BTreeMap<_, _>>(),
         })
     }
 }
 
-fn merge_groups(target: &mut BTreeMap<String, Group>, source: BTreeMap<String, Group>) {
+pub(super) fn merge_groups<const N: usize>(
+    target: &mut BTreeMap<String, Group<N>>,
+    source: BTreeMap<String, Group<N>>,
+) {
     for (key, group) in source {
         target.entry(key).or_default().merge(group);
     }
@@ -179,9 +191,9 @@ pub(super) fn verified_play(play: &LiftPlay) -> Result<(LiftOutcome, [LiftOutcom
 #[derive(Default)]
 struct Profile {
     statuses: BTreeMap<String, u64>,
-    overall: Group,
-    by_spin_direction: BTreeMap<String, Group>,
-    by_launch: BTreeMap<String, Group>,
+    overall: Group<3>,
+    by_spin_direction: BTreeMap<String, Group<3>>,
+    by_launch: BTreeMap<String, Group<3>>,
 }
 
 impl Profile {
@@ -221,16 +233,16 @@ impl Profile {
     }
 
     fn report(&self, detailed: bool) -> Value {
-        let report_groups = |groups: &BTreeMap<String, Group>| {
+        let report_groups = |groups: &BTreeMap<String, Group<3>>| {
             groups
                 .iter()
-                .map(|(key, group)| (key.clone(), group.report()))
+                .map(|(key, group)| (key.clone(), group.report(TRIALS)))
                 .collect::<BTreeMap<_, _>>()
         };
         let mut data = json!({
             "captured_contacts": self.statuses.values().sum::<u64>(),
             "statuses": self.statuses,
-            "overall": self.overall.report(),
+            "overall": self.overall.report(TRIALS),
             "by_spin_direction": report_groups(&self.by_spin_direction),
         });
         if detailed {

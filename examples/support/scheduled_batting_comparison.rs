@@ -1,6 +1,7 @@
 use super::{
     Args, Counts, GameSchedule, accumulate, batted_ball_hit_conversion, bip_audit::is_bip,
-    derived_seed, flight_carry_diagnostics, lift_line_drive_transitions, paired_airborne_lift,
+    derived_seed, flight_carry_diagnostics, lift_line_drive_transitions, outfield_depth_sweep,
+    paired_airborne_lift,
     upper_angle_batted_ball,
     upper_angle_fence_plays,
 };
@@ -29,7 +30,10 @@ use saberbb::{
         },
         shared::{
             game::{BattingResult, GameResult},
-            game_state::{with_airborne_lift_audit, with_airborne_lift_line_drive_trace, with_fence_play_audit},
+            game_state::{
+                with_airborne_lift_audit, with_airborne_lift_line_drive_trace, with_fence_play_audit,
+                with_outfield_depth_audit,
+            },
             game_stats::PlayerGameBatting,
         },
     },
@@ -373,6 +377,11 @@ pub(super) fn run(
                 .then(|| lift_line_drive_transitions::Audit::new(&tracked_ids))
         };
         let mut pooled_line_drives = new_line_drive_audit();
+        let new_depth_audit = || {
+            args.outfield_depth_sweep
+                .then(|| outfield_depth_sweep::Audit::new(&tracked_ids))
+        };
+        let mut pooled_depth = new_depth_audit();
         let mut reports = Vec::new();
         for &seed in &args.seeds {
             let mut summary = Summary::default();
@@ -382,6 +391,7 @@ pub(super) fn run(
             let mut carry = new_carry_audit();
             let mut lift = new_lift_audit();
             let mut line_drives = new_line_drive_audit();
+            let mut depth = new_depth_audit();
             let mut teams = BTreeMap::new();
             let mut players = BTreeMap::new();
             for game in games {
@@ -404,13 +414,23 @@ pub(super) fn run(
                         (simulate(), Vec::new())
                     }
                 };
-                let ((result, fence_plays), lift_plays) = if line_drives.is_some() {
-                    with_airborne_lift_line_drive_trace(simulate_and_capture_fence)
-                } else if lift.is_some() {
-                    with_airborne_lift_audit(simulate_and_capture_fence)
-                } else {
-                    (simulate_and_capture_fence(), Vec::new())
+                let simulate_and_capture_lift = || {
+                    if line_drives.is_some() {
+                        with_airborne_lift_line_drive_trace(simulate_and_capture_fence)
+                    } else if lift.is_some() {
+                        with_airborne_lift_audit(simulate_and_capture_fence)
+                    } else {
+                        (simulate_and_capture_fence(), Vec::new())
+                    }
                 };
+                let (((result, fence_plays), lift_plays), depth_plays) = if depth.is_some() {
+                    with_outfield_depth_audit(simulate_and_capture_lift)
+                } else {
+                    (simulate_and_capture_lift(), Vec::new())
+                };
+                if let Some(audit) = &mut depth {
+                    audit.observe(&depth_plays);
+                }
                 if let Some(audit) = &mut lift {
                     audit.observe(&lift_plays);
                 }
@@ -493,6 +513,12 @@ pub(super) fn run(
                     pooled_audit.merge(audit);
                 }
             }
+            if let Some(audit) = depth {
+                report["outfield_depth_sweep"] = audit.report(false);
+                if let Some(pooled_audit) = &mut pooled_depth {
+                    pooled_audit.merge(audit);
+                }
+            }
             reports.push(report);
             pooled.merge(summary);
             eprintln!(
@@ -537,6 +563,9 @@ pub(super) fn run(
         }
         if let Some(audit) = pooled_line_drives {
             arm["pooled"]["lift_line_drive_transitions"] = audit.report(true);
+        }
+        if let Some(audit) = pooled_depth {
+            arm["pooled"]["outfield_depth_sweep"] = audit.report(true);
         }
         arms.push(arm);
     }
