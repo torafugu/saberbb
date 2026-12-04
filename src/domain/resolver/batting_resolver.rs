@@ -1292,6 +1292,18 @@ pub(crate) fn replay_airborne_lift(
     stadium: &Stadium,
     trial: AirborneLiftTrial,
 ) -> Result<BattedBall, GameError> {
+    replay_airborne_lift_with_observer(
+        ball, hla_deg, stadium, trial, None::<fn(GrounderFlightSample)>,
+    )
+}
+
+pub(crate) fn replay_airborne_lift_with_observer(
+    ball: &BattedBall,
+    hla_deg: f64,
+    stadium: &Stadium,
+    trial: AirborneLiftTrial,
+    observe: Option<impl FnMut(GrounderFlightSample)>,
+) -> Result<BattedBall, GameError> {
     integrate_trajectory(
         ball.launch_speed,
         ball.launch_angle,
@@ -1301,7 +1313,7 @@ pub(crate) fn replay_airborne_lift(
         stadium,
         TrajectoryEnvironment::for_stadium(stadium),
         GROUND_FRICTION,
-        None::<fn(GrounderFlightSample)>,
+        observe,
         None,
         Some(trial),
     )

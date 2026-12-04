@@ -59,6 +59,8 @@ mod contact_first_ev_comparison;
 mod contact_first_ev_terms;
 #[path = "support/count_intent_comparison.rs"]
 mod count_intent_comparison;
+#[path = "support/lift_line_drive_transitions.rs"]
+mod lift_line_drive_transitions;
 #[path = "support/paired_airborne_lift.rs"]
 mod paired_airborne_lift;
 #[path = "support/flight_carry_diagnostics.rs"]
@@ -378,6 +380,9 @@ struct Args {
     /// Replay live contacts with alternate airborne lift strength and spin-axis handling.
     #[arg(long, requires = "batted_ball_hit_conversion_batter_ids")]
     paired_airborne_lift_diagnostics: bool,
+    /// Trace top-spun 10 to under 20 degree contacts that swap between an out and a single.
+    #[arg(long, requires = "paired_airborne_lift_diagnostics")]
+    lift_line_drive_transitions: bool,
     /// Trace fair launches at vertical angles from 20 to below 35 degrees through fielding and running.
     #[arg(long, requires = "batted_ball_hit_conversion_batter_ids")]
     upper_angle_batted_ball_diagnostics: bool,
@@ -2122,6 +2127,10 @@ mod tests {
         assert!(Args::try_parse_from(["check", "--season", "2026", lift]).is_err());
         let with_lift = Args::try_parse_from(flags.into_iter().chain([lift])).unwrap();
         assert!(with_lift.paired_airborne_lift_diagnostics);
+        let line_drives = "--lift-line-drive-transitions";
+        assert!(Args::try_parse_from(flags.into_iter().chain([line_drives])).is_err());
+        let traced = Args::try_parse_from(flags.into_iter().chain([lift, line_drives])).unwrap();
+        assert!(traced.lift_line_drive_transitions);
         let upper_angle = "--upper-angle-batted-ball-diagnostics";
         let traced = Args::try_parse_from(flags.into_iter().chain([upper_angle])).unwrap();
         assert!(traced.upper_angle_batted_ball_diagnostics);

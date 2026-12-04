@@ -409,6 +409,33 @@ backspin bands. This is a model sensitivity test, with broad-angle
 results extending beyond the usual 90–110 mph and 20–35° comparison
 window.
 
+To inspect individual top-spun drives that change between an out and a
+single with the published strength arm, add the line-drive trace:
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 73,101,20261204 --batted-ball-hit-conversion-batter-ids 627,521 --paired-airborne-lift-diagnostics --lift-line-drive-transitions > lift_line_drive_transitions_2026.json
+```
+
+The report selects verified pairs at launch angles in [10°, 20°) and
+negative signed backspin. It includes league summaries for both directions
+and a pooled list of plays with the game, seed, pitch sequence and batter
+ID. Each pair includes the unfielded first bounce, the selected fielding
+record and the throw clock when the defense played the batter at first.
+A bounce on an unfielded trajectory may occur after an actual catch.
+Treat the per-play ball and fielding records as distinct observations.
+
+For each flight, an independent integrated probe uses the same initial
+defensive alignment and reports the best arrival slack above the fielder's
+required risk margin. Outfield and non-outfield probes are reported
+separately. The probe measures geometric opportunities before wall
+or ground contact. The actual fielding search also applies candidate
+filters. Compare the paired bounce and margin deltas, the out type and
+the counts of lost or gained outfield opportunities. The time to ground
+or wall ends at the earlier contact, and the separate first-bounce time
+can include flight after a wall impact. A difference summary includes
+only pairs with both measurements. A positive first-base throw margin
+means the modeled defensive play arrives before the runner.
+
 To investigate a specific outlier, select the displayed PA and HR or supply
 `--batter-id ID`. Omit `--season` when matching the career batting screen.
 
