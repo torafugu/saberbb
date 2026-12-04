@@ -14,9 +14,10 @@ use saberbb::domain::{
         ball::OutboundResult,
         game::{BattingResult, GameResult},
         game_state::{
-            DoubleFenceObservation, IntentAimOffsets, IntentAimPlay, IntentAimSwing,
+            BattingEyeTimingReplay, DoubleFenceObservation, IntentAimOffsets, IntentAimPlay, IntentAimSwing,
             LineDriveAttackTimingTrial, PitchBatTimingTrial, SwingReplay, with_attack_angle_audit,
-            with_bat_control_audit, with_contact_approach_audit, with_contact_first_speed_audit,
+            with_bat_control_audit, with_batting_eye_timing_audit, with_contact_approach_audit,
+            with_contact_first_speed_audit,
             with_contact_length_audit, with_downward_timing_height_audit, with_intent_aim_audit,
             with_intent_aim_trial, with_line_drive_attack_timing_audit,
             with_pitch_bat_timing_audit, with_predicted_contact_correction_audit,
@@ -916,6 +917,131 @@ pub(super) fn run_attack_angle(args: &Args, games: &[GameSchedule]) -> Result<Va
         |deltas, run| with_attack_angle_audit(deltas, run),
         simulate,
     )
+}
+
+#[derive(Default)]
+struct EyeTimingCounts {
+    offsets_ms: [[Vec<f64>; 3]; 2],
+    outcomes: [PairedAttributeCounts; 2],
+    whiffs_gained: u64,
+    whiffs_lost: u64,
+}
+
+impl EyeTimingCounts {
+    fn observe(&mut self, timing: BattingEyeTimingReplay, baseline: SwingReplay, trial: SwingReplay) {
+        for (arm, play) in [baseline, trial].into_iter().enumerate() {
+            for (stage, offset) in timing.offsets_sec[arm].into_iter().enumerate() {
+                self.offsets_ms[arm][stage].push(offset * 1000.0);
+            }
+            self.outcomes[arm].observe(baseline, play);
+        }
+        self.whiffs_gained += u64::from(baseline.flight.is_some() && trial.flight.is_none());
+        self.whiffs_lost += u64::from(baseline.flight.is_none() && trial.flight.is_some());
+    }
+
+    fn report(&self) -> Value {
+        let arm = |index: usize| {
+            let mut report = self.outcomes[index].report(false, false);
+            let [before, adapted, executed] = &self.offsets_ms[index];
+            report["whiff_rate"] = json!((self.outcomes[index].swings > 0)
+                .then(|| self.outcomes[index].whiffs as f64 / self.outcomes[index].swings as f64));
+            report["timing_error_ms"] = json!({
+                "before_adaptation": timing_distribution(before),
+                "after_adaptation": timing_distribution(adapted),
+                "after_execution": timing_distribution(executed),
+            });
+            report
+        };
+        json!({
+            "live": arm(0),
+            "median_eye": arm(1),
+            "whiffs_gained": self.whiffs_gained,
+            "whiffs_lost": self.whiffs_lost,
+        })
+    }
+}
+
+fn timing_distribution(values: &[f64]) -> Value {
+    if values.is_empty() {
+        return Value::Null;
+    }
+    let mut absolute: Vec<_> = values.iter().map(|v| v.abs()).collect();
+    absolute.sort_by(f64::total_cmp);
+    let n = values.len();
+    json!({
+        "mean": values.iter().sum::<f64>() / n as f64,
+        "mean_abs": absolute.iter().sum::<f64>() / n as f64,
+        "p50_abs": absolute[n.div_ceil(2) - 1],
+        "p90_abs": absolute[(9 * n).div_ceil(10) - 1],
+    })
+}
+
+pub(super) fn run_batting_eye_timing(
+    args: &Args,
+    games: &[GameSchedule],
+    repo: &SqlGameRepository,
+) -> Result<Value> {
+    let simulation = ScheduledGameSimulation::new(saberbb::config::load_app_config()?.simulation)?;
+    let power_median = roster_swing_power_median(repo.load_season_roster_swing_powers(args.season)?)?;
+    let mut eyes = repo.load_season_roster_batting_eyes(args.season)?;
+    ensure!(!eyes.is_empty(), "no roster batters for the batting-eye median");
+    ensure!(eyes.iter().all(|eye| eye.is_finite()), "invalid roster batting eye");
+    eyes.sort_by(f64::total_cmp);
+    let n = eyes.len();
+    let roster_median = eyes[(n - 1) / 2].midpoint(eyes[n / 2]);
+    let live_median = roster_median - GAME_BATTING_EYE_REDUCTION;
+    let mut pooled: [EyeTimingCounts; 3] = Default::default();
+    let mut by_batter = BTreeMap::<i64, (f64, [EyeTimingCounts; 3])>::new();
+    let mut reports = Vec::new();
+    let report = |counts: &[EyeTimingCounts; 3]| counts.each_ref().map(EyeTimingCounts::report);
+    for &seed in &args.seeds {
+        let mut per_seed: [EyeTimingCounts; 3] = Default::default();
+        for game in games {
+            let (result, swings) = with_batting_eye_timing_audit(live_median, || {
+                simulation.simulate(
+                    repo,
+                    game.clone(),
+                    Box::new(RealRng::from_seed(derived_seed(seed, game.id))),
+                    power_median,
+                    Some(args.max_pitches),
+                    false,
+                )
+            });
+            let result = result.with_context(|| format!("batting-eye replay in game {}, seed {seed}", game.id))?;
+            ensure!(swings.iter().all(|swing| swing.batting_eye_timing.is_some_and(|timing| {
+                timing.strikes < 3 && timing.offsets_sec.into_iter().flatten().all(f64::is_finite)
+            })), "invalid batting-eye timing inputs in game {}", game.id);
+            visit_paired(&result, swings, 2, false, |swing| {
+                let timing = swing.batting_eye_timing.expect("validated batting-eye timing");
+                let strikes = usize::from(timing.strikes);
+                let baseline = swing.plays[0].batting;
+                let trial = swing.plays[1].batting;
+                let (_, batter) = by_batter.entry(swing.batter_id)
+                    .or_insert_with(|| (timing.live_batting_eye, Default::default()));
+                for counts in [&mut pooled, &mut per_seed, batter] {
+                    counts[strikes].observe(timing, baseline, trial);
+                }
+            })?;
+        }
+        reports.push(json!({"seed": seed.to_string(), "by_strikes": report(&per_seed)}));
+        eprintln!("batting-eye timing, seed {seed}: {} games complete", games.len());
+    }
+    ensure!(!by_batter.is_empty(), "no live swings for batting-eye timing");
+    Ok(json!({
+        "definition": "The live arm determines the game and all swing decisions. Both arms use the same actual pitch, expected pitch, timing noise draws, and swing execution draws. The median arm changes batting eye only in pitch timing. Both arms apply the existing pitch adaptation and contact model. Strike-count arrays are indexed by the pre-pitch count, from zero to two.",
+        "season_roster_batters": n,
+        "roster_median_batting_eye": roster_median,
+        "live_median_batting_eye": live_median,
+        "simulation_settings": simulation.settings(),
+        "roster_swing_power_median": power_median,
+        "pooled_by_strikes": report(&pooled),
+        "by_batter": by_batter.iter().map(|(&id, (eye, counts))| json!({
+            "batter_id": id,
+            "live_batting_eye": eye,
+            "by_strikes": report(counts),
+        })).collect::<Vec<_>>(),
+        "reports": reports,
+    }))
 }
 
 fn simulate_paired_game(game: &GameSchedule, seed: u64, max_pitches: u32) -> Result<GameResult> {

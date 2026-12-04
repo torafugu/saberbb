@@ -316,6 +316,24 @@ struct Args {
     /// Compare the upper correction on the same two-strike swings at 100%, 90%, and 80%.
     #[arg(long, requires = "paired_bat_control_live")]
     paired_bat_control_two_strike: bool,
+    /// Replay scheduled swings with roster-median batting eye only in pitch timing.
+    #[arg(long, conflicts_with_all = [
+        "paired_bat_control", "paired_attack_angle", "batting_balance_comparison",
+        "bat_control_correction_comparison", "bat_transfer_comparison", "outfield_air_direction_comparison",
+        "legacy_flight_drag", "pitch_call_audit", "pitch_around_0_2_edge_scale",
+        "swing_speed_batter_id", "batting_ability_batter_id", "pitch_bat_timing_comparison",
+        "contact_approach_comparison", "count_intent_comparison", "vertical_bat_control_comparison",
+        "contact_first_swing_speed_comparison", "contact_first_ev_terms", "contact_first_ev_comparison",
+        "intent_aim_comparison", "contact_length_comparison", "line_drive_lift_comparison",
+        "vertical_contact_sweep", "vertical_contact_comparison", "vertical_contact_paired_fielding",
+        "popup_vla_deflection_comparison", "popup_live_z_sweep", "popup_live_hla_sweep",
+        "popup_contact_zone", "timing_geometry_sweep", "right_field_first_comparison",
+        "no_bounce_margin_comparison", "pre_fence_pickup_comparison",
+        "bip_diagnostics", "fair_launch_diagnostics", "contact_direction_diagnostics",
+        "moving_collision_diagnostics", "selected_intent_diagnostics", "timing_scale_diagnostics",
+        "infield_opportunity_diagnostics", "outfield_advance_diagnostics", "no_bounce_catch_diagnostics"
+    ])]
+    paired_batting_eye_timing: bool,
     /// Compare full regular-season games with 100%, 75%, and 50% of the upper correction retained.
     #[arg(long, conflicts_with_all = [
         "batting_balance_comparison", "pitch_call_audit", "paired_bat_control", "paired_attack_angle",
@@ -1139,6 +1157,7 @@ fn schedules(
         args.batting_balance_comparison
             || args.pitch_call_audit
             || args.paired_bat_control_live
+            || args.paired_batting_eye_timing
             || args.bat_control_correction_comparison
             || args.bat_transfer_comparison
             || args.outfield_air_direction_comparison
@@ -1407,6 +1426,9 @@ fn run(args: Args) -> Result<()> {
         output["batting_balance_comparison"] = batting_balance_comparison::run(&conn, &args, &games)?;
     } else if args.paired_bat_control {
         output["paired_bat_control"] = intent_aim_comparison::run_bat_control(&args, &games, &repo)?;
+    } else if args.paired_batting_eye_timing {
+        output["paired_batting_eye_timing"] =
+            intent_aim_comparison::run_batting_eye_timing(&args, &games, &repo)?;
     } else if args.paired_attack_angle {
         output["paired_attack_angle"] = intent_aim_comparison::run_attack_angle(&args, &games)?;
     } else if args.contact_approach_comparison {
@@ -1990,6 +2012,14 @@ fn simulate_reports_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batting_eye_timing_is_a_standalone_scheduled_replay() {
+        let flags = ["check", "--season", "2026", "--paired-batting-eye-timing"];
+        assert!(Args::try_parse_from(flags).unwrap().paired_batting_eye_timing);
+        assert!(Args::try_parse_from(flags.into_iter().chain(["--paired-bat-control"])).is_err());
+        assert!(Args::try_parse_from(flags.into_iter().chain(["--legacy-flight-drag"])).is_err());
+    }
 
     #[test]
     fn paired_bat_control_live_requires_the_paired_mode() {

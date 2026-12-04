@@ -54,6 +54,15 @@ pub struct IntentAimSwing {
     pub protection_plays: Option<[SwingReplay; 3]>,
     pub vertical_break_plays: Option<[SwingReplay; 2]>,
     pub predicted_contact_correction_m: Option<f64>,
+    pub batting_eye_timing: Option<BattingEyeTimingReplay>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct BattingEyeTimingReplay {
+    pub strikes: u8,
+    pub live_batting_eye: f64,
+    /// Each arm stores pre-adaptation, adapted, and executed timing error in seconds.
+    pub offsets_sec: [[f64; 3]; 2],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -71,6 +80,7 @@ enum Trial {
     ContactFirstSpeed(f64),
     LengthLoss(f64),
     BatControl(f64),
+    BattingEyeTiming(Option<f64>),
     TwoStrikeBatControlCorrection(f64),
     AttackAngle(f64),
     LineDriveAttackTiming(LineDriveAttackTimingTrial),
@@ -102,6 +112,7 @@ struct ReplayInputs {
     use_path_mismatch: bool,
     vertical_bat_control_delta: f64,
     bat_control_delta: f64,
+    replace_batting_eye_timing: bool,
     two_strike_bat_control_retention: Option<f64>,
     downward_timing_height_scale: f64,
     predicted_contact_correction: bool,
@@ -117,6 +128,7 @@ impl Trial {
             use_path_mismatch: false,
             vertical_bat_control_delta: 0.0,
             bat_control_delta: 0.0,
+            replace_batting_eye_timing: false,
             two_strike_bat_control_retention: None,
             downward_timing_height_scale: 1.0,
             predicted_contact_correction: false,
@@ -135,6 +147,7 @@ impl Trial {
             Self::ContactFirstSpeed(_) => {}
             Self::LengthLoss(loss) => inputs.length_loss = Some(loss),
             Self::BatControl(delta) => inputs.bat_control_delta = delta,
+            Self::BattingEyeTiming(eye) => inputs.replace_batting_eye_timing = eye.is_some(),
             Self::TwoStrikeBatControlCorrection(retained) => {
                 inputs.two_strike_bat_control_retention = Some(retained);
             }
@@ -359,6 +372,27 @@ pub fn with_bat_control_audit<T>(
     )
 }
 
+/// Compare actual and reference batting eye only in the timing estimate.
+pub fn with_batting_eye_timing_audit<T>(
+    median: f64,
+    run: impl FnOnce() -> T,
+) -> (T, Vec<IntentAimSwing>) {
+    with_trials(
+        vec![Trial::BattingEyeTiming(None), Trial::BattingEyeTiming(Some(median))],
+        false,
+        run,
+    )
+}
+
+pub(super) fn batting_eye_timing_median() -> Option<f64> {
+    AUDIT.with_borrow(|slot| {
+        match slot.as_ref()?.arms.last()? {
+            Trial::BattingEyeTiming(eye) => *eye,
+            _ => None,
+        }
+    })
+}
+
 /// Replay live swings with a two-strike retention trial on pitch correction only.
 pub fn with_two_strike_bat_control_correction_audit<T>(
     fractions: &[f64],
@@ -558,7 +592,7 @@ impl GameState {
         intent: BattedBallIntent,
         batter: &BatterInfo,
         (pitch, prior): (PitchedBall, PitchedBall),
-        raw_displacement: &PitchDisplacement,
+        (raw_displacement, trial_timing): (&PitchDisplacement, Option<f64>),
         batting_factor: &BattingFactor,
         swing_error: &SwingExecutionError,
     ) -> Result<(), GameError> {
@@ -579,6 +613,21 @@ impl GameState {
                 adapt_to_pitch_at_count(raw, control, batting_factor, strikes)
             };
             let adapted = adapt(raw_displacement, batter.bat_control);
+            let batting_eye_timing = trial_timing.map(|trial| {
+                let trial_displacement = PitchDisplacement {
+                    timing_offset_sec: trial,
+                    ..*raw_displacement
+                };
+                let arm = |raw, corrected| [raw, corrected, corrected + swing_error.additional_timing_sec];
+                BattingEyeTimingReplay {
+                    strikes,
+                    live_batting_eye: batter.batting_eye,
+                    offsets_sec: [
+                        arm(raw_displacement.timing_offset_sec, adapted.timing_offset_sec),
+                        arm(trial, adapt(&trial_displacement, batter.bat_control).timing_offset_sec),
+                    ],
+                }
+            });
             let mut unique = Vec::new();
             let mut plays = Vec::with_capacity(audit.arms.len());
             let mut predicted_contact_correction_m = None;
@@ -606,6 +655,10 @@ impl GameState {
                     displacement = with_two_strike_bat_control_correction_trial(retained, || {
                         adapt(raw_displacement, batter.bat_control)
                     });
+                }
+                if inputs.replace_batting_eye_timing {
+                    let timing = batting_eye_timing.ok_or(GameError::InvalidPitchTimingGeometry)?;
+                    displacement.timing_offset_sec = timing.offsets_sec[1][1];
                 }
                 // Keep the live horizontal and timing corrections, even in the reduced-control arm.
                 if inputs.vertical_bat_control_delta != 0.0 {
@@ -718,6 +771,7 @@ impl GameState {
                 protection_plays,
                 vertical_break_plays,
                 predicted_contact_correction_m,
+                batting_eye_timing,
             });
             Ok(())
         })
