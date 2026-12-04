@@ -1,4 +1,7 @@
-use super::{Args, Counts, GameSchedule, accumulate, bip_audit::is_bip, derived_seed};
+use super::{
+    Args, Counts, GameSchedule, accumulate, batted_ball_hit_conversion, bip_audit::is_bip,
+    derived_seed,
+};
 use anyhow::{Context, Result, ensure};
 use saberbb::{
     config::load_app_config,
@@ -17,7 +20,10 @@ use saberbb::{
             fielding_resolver::{
                 SCHEDULED_OUTFIELD_AIR_DIRECTION_EXTRA_DEG, with_outfield_air_direction_expansion,
             },
-            pitching_resolver::with_pitch_timing_observation_noise_floor,
+            pitching_resolver::{
+                DEFAULT_PITCH_TIMING_OBSERVATION_NOISE_FLOOR_MM,
+                with_pitch_timing_observation_noise_floor,
+            },
         },
         shared::{
             game::{BattingResult, GameResult},
@@ -39,11 +45,13 @@ pub(super) enum Comparison {
     BatTransfer,
     OutfieldAirDirection,
     PitchTimingNoiseFloor,
+    BattedBallHitConversion,
 }
 
 impl Comparison {
     fn simulate<T>(self, factor: f64, run: impl FnOnce() -> T) -> T {
         match self {
+            Self::BattedBallHitConversion => run(),
             Self::BatControlCorrection => with_bat_control_correction_trial(factor, run),
             Self::TwoStrikeBatControlCorrection => {
                 with_two_strike_bat_control_correction_trial(factor, run)
@@ -257,9 +265,21 @@ pub(super) fn run(
         ),
         Comparison::PitchTimingNoiseFloor => (
             None,
-            &[0.0, 18.9, 23.1],
+            &[0.0, 18.9, DEFAULT_PITCH_TIMING_OBSERVATION_NOISE_FLOOR_MM],
             "pitch_timing_observation_noise_floor_mm",
             "The position-noise floor is an absolute value in millimeters and applies to both sampled observations and estimated uncertainty. Qualification is 3.1 PA per simulated team game, rounded half up. The diagnostic AB counts sacrifice-fly outs as at-bats.",
+        ),
+        Comparison::BattedBallHitConversion => (
+            None,
+            &[DEFAULT_PITCH_TIMING_OBSERVATION_NOISE_FLOOR_MM],
+            "pitch_timing_observation_noise_floor_mm",
+            "Batted-ball hit conversion uses the live timing floor. Hit rates count singles, doubles \
+             and triples per non-home-run ball in play. Home runs are counted separately. Matched \
+             comparisons use bands with known launch inputs and balls in play for both the batter \
+             and the rest of the league. The mix difference is the rest-of-league hit rate weighted \
+             by the batter's mix minus the rest-of-league rate across common bands. The conversion \
+             difference is the batter's actual rate minus the mix-weighted rate. Detailed band \
+             counts are pooled across seeds.",
         ),
     };
     if let Some(id) = batter_id {
@@ -275,16 +295,19 @@ pub(super) fn run(
         );
     }
     let simulation = ScheduledGameSimulation::new(load_app_config()?.simulation)?;
-    if matches!(comparison, Comparison::PitchTimingNoiseFloor) {
+    let audit_hit_conversion = matches!(comparison, Comparison::BattedBallHitConversion);
+    if audit_hit_conversion || matches!(comparison, Comparison::PitchTimingNoiseFloor) {
         ensure!(
             simulation.settings().observe_pitch_timing,
-            "the observation-noise floor comparison requires simulation.observe_pitch_timing=true"
+            "the timing floor comparison and hit conversion audit require simulation.observe_pitch_timing=true"
         );
     }
     let power_median = roster_swing_power_median(repo.load_season_roster_swing_powers(args.season)?)?;
     let roster = matches!(
         comparison,
-        Comparison::TwoStrikeBatControlCorrection | Comparison::PitchTimingNoiseFloor
+        Comparison::TwoStrikeBatControlCorrection
+            | Comparison::PitchTimingNoiseFloor
+            | Comparison::BattedBallHitConversion
     )
     .then(|| {
         games
@@ -293,11 +316,14 @@ pub(super) fn run(
             .flat_map(|team| team.players.iter().map(move |player| (player.info.id, team.id)))
             .collect::<BTreeMap<_, _>>()
     });
-    let tracked_ids: BTreeSet<_> = args
-        .pitch_timing_noise_floor_batter_ids
-        .iter()
-        .copied()
-        .collect();
+    let tracked_ids: BTreeSet<_> = if audit_hit_conversion {
+        &args.batted_ball_hit_conversion_batter_ids
+    } else {
+        &args.pitch_timing_noise_floor_batter_ids
+    }
+    .iter()
+    .copied()
+    .collect();
     for id in &tracked_ids {
         ensure!(
             roster.as_ref().is_some_and(|roster| roster.contains_key(id)),
@@ -316,9 +342,13 @@ pub(super) fn run(
             format!("{factor_key}={factor}")
         };
         let mut pooled = Summary::default();
+        let new_audit =
+            || audit_hit_conversion.then(|| batted_ball_hit_conversion::Audit::new(&tracked_ids));
+        let mut pooled_hit_conversion = new_audit();
         let mut reports = Vec::new();
         for &seed in &args.seeds {
             let mut summary = Summary::default();
+            let mut hit_conversion = new_audit();
             let mut teams = BTreeMap::new();
             let mut players = BTreeMap::new();
             for game in games {
@@ -339,6 +369,9 @@ pub(super) fn run(
                 summary.fielding.observe(&result);
                 for batting in &result.player_battings {
                     summary.league_launches.observe(batting);
+                    if let Some(audit) = &mut hit_conversion {
+                        audit.observe(batting);
+                    }
                     if Some(batting.batter_id) == batter_id {
                         summary.batter_launches.observe(batting);
                     }
@@ -362,6 +395,12 @@ pub(super) fn run(
             if let Some(qualified) = qualified {
                 report["qualified_batting"] = qualified;
             }
+            if let Some(audit) = hit_conversion {
+                report["batted_ball_hit_conversion"] = audit.report(false);
+                if let Some(pooled_audit) = &mut pooled_hit_conversion {
+                    pooled_audit.merge(audit);
+                }
+            }
             reports.push(report);
             pooled.merge(summary);
             eprintln!(
@@ -383,6 +422,9 @@ pub(super) fn run(
             && (args.outfield_air_direction_sweep || args.outfield_air_direction_small_angle_sweep)
         {
             arm["outfield_air_direction_extra_deg"] = json!(factor.is_finite().then_some(factor));
+        }
+        if let Some(audit) = pooled_hit_conversion {
+            arm["pooled"]["batted_ball_hit_conversion"] = audit.report(true);
         }
         arms.push(arm);
     }

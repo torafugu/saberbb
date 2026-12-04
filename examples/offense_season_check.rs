@@ -45,6 +45,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::PathBuf};
 
+#[path = "support/batted_ball_hit_conversion.rs"]
+mod batted_ball_hit_conversion;
 #[path = "support/batting_balance_comparison.rs"]
 mod batting_balance_comparison;
 #[path = "support/bip_audit.rs"]
@@ -93,6 +95,25 @@ mod vertical_contact_replay;
     "balance_live_median_power_speed_tail_sweep", "balance_live_current_power_speed_tail_sweep",
     "balance_live_half_power_speed_cap", "balance_live_capped_collision_power_percent"
 ])))]
+#[command(group(clap::ArgGroup::new("scheduled_pitch_timing_mode")
+    .args(["pitch_timing_noise_floor_comparison", "batted_ball_hit_conversion_batter_ids"])
+    .conflicts_with_all([
+        "paired_bat_control", "paired_attack_angle", "paired_batting_eye_timing",
+        "batting_balance_comparison", "bat_control_correction_comparison",
+        "bat_transfer_comparison", "outfield_air_direction_comparison",
+        "legacy_flight_drag", "pitch_call_audit", "pitch_around_0_2_edge_scale",
+        "swing_speed_batter_id", "batting_ability_batter_id", "pitch_bat_timing_comparison",
+        "contact_approach_comparison", "count_intent_comparison", "vertical_bat_control_comparison",
+        "contact_first_swing_speed_comparison", "contact_first_ev_terms", "contact_first_ev_comparison",
+        "intent_aim_comparison", "contact_length_comparison", "line_drive_lift_comparison",
+        "vertical_contact_sweep", "vertical_contact_comparison", "vertical_contact_paired_fielding",
+        "popup_vla_deflection_comparison", "popup_live_z_sweep", "popup_live_hla_sweep",
+        "popup_contact_zone", "timing_geometry_sweep", "right_field_first_comparison",
+        "no_bounce_margin_comparison", "pre_fence_pickup_comparison",
+        "bip_diagnostics", "fair_launch_diagnostics", "contact_direction_diagnostics",
+        "moving_collision_diagnostics", "selected_intent_diagnostics", "timing_scale_diagnostics",
+        "infield_opportunity_diagnostics", "outfield_advance_diagnostics", "no_bounce_catch_diagnostics"
+    ])))]
 struct Args {
     #[arg(long)]
     season: u16,
@@ -338,24 +359,11 @@ struct Args {
     #[arg(long, requires = "paired_batting_eye_timing")]
     pitch_timing_noise_floor_sweep: bool,
     /// Replay full regular-season games with observation-noise floors at 0, 18.9 and 23.1 mm.
-    #[arg(long, conflicts_with_all = [
-        "paired_bat_control", "paired_attack_angle", "paired_batting_eye_timing",
-        "batting_balance_comparison", "bat_control_correction_comparison",
-        "bat_transfer_comparison", "outfield_air_direction_comparison",
-        "legacy_flight_drag", "pitch_call_audit", "pitch_around_0_2_edge_scale",
-        "swing_speed_batter_id", "batting_ability_batter_id", "pitch_bat_timing_comparison",
-        "contact_approach_comparison", "count_intent_comparison", "vertical_bat_control_comparison",
-        "contact_first_swing_speed_comparison", "contact_first_ev_terms", "contact_first_ev_comparison",
-        "intent_aim_comparison", "contact_length_comparison", "line_drive_lift_comparison",
-        "vertical_contact_sweep", "vertical_contact_comparison", "vertical_contact_paired_fielding",
-        "popup_vla_deflection_comparison", "popup_live_z_sweep", "popup_live_hla_sweep",
-        "popup_contact_zone", "timing_geometry_sweep", "right_field_first_comparison",
-        "no_bounce_margin_comparison", "pre_fence_pickup_comparison",
-        "bip_diagnostics", "fair_launch_diagnostics", "contact_direction_diagnostics",
-        "moving_collision_diagnostics", "selected_intent_diagnostics", "timing_scale_diagnostics",
-        "infield_opportunity_diagnostics", "outfield_advance_diagnostics", "no_bounce_catch_diagnostics"
-    ])]
+    #[arg(long)]
     pitch_timing_noise_floor_comparison: bool,
+    /// Compare these batters' batted-ball mix and hit conversion to the league in scheduled games.
+    #[arg(long, value_delimiter = ',')]
+    batted_ball_hit_conversion_batter_ids: Vec<i64>,
     /// Report these batters' season lines in addition to the full league.
     #[arg(long, value_delimiter = ',', requires = "pitch_timing_noise_floor_comparison")]
     pitch_timing_noise_floor_batter_ids: Vec<i64>,
@@ -1184,6 +1192,7 @@ fn schedules(
             || args.paired_bat_control_live
             || args.paired_batting_eye_timing
             || args.pitch_timing_noise_floor_comparison
+            || !args.batted_ball_hit_conversion_batter_ids.is_empty()
             || args.bat_control_correction_comparison
             || args.bat_transfer_comparison
             || args.outfield_air_direction_comparison
@@ -1372,6 +1381,8 @@ fn run(args: Args) -> Result<()> {
     I18nManager::init("en-US");
     let comparison = if args.pitch_timing_noise_floor_comparison {
         Some(scheduled_batting_comparison::Comparison::PitchTimingNoiseFloor)
+    } else if !args.batted_ball_hit_conversion_batter_ids.is_empty() {
+        Some(scheduled_batting_comparison::Comparison::BattedBallHitConversion)
     } else if args.bat_control_correction_two_strike {
         Some(scheduled_batting_comparison::Comparison::TwoStrikeBatControlCorrection)
     } else if args.bat_control_correction_comparison {
@@ -2070,6 +2081,27 @@ mod tests {
             Args::try_parse_from(base.into_iter().chain(comparison).chain(["--paired-batting-eye-timing"]))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn hit_conversion_accepts_batter_ids_as_its_own_scheduled_mode() {
+        let flags = [
+            "check",
+            "--season",
+            "2026",
+            "--batted-ball-hit-conversion-batter-ids",
+            "627,521",
+        ];
+        let args = Args::try_parse_from(flags).unwrap();
+        assert_eq!(args.batted_ball_hit_conversion_batter_ids, [627, 521]);
+        for conflicting in [
+            "--pitch-timing-noise-floor-comparison",
+            "--paired-batting-eye-timing",
+            "--legacy-flight-drag",
+            "--fair-launch-diagnostics",
+        ] {
+            assert!(Args::try_parse_from(flags.into_iter().chain([conflicting])).is_err());
+        }
     }
 
     #[test]
