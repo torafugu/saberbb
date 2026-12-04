@@ -373,6 +373,42 @@ sensitivity tests. Both subsets compare against a measurement-fitted
 model rather than individual measured trajectories. The status counts
 include launches that could not be paired.
 
+To replay the effect of lift on individual plate appearances in the actual
+stadiums, enable the paired airborne-lift diagnostic:
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 73,101,20261204 --batted-ball-hit-conversion-batter-ids 627,521 --paired-airborne-lift-diagnostics > paired_airborne_lift_2026.json
+```
+
+Each replay uses the realized launch and a separate fork of the same RNG at
+the start of fielding. It keeps the fielders, baserunners, park, initial
+speed, angles, spin and drag fixed. The control replays the original
+trajectory and must match the recorded batting result and clean airborne
+catch flags. The reported comparisons use contacts reproduced under the
+control with an outcome in all three trials. The status counts record the
+first reason a contact was excluded.
+
+| Trial | Change to airborne lift |
+| --- | --- |
+| `published_strength` | Use the Nathan 2017 coefficient based on the spin parameter, with the live direction convention |
+| `fixed_spin_axis` | Keep the live full-transverse strength law and use a world-fixed axis initialized from the relative air velocity at launch. Its cross product with relative air velocity supplies the direction and transverse fraction |
+| `combined` | Apply both changes |
+
+All trials use the existing stadium integrator and apply the intervention
+until the first ground or fence contact. The model continues with the
+ordinary lift after that event. Interception and running use each trial's
+trajectory, and only the live results advance the scheduled game.
+
+In `paired_airborne_lift`, inspect the transitions and gains/losses in
+hits, home runs and clean airborne outfield catches. The captured contacts
+include foul launches, so both foul-to-fair and fair-to-foul transitions
+can be measured. Later pitches and lineup decisions still depend on the
+live result. Net changes describe the fixed set of observed contacts.
+The pooled report includes joint exit-speed, vertical-angle and signed
+backspin bands. This is a model sensitivity test, with broad-angle
+results extending beyond the usual 90–110 mph and 20–35° comparison
+window.
+
 To investigate a specific outlier, select the displayed PA and HR or supply
 `--batter-id ID`. Omit `--season` when matching the career batting screen.
 
