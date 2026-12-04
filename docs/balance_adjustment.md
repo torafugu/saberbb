@@ -346,6 +346,33 @@ fielding error. Check the recorded candidate search and result before
 attributing a difference to any one of these mechanics. Individual
 plays appear in the pooled report for the tracked batter IDs.
 
+To check whether carry differences extend beyond fence plays, add the
+league-wide fixed-launch comparison to the scheduled replay:
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 73,101,20261204 --batted-ball-hit-conversion-batter-ids 627,521 --flight-carry-diagnostics > flight_carry_2026.json
+```
+
+The report pairs all recorded fair launches with usable launch data,
+including ground balls, shallow flies, outs and home runs. It keeps each
+launch's exit speed, three-dimensional direction, spin, initial height
+and stadium wind fixed. Distances and times stop at the first ground
+contact in free flight, before a wall or fielder can affect the outcome.
+Actual batting results remain available as pooled grouping labels.
+
+Compare `current_minus_published_2017` in `by_spin_direction` and the
+pooled `by_launch_band`. Negative signed backspin denotes a topspin
+component. Positive differences mean the current model carries farther
+or stays airborne longer. The RK4 control repeats the current force laws
+with the reference solver and helps distinguish integration differences
+from lift magnitude and spin-axis assumptions. See the
+[fixed-launch audit](diagnostics/flight_and_ground_validity.md) for the
+reference and its limitations. The separately reported [90, 110] mph
+and [20°, 35°] subset is a comparison window. Results outside it are
+sensitivity tests. Both subsets compare against a measurement-fitted
+model rather than individual measured trajectories. The status counts
+include launches that could not be paired.
+
 To investigate a specific outlier, select the displayed PA and HR or supply
 `--batter-id ID`. Omit `--season` when matching the career batting screen.
 
