@@ -277,6 +277,42 @@ difference. The rates apply to common bands with known launch data, so check
 still reflect factors such as running speed, spin or opposing defenses.
 Home-run counts and detailed pooled band counts are also included.
 
+To follow the outcome of the 20–35° launches in the same scheduled replay,
+add the upper-angle report:
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 73,101,20261204 --batted-ball-hit-conversion-batter-ids 627 --upper-angle-batted-ball-diagnostics > upper_angle_batted_ball_2026.json
+```
+
+The `upper_angle_batted_ball` report includes fair launches with vertical
+angles in [20°, 35°). It uses the recorded outcomes and primary fielding
+and running records at the same pitch sequence. The pooled report breaks
+out counts by launch band, stadium and first-bounce location. A simulated
+bounce after the fielder's interception is excluded from the landing table.
+A fence clearance after a bounce on the unfielded trajectory can still
+be caught in the actual play, so the trajectory count and awarded
+doubles are separate. The stage counts can overlap.
+
+`matched` compares the batter with the other players, first using 2.5 m/s
+exit-speed bands, 2.5° vertical-angle bands and horizontal direction, then
+adding backspin and sidespin, and finally matching stadium. Expected stage
+counts use the reference event rates weighted by the batter's launches in
+each band. Each band needs at least five reference launches. Check
+`batter_launch_coverage` before comparing the matching levels, which can
+cover different subsets. Within-band differences can still reflect
+defender positioning, finer launch variation and unmeasured context.
+
+Use `home_run`, `wall_impact_before_interception`,
+`clean_outfield_air_catch` and `bip_hit_rate` to locate where the outcomes
+diverge. Separately, `landed_outfield_hit_batter_at_second_rate` counts
+batters on second base in the primary running record per landed outfield
+hit with a recorded batter base. Awarded doubles are outside that
+running denominator. The recorded base and the official double count
+can differ when a subsequent advance is scored separately.
+`second_base_by_matched_landing_and_stadium` compares this rate with the
+league among landed outfield hits with a known batter base, matching the
+first-bounce distance, direction and stadium.
+
 To investigate a specific outlier, select the displayed PA and HR or supply
 `--batter-id ID`. Omit `--season` when matching the career batting screen.
 
