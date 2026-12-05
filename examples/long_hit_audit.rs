@@ -514,7 +514,10 @@ mod tests {
             INSERT INTO stadium VALUES(1,'Test',98,120,NULL,2);
             INSERT INTO player_info VALUES(1,1,'A','B',20,1),(2,1,'C','D',20,2),(3,2,'E','F',20,3);
             INSERT INTO running_skills VALUES(1,8,0,0);
-            INSERT INTO batter_info VALUES(1,'Right','ContactHitter','{}',1,1,35,1,10,1,1);").unwrap();
+            INSERT INTO batter_info (
+                player_id, batting_side, batter_type, zone_aptitude, hot_zone_scale,
+                batting_eye, swing_speed, swing_power, attack_angle, bat_control, consistency
+            ) VALUES(1,'Right','ContactHitter','{}',1,1,35,1,10,1,1);").unwrap();
         let selected = save_contact(&conn, 1, 1, 35.0, 0.0, "Double");
         let peer = save_contact(&conn, 2, 2, 35.0, 180.0, "Single");
         assert_ne!(selected.outbound_result, peer.outbound_result);

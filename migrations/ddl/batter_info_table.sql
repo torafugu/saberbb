@@ -11,5 +11,6 @@ CREATE TABLE batter_info (
     swing_power REAL NOT NULL,
     attack_angle REAL NOT NULL,
     bat_control REAL NOT NULL,
+    swing_timing REAL,
     consistency REAL NOT NULL
 );

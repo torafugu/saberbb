@@ -154,11 +154,14 @@ impl PlayerRepository for SqlPlayerRepository {
     ) -> Result<usize, AppError> {
         info!("insert_batter_info() started");
 
+        if !super::fielding_scoring::has_column(tx, "batter_info", "swing_timing")? {
+            tx.execute_batch("ALTER TABLE batter_info ADD COLUMN swing_timing REAL;")?;
+        }
         let insert_batter_info_sql = "INSERT INTO batter_info (
                                                 player_id, batting_side, batter_type, zone_aptitude, hot_zone_scale, batting_eye, swing_speed, swing_power,
-                                                attack_angle, bat_control, consistency
+                                                attack_angle, bat_control, swing_timing, consistency
                                                 ) VALUES (
-                                                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)";
+                                                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)";
         self.db_client.execute_tx(
             tx,
             insert_batter_info_sql,
@@ -173,6 +176,7 @@ impl PlayerRepository for SqlPlayerRepository {
                 batter_info.swing_power,
                 batter_info.attack_angle,
                 batter_info.bat_control,
+                batter_info.swing_timing,
                 batter_info.consistency,
             ],
         )
@@ -846,6 +850,7 @@ mod tests {
                     swing_power: 1.1,
                     attack_angle: 28.0,
                     bat_control: 0.8,
+                    swing_timing: Some(-0.4),
                     consistency: 0.03,
                 }),
                 running: RunningSkills {
@@ -913,6 +918,29 @@ mod tests {
         assert_eq!(row.2, "大谷");
         assert_eq!(row.3, 29);
         assert_eq!(row.4, 17);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn swing_timing_round_trips_and_has_a_stable_value_for_legacy_rows() {
+        let (mut repo, path) = setup_repo();
+        seed_team(&repo, 1, "Team");
+        repo.insert_player(1, &player()).unwrap();
+        repo.insert_player(1, &player()).unwrap();
+        let conn = conn(&repo);
+        let read_batter = |id| {
+            conn.query_row("SELECT * FROM batter_info WHERE player_id = ?1", [id], |row| {
+                Ok(<BatterInfo as crate::repositories::db::FromRow>::from_row(row).unwrap())
+            })
+            .unwrap()
+        };
+        assert_eq!(read_batter(1).swing_timing(), -0.4);
+        conn.execute_batch("ALTER TABLE batter_info DROP COLUMN swing_timing;").unwrap();
+        let first = read_batter(1);
+        assert_eq!(first.bat_control, 0.8);
+        assert_eq!(first.swing_timing(), read_batter(1).swing_timing());
+        assert_ne!(first.swing_timing(), read_batter(2).swing_timing());
+        drop(conn);
         std::fs::remove_file(path).ok();
     }
 

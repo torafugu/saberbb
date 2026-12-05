@@ -642,16 +642,16 @@ impl GameState {
             {
                 return Ok(());
             }
-            let adapt = |raw: &PitchDisplacement, control| {
-                adapt_to_pitch_at_count(raw, control, batting_factor, strikes)
+            let adapt = |raw: &PitchDisplacement, batter: &BatterInfo| {
+                adapt_to_pitch_at_count(raw, batter, batting_factor, strikes)
             };
-            let adapted = adapt(raw_displacement, batter.bat_control);
+            let adapted = adapt(raw_displacement, batter);
             let batting_eye_timing = (!trial_timings.is_empty()).then(|| {
                 let arm = |raw, corrected| [raw, corrected, corrected + swing_error.additional_timing_sec];
                 let baseline = arm(raw_displacement.timing_offset_sec, adapted.timing_offset_sec);
                 let trials = trial_timings.iter().map(|&trial| {
                     let displacement = PitchDisplacement { timing_offset_sec: trial, ..*raw_displacement };
-                    arm(trial, adapt(&displacement, batter.bat_control).timing_offset_sec)
+                    arm(trial, adapt(&displacement, batter).timing_offset_sec)
                 });
                 BattingEyeTimingReplay {
                     strikes,
@@ -675,34 +675,26 @@ impl GameState {
                 let trial_batter = BatterInfo {
                     swing_speed: batter.swing_speed * inputs.speed_factor,
                     bat_control: batter.bat_control + inputs.bat_control_delta,
+                    swing_timing: Some(batter.swing_timing() + inputs.bat_control_timing_delta),
                     ..*batter
                 };
-                let (mut displacement, mut error) = if inputs.bat_control_delta == 0.0 {
-                    (adapted, *swing_error)
-                } else {
-                    (
-                        adapt(raw_displacement, trial_batter.bat_control),
-                        swing_execution_geometry(&trial_batter, &pitch.actual_location)
-                            .with_rescaled_offsets(*swing_error, batter, &trial_batter),
-                    )
-                };
-                if inputs.bat_control_timing_delta != inputs.bat_control_delta {
-                    let timing_batter = BatterInfo {
-                        bat_control: batter.bat_control + inputs.bat_control_timing_delta,
-                        ..trial_batter
-                    };
-                    displacement.timing_offset_sec =
-                        adapt(raw_displacement, timing_batter.bat_control).timing_offset_sec;
-                    error.additional_timing_sec = if inputs.bat_control_timing_delta == 0.0 {
-                        swing_error.additional_timing_sec
+                let (mut displacement, mut error) =
+                    if inputs.bat_control_delta == 0.0 && inputs.bat_control_timing_delta == 0.0 {
+                        (adapted, *swing_error)
                     } else {
-                        error.with_rescaled_offsets(*swing_error, batter, &timing_batter)
-                            .additional_timing_sec
+                        let geometry = if inputs.bat_control_delta == 0.0 {
+                            *swing_error
+                        } else {
+                            swing_execution_geometry(&trial_batter, &pitch.actual_location)
+                        };
+                        (
+                            adapt(raw_displacement, &trial_batter),
+                            geometry.with_rescaled_offsets(*swing_error, batter, &trial_batter),
+                        )
                     };
-                }
                 if let Some(retained) = inputs.two_strike_bat_control_retention {
                     displacement = with_two_strike_bat_control_correction_trial(retained, || {
-                        adapt(raw_displacement, batter.bat_control)
+                        adapt(raw_displacement, batter)
                     });
                 }
                 if let Some(offset) = inputs.timing_offset_override_sec {
@@ -710,9 +702,12 @@ impl GameState {
                 }
                 // Keep the live horizontal and timing corrections, even in the reduced-control arm.
                 if inputs.vertical_bat_control_delta != 0.0 {
+                    let vertical_batter = BatterInfo {
+                        bat_control: batter.bat_control + inputs.vertical_bat_control_delta,
+                        ..*batter
+                    };
                     displacement.vertical_offset_m =
-                        adapt(raw_displacement, batter.bat_control + inputs.vertical_bat_control_delta)
-                            .vertical_offset_m;
+                        adapt(raw_displacement, &vertical_batter).vertical_offset_m;
                 }
                 if inputs.aim_m != 0.0 {
                     error.additional_z_m += inputs.aim_m;
@@ -797,7 +792,7 @@ impl GameState {
                         location_bias_z,
                         factor,
                     );
-                    let displacement = adapt(&scaled, batter.bat_control);
+                    let displacement = adapt(&scaled, batter);
                     self.replay_swing_variant(
                         active.id,
                         batter,

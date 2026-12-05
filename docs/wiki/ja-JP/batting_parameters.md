@@ -18,7 +18,8 @@
 | `swing_speed` | `f64` | `batter_info.swing_speed` | タイミングへの影響、初速、衝突スピンの計算に使用されるバット速度。 |
 | `swing_power` | `f64` | `batter_info.swing_power` | 初速へのスイング寄与をスケーリングするパワー値。 |
 | `attack_angle` | `f64` | `batter_info.attack_angle` | 基準となるアタックアングル（度）。 |
-| `bat_control` | `f64` | `batter_info.bat_control` | 投球オフセットへの適応とスイング角度誤差の低減に使用されるコンタクト制御スキル。 |
+| `bat_control` | `f64` | `batter_info.bat_control` | 水平・垂直のずれへの適応、軌道の実行誤差、バット角度を調整する能力。 |
+| `swing_timing` | `Option<f64>` | `batter_info.swing_timing` | 到達時刻のずれへの適応とスイング時刻の実行誤差を調整する能力。 |
 | `consistency` | `f64` | `batter_info.consistency` | 打者レベルの安定度。生成・永続化されますが、現在は打撃解決処理では使用されていません。 |
 
 ## 打者タイプ
@@ -64,6 +65,7 @@
 | `swing_power` | `normal_param`: `player/batter_info/swing_power` |
 | `attack_angle` | `normal_param`: `player/batter_info/attack_angle` |
 | `bat_control` | `normal_param`: `player/batter_info/bat_control` |
+| `swing_timing` | 軌道能力と別に抽選。既存DBで未設定の場合は選手IDから同じ分布で初期値を決める。 |
 | `consistency` | `normal_param`: `player/batter_info/consistency` |
 
 生成は、生成されたプレイヤーの主ポジションが `P` でない場合のみ行われます。

@@ -798,8 +798,8 @@ Compare counts per swing and the fraction of the hard center liners scored
 as singles. The replay uses the original swing decision and intent.
 
 To separate timing from spatial execution, use the same scheduled swings
-with the following four arms. Reduce neither axis, timing only, spatial
-execution only, or both by one bat-control point.
+in four arms. Reduce neither ability, only `swing_timing`, only `bat_control`,
+or both by one point.
 
 ```sh
 cargo run --locked --release --example offense_season_check -- --season 2026 --games 36 --seeds 73,101,20261204 --paired-bat-control --paired-bat-control-live --paired-bat-control-axes --paired-bat-control-batter-id 521 > bat_control_axes_521_2026.json
@@ -811,6 +811,11 @@ execution noise in time. Spatial execution changes position correction,
 position noise and bat angle. Pitch prediction and swing intent are shared.
 The contact model still maps early or late arrival onto different contact
 points on the bat. Use `contact_outcomes` and `whiffs` to compare the arms.
+
+New players draw these abilities independently. Existing database players
+without an explicit timing ability receive a stable, player-ID-based draw
+from the same timing distribution. Reading an old database does not require
+a schema write. The timing column is added when a new batter is saved.
 
 Compare the upper part of the bat-control correction over a regular season:
 

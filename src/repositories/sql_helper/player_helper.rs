@@ -343,6 +343,15 @@ impl FromRow for BatterInfo {
     type Error = AppError;
 
     fn from_row(row: &rusqlite::Row) -> Result<Self, Self::Error> {
+        let stored_timing = match row.get::<_, Option<f64>>("swing_timing") {
+            Ok(value) => value,
+            Err(rusqlite::Error::InvalidColumnName(_)) => None,
+            Err(error) => return Err(error.into()),
+        };
+        let swing_timing = match stored_timing {
+            Some(value) => value,
+            None => BatterInfo::initial_swing_timing(row.get("player_id")?),
+        };
         let batter_info = BatterInfo {
             batting_side: row.get("batting_side")?,
             batter_type: row.get("batter_type")?,
@@ -353,6 +362,7 @@ impl FromRow for BatterInfo {
             swing_power: row.get("swing_power")?,
             attack_angle: row.get("attack_angle")?,
             bat_control: row.get("bat_control")?,
+            swing_timing: Some(swing_timing),
             consistency: row.get("consistency")?,
         };
 

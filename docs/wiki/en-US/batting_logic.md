@@ -31,17 +31,14 @@ Swing when $u<\sigma(\mathrm{score})$; otherwise take. Here $u$ is a uniform ran
 
 ## Adaptation and execution error
 
-`adapt_to_pitch` multiplies horizontal, vertical and timing errors by:
+Horizontal and vertical pitch offsets use `bat_control`. Timing offsets use `swing_timing`. In scheduled games, each ability $a$ gives a correction fraction $c=\sigma(a-0.5)$. The axis's retention $r$ (default 0.75) applies to correction above 50%.
 
 $$
-\mathrm{adaptation}
-= \operatorname{clamp}\!\left(
-\frac{1-\sigma(\mathrm{bat\_control})+\mathrm{total\_modifier}}{2},\;0.1,\;1.2
-\right)
+c' = c - (1-r)\max(c-0.5,0),\qquad
+\mathrm{adaptation} = \operatorname{clamp}\left(\frac{1-c'+\mathrm{total\_modifier}}{2},\;0.1,\;1.2\right)
 $$
 
-Higher bat_control reduces residual error. Timing perception also uses $1-\sigma(\mathrm{batting\_eye})$ to reduce error as batting_eye increases.
-Nominal bat tilt is $\operatorname{clamp}(30-15\,\mathrm{location.y},10,60)$ degrees. Angular error and dynamic attack angle remain active, but returned `additional_x_m` / `additional_z_m` are currently zero; angular error is not also added as translation.
+`bat_control` also governs spatial execution noise and bat angle. `swing_timing` governs execution noise in time. `batting_eye` affects the earlier perception of pitch arrival. Nominal bat tilt is $\operatorname{clamp}(30-15\,\mathrm{location.y},10,60)$ degrees.
 
 ## Contact
 
