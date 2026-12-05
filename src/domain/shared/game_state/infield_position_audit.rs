@@ -15,6 +15,8 @@ use std::cell::RefCell;
 
 pub const INFIELD_SHIFT_ARMS: [&str; 3] = ["toward_second_base", "toward_lines", "toward_pull"];
 pub const INFIELD_SHIFT_ANGLE_DEG: f64 = 4.0;
+pub(super) const TOWARD_SECOND_BASE_OFFSETS_DEG: [f64; 2] =
+    [INFIELD_SHIFT_ANGLE_DEG, -INFIELD_SHIFT_ANGLE_DEG];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GrounderOutcome {
@@ -80,7 +82,11 @@ pub fn with_infield_position_audit<T>(run: impl FnOnce() -> T) -> (T, Vec<Infiel
 
 fn trial_offsets(pull_sign: f64) -> [[f64; 2]; INFIELD_SHIFT_ARMS.len()] {
     let angle = INFIELD_SHIFT_ANGLE_DEG;
-    [[angle, -angle], [-angle, angle], [pull_sign * angle; 2]]
+    [
+        TOWARD_SECOND_BASE_OFFSETS_DEG,
+        [-angle, angle],
+        [pull_sign * angle; 2],
+    ]
 }
 
 pub(super) fn prepare(
@@ -137,7 +143,48 @@ impl InfieldPositionPlay {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::test_support::game_state;
+    use crate::domain::{
+        shared::game_state::{TB, with_middle_infield_shift_trial},
+        test_support::game_state,
+    };
+
+    #[test]
+    fn full_game_shift_uses_the_paired_offsets_and_restores_the_standard_alignment() {
+        let (mut shifted, mut standard) = with_middle_infield_shift_trial(true, || {
+            (
+                game_state(),
+                with_middle_infield_shift_trial(false, game_state),
+            )
+        });
+        let mut outside_trial = game_state();
+        assert_eq!(
+            shifted.middle_infield_angle_offsets_deg,
+            trial_offsets(1.0)[0]
+        );
+        assert_eq!(standard.middle_infield_angle_offsets_deg, [0.0; 2]);
+        for half in [TB::Top, TB::Bottom] {
+            for game in [&mut shifted, &mut standard, &mut outside_trial] {
+                game.inning_tb = half;
+            }
+            assert_eq!(
+                standard.current_fielders(),
+                outside_trial.current_fielders()
+            );
+            for (shifted_fielder, usual) in shifted
+                .current_fielders()
+                .into_iter()
+                .zip(standard.current_fielders())
+            {
+                let expected_angle = match usual.position {
+                    Position::SS => usual.angle() + INFIELD_SHIFT_ANGLE_DEG,
+                    Position::SB => usual.angle() - INFIELD_SHIFT_ANGLE_DEG,
+                    _ => usual.angle(),
+                };
+                assert_eq!(shifted_fielder.angle(), expected_angle);
+                assert_eq!(shifted_fielder.distance(), usual.distance());
+            }
+        }
+    }
 
     #[test]
     fn shifts_change_only_middle_infield_angles_and_stay_on_the_same_side() {
