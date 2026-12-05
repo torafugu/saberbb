@@ -17,7 +17,7 @@ use saberbb::{
         random_provider::RealRng,
         resolver::{
             batting_resolver::{
-                SCHEDULED_BAT_TRANSFER_SCALE, with_bat_control_correction_trial, with_bat_transfer_trial,
+                with_bat_control_correction_trial, with_bat_transfer_trial,
                 SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION, SCHEDULED_TIMING_BAT_CONTROL_RETENTION,
                 with_bat_control_correction_axes_trial,
                 with_two_strike_bat_control_correction_trial,
@@ -53,6 +53,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub(super) const TWO_STRIKE_RETENTIONS: [f64; 3] = [1.0, 0.90, 0.80];
+const HOME_RUN_ARMS: [(f64, f64); 6] = [
+    (0.75, 0.98),
+    (1.0, 0.98),
+    (0.75, 0.99),
+    (1.0, 0.99),
+    (0.75, 1.0),
+    (1.0, 1.0),
+];
 const CORRECTION_AXES_ARMS: [(&str, f64, f64); 3] = [
     ("baseline", 1.0, 1.0),
     ("both_75", 0.75, 0.75),
@@ -66,6 +74,7 @@ pub(super) enum Comparison {
     TwoStrikeBatControlCorrection,
     BatTransfer,
     CollisionPower,
+    HomeRunBalance,
     OutfieldAirDirection,
     OutfieldDepth,
     OutfieldAlignment,
@@ -81,7 +90,7 @@ pub(super) enum Comparison {
 impl Comparison {
     fn simulate<T>(self, factor: f64, run: impl FnOnce() -> T) -> T {
         match self {
-            Self::BattedBallHitConversion | Self::CollisionPower => run(),
+            Self::BattedBallHitConversion | Self::CollisionPower | Self::HomeRunBalance => run(),
             Self::BatControlCorrection => with_bat_control_correction_trial(factor, run),
             Self::BatControlCorrectionAxes => {
                 let (_, spatial, timing) = CORRECTION_AXES_ARMS[factor as usize];
@@ -385,6 +394,12 @@ pub(super) fn run(
             "collision_power_retained_fraction",
             "Each arm changes the retained difference between each batter's collision coefficient and the roster-median coefficient. The ordinary scheduled game uses the other configured settings.",
         ),
+        Comparison::HomeRunBalance => (
+            args.bat_transfer_batter_id,
+            &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+            "home_run_balance_arm",
+            "Compare collision-power retention of 0.75 and 1.0 at bat transfer scales of 0.98, 0.99, and 1.0.",
+        ),
         Comparison::OutfieldAirDirection => (
             args.outfield_air_direction_batter_id,
             if args.outfield_air_direction_small_angle_sweep {
@@ -493,6 +508,7 @@ pub(super) fn run(
         comparison,
         Comparison::TwoStrikeBatControlCorrection
             | Comparison::CollisionPower
+            | Comparison::HomeRunBalance
             | Comparison::BatControlCorrectionAxes
             | Comparison::PitchTimingNoiseFloor
             | Comparison::BattedBallHitConversion
@@ -555,12 +571,20 @@ pub(super) fn run(
     let new_center_policy = || policy_batters.as_ref()
         .map(|batters| center_field_depth::PolicyAudit::new(batters));
     for &factor in factors {
-        let arm_simulation = if matches!(comparison, Comparison::CollisionPower) {
-            let mut settings = simulation.settings().clone();
-            settings.collision_power_retained_fraction = factor;
-            Some(ScheduledGameSimulation::new(settings)?)
-        } else {
-            None
+        let arm_simulation = match comparison {
+            Comparison::HomeRunBalance => {
+                let (power, transfer) = HOME_RUN_ARMS[factor as usize];
+                let mut settings = simulation.settings().clone();
+                settings.collision_power_retained_fraction = power;
+                settings.bat_transfer_scale = transfer;
+                Some(ScheduledGameSimulation::new(settings)?)
+            }
+            Comparison::CollisionPower => {
+                let mut settings = simulation.settings().clone();
+                settings.collision_power_retained_fraction = factor;
+                Some(ScheduledGameSimulation::new(settings)?)
+            }
+            _ => None,
         };
         let game_simulation = arm_simulation.as_ref().unwrap_or(&simulation);
         let correction_axes = matches!(comparison, Comparison::BatControlCorrectionAxes)
@@ -791,7 +815,7 @@ pub(super) fn run(
                 report["league_fielding"]["double_plays"] = json!(double_plays);
                 pooled_double_plays += double_plays;
             }
-            if matches!(comparison, Comparison::CollisionPower) {
+            if matches!(comparison, Comparison::CollisionPower | Comparison::HomeRunBalance) {
                 let mut hitters = players.iter().collect::<Vec<_>>();
                 hitters.extend(batter_id.as_ref().map(|id| (id, &summary.batter)));
                 hitters.retain(|(_, line)| line.hr > 0);
@@ -910,6 +934,11 @@ pub(super) fn run(
             arm["retained_spatial_fraction_above_half_correction"] = json!(spatial);
             arm["retained_timing_fraction_above_half_correction"] = json!(timing);
         }
+        if matches!(comparison, Comparison::HomeRunBalance) {
+            arm["collision_power_retained_fraction"] =
+                json!(game_simulation.settings().collision_power_retained_fraction);
+            arm["bat_transfer_scale"] = json!(game_simulation.settings().bat_transfer_scale);
+        }
         if report_ba_drivers {
             arm["pooled"]["batting_average_drivers"] = pooled.report_batting_average_drivers();
         }
@@ -988,7 +1017,7 @@ pub(super) fn run(
         "simulation_settings": simulation.settings(),
         "roster_swing_power_median": power_median,
         "collision_power_retained_fraction": simulation.settings().collision_power_retained_fraction,
-        "scheduled_bat_transfer_scale": SCHEDULED_BAT_TRANSFER_SCALE,
+        "scheduled_bat_transfer_scale": simulation.settings().bat_transfer_scale,
         "scheduled_default_upper_spatial_bat_control_retention": SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION,
         "scheduled_default_upper_timing_bat_control_retention": SCHEDULED_TIMING_BAT_CONTROL_RETENTION,
         "scheduled_outfield_air_direction_extra_deg": SCHEDULED_OUTFIELD_AIR_DIRECTION_EXTRA_DEG,

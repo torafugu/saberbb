@@ -939,6 +939,7 @@ pub(super) fn run_bat_control(
             "batting_eye_reduction": GAME_BATTING_EYE_REDUCTION,
             "roster_swing_power_median": median,
             "collision_power_retained_fraction": simulation.settings().collision_power_retained_fraction,
+            "bat_transfer_scale": simulation.settings().bat_transfer_scale,
             "history": "Read the saved pregame history for each scheduled game.",
             "seed_source": "The diagnostic seeds; the configured scheduled-game seed is informational.",
         });
