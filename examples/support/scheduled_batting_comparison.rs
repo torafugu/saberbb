@@ -36,6 +36,7 @@ use saberbb::{
                 ALIGNMENT_BASE_DEPTH_M, ALIGNMENT_DEEP_DEPTH_M, INFIELD_SHIFT_ANGLE_DEG,
                 with_batter_outfield_depth_trial, with_infield_position_audit,
                 with_center_field_depth_audit,
+                with_center_field_depth_policy, CENTER_FIELD_DEPTH_DELTAS_M,
                 with_middle_infield_shift_trial, with_outfield_alignment_audit,
                 with_outfield_depth_audit, with_outfield_depth_trial,
             },
@@ -63,6 +64,7 @@ pub(super) enum Comparison {
     InfieldPosition,
     InfieldPositionSeason,
     InfieldSingleProfile,
+    CenterFieldDepthPolicy,
     PitchTimingNoiseFloor,
     BattedBallHitConversion,
 }
@@ -83,6 +85,9 @@ impl Comparison {
             Self::OutfieldDepthPolicy => with_outfield_depth_trial(ALIGNMENT_BASE_DEPTH_M, run),
             Self::InfieldPositionSeason | Self::InfieldSingleProfile => with_outfield_depth_trial(ALIGNMENT_BASE_DEPTH_M, || {
                 with_middle_infield_shift_trial(factor > 0.0, run)
+            }),
+            Self::CenterFieldDepthPolicy => with_outfield_depth_trial(ALIGNMENT_BASE_DEPTH_M, || {
+                with_middle_infield_shift_trial(true, run)
             }),
             Self::PitchTimingNoiseFloor => {
                 with_pitch_timing_observation_noise_floor(factor / 1000.0, run)
@@ -341,6 +346,12 @@ pub(super) fn run(
             "middle_infield_angle_toward_second_deg",
             "The single profile uses +3 m outfield depth and the 4-degree inward middle-infield alignment.",
         ),
+        Comparison::CenterFieldDepthPolicy => (
+            None,
+            &[0.0, CENTER_FIELD_DEPTH_DELTAS_M[0] as f64],
+            "target_center_field_depth_delta_m",
+            "Full games use +3 m outfield depth and 4-degree inward middle-infield alignment. The trial applies an additional 3 m toward home for center field only, while the selected batter is at the plate.",
+        ),
         Comparison::BattedBallHitConversion => (
             None,
             &[DEFAULT_PITCH_TIMING_OBSERVATION_NOISE_FLOOR_MM],
@@ -386,6 +397,7 @@ pub(super) fn run(
             | Comparison::InfieldPosition
             | Comparison::InfieldPositionSeason
             | Comparison::InfieldSingleProfile
+            | Comparison::CenterFieldDepthPolicy
     )
     .then(|| {
         games
@@ -402,7 +414,7 @@ pub(super) fn run(
         Comparison::OutfieldDepthPolicy => args.outfield_depth_policy_batter_ids.as_slice(),
         Comparison::InfieldPosition => args.infield_position_batter_ids.as_slice(),
         Comparison::InfieldPositionSeason => args.infield_position_comparison_batter_ids.as_slice(),
-        Comparison::InfieldSingleProfile => args.single_profile_batter_ids.as_slice(),
+        Comparison::InfieldSingleProfile | Comparison::CenterFieldDepthPolicy => args.single_profile_batter_ids.as_slice(),
         _ => &[],
     }
     .iter()
@@ -428,9 +440,13 @@ pub(super) fn run(
         )
     });
     let mut arms = Vec::new();
-    let is_infield_season = matches!(comparison, Comparison::InfieldPositionSeason | Comparison::InfieldSingleProfile);
-    let new_single_profile = || matches!(comparison, Comparison::InfieldSingleProfile)
+    let policy_batters = matches!(comparison, Comparison::CenterFieldDepthPolicy)
+        .then(|| Arc::new(tracked_ids.clone()));
+    let is_infield_season = matches!(comparison, Comparison::InfieldPositionSeason | Comparison::InfieldSingleProfile | Comparison::CenterFieldDepthPolicy);
+    let new_single_profile = || matches!(comparison, Comparison::InfieldSingleProfile | Comparison::CenterFieldDepthPolicy)
         .then(|| single_profile::Audit::new(&tracked_ids));
+    let new_center_policy = || policy_batters.as_ref()
+        .map(|batters| center_field_depth::PolicyAudit::new(batters));
     for &factor in factors {
         let deep_batters_for_arm = deep_batters.as_ref().filter(|_| factor == 1.0);
         let depth_policy = is_depth_policy.then_some(if deep_batters_for_arm.is_some() {
@@ -498,6 +514,7 @@ pub(super) fn run(
                 .then(|| center_field_depth::Audit::new(&tracked_ids))
         };
         let mut pooled_center_depth = new_center_depth();
+        let mut pooled_center_policy = new_center_policy();
         let mut pooled_double_plays = 0_u64;
         let mut reports = Vec::new();
         for &seed in &args.seeds {
@@ -514,6 +531,7 @@ pub(super) fn run(
             let mut single_profile = new_single_profile();
             let mut center_liners = args.center_liner_fielding.then(center_liner_fielding::Audit::default);
             let mut center_depth = new_center_depth();
+            let mut center_policy = new_center_policy();
             let mut double_plays = 0_u64;
             let mut teams = BTreeMap::new();
             let mut players = BTreeMap::new();
@@ -573,10 +591,17 @@ pub(super) fn run(
                         (simulate_and_capture_lift(), Vec::new())
                     }
                 };
-                let (simulation_result, center_depth_plays) = if center_depth.is_some() {
-                    with_center_field_depth_audit(simulate_with_depth_audit)
+                let simulate_with_center_sweep = || {
+                    if center_depth.is_some() {
+                        with_center_field_depth_audit(simulate_with_depth_audit)
+                    } else {
+                        (simulate_with_depth_audit(), Vec::new())
+                    }
+                };
+                let ((simulation_result, center_depth_plays), policy_plays) = if let Some(ids) = &policy_batters {
+                    with_center_field_depth_policy(Arc::clone(ids), factor as i8, simulate_with_center_sweep)
                 } else {
-                    (simulate_with_depth_audit(), Vec::new())
+                    (simulate_with_center_sweep(), Vec::new())
                 };
                 let (((result, fence_plays), lift_plays), depth_plays) = simulation_result;
                 if let Some(audit) = &mut depth {
@@ -591,6 +616,9 @@ pub(super) fn run(
                 let result = result.with_context(|| format!("{label}, seed {seed}, game {}", game.id))?;
                 if let Some(audit) = &mut center_depth {
                     audit.observe(&center_depth_plays, &result);
+                }
+                if let Some(audit) = &mut center_policy {
+                    audit.observe(&policy_plays, &result);
                 }
                 if let Some(audit) = &mut fence {
                     audit.observe(seed, game, &result, fence_plays)?;
@@ -716,6 +744,12 @@ pub(super) fn run(
                     pooled_audit.merge(audit);
                 }
             }
+            if let Some(audit) = center_policy {
+                report["center_field_depth_policy"] = audit.report();
+                if let Some(pooled_audit) = &mut pooled_center_policy {
+                    pooled_audit.merge(audit);
+                }
+            }
             reports.push(report);
             pooled.merge(summary);
             eprintln!(
@@ -738,6 +772,9 @@ pub(super) fn run(
         if is_infield_season {
             arm["outfield_depth_offset_m"] = json!(ALIGNMENT_BASE_DEPTH_M);
             arm["pooled"]["league_fielding"]["double_plays"] = json!(pooled_double_plays);
+        }
+        if policy_batters.is_some() {
+            arm["middle_infield_angle_toward_second_deg"] = json!(INFIELD_SHIFT_ANGLE_DEG);
         }
         if depth_policy.is_some() {
             arm["outfield_depth_offset_m"] = json!(ALIGNMENT_BASE_DEPTH_M);
@@ -793,6 +830,9 @@ pub(super) fn run(
         }
         if let Some(audit) = pooled_center_depth {
             arm["pooled"]["center_field_depth_sweep"] = audit.report();
+        }
+        if let Some(audit) = pooled_center_policy {
+            arm["pooled"]["center_field_depth_policy"] = audit.report();
         }
         arms.push(arm);
     }

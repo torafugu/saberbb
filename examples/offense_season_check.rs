@@ -441,6 +441,9 @@ struct Args {
     /// Replay the singles-profile contacts with just the center fielder 3 m and 6 m shallower.
     #[arg(long, requires = "single_profile_batter_ids")]
     center_field_depth_sweep: bool,
+    /// Compare full games with center field 3 m shallower against the singles-profile batters.
+    #[arg(long, requires = "single_profile_batter_ids", conflicts_with = "center_field_depth_sweep")]
+    center_field_depth_policy_comparison: bool,
     /// Trace fair launches at vertical angles from 20 to below 35 degrees through fielding and running.
     #[arg(long, requires = "batted_ball_hit_conversion_batter_ids")]
     upper_angle_batted_ball_diagnostics: bool,
@@ -1478,6 +1481,8 @@ fn run(args: Args) -> Result<()> {
         Some(scheduled_batting_comparison::Comparison::InfieldPosition)
     } else if args.infield_position_comparison {
         Some(scheduled_batting_comparison::Comparison::InfieldPositionSeason)
+    } else if args.center_field_depth_policy_comparison {
+        Some(scheduled_batting_comparison::Comparison::CenterFieldDepthPolicy)
     } else if !args.single_profile_batter_ids.is_empty() {
         Some(scheduled_batting_comparison::Comparison::InfieldSingleProfile)
     } else if args.outfield_depth_comparison {
@@ -2210,6 +2215,11 @@ mod tests {
         assert!(Args::try_parse_from(base.into_iter().chain([sweep])).is_err());
         let args = Args::try_parse_from(base.into_iter().chain(profile).chain([sweep])).unwrap();
         assert!(args.center_field_depth_sweep);
+        let policy = "--center-field-depth-policy-comparison";
+        assert!(Args::try_parse_from(base.into_iter().chain([policy])).is_err());
+        let args = Args::try_parse_from(base.into_iter().chain(profile).chain([policy])).unwrap();
+        assert!(args.center_field_depth_policy_comparison);
+        assert!(Args::try_parse_from(base.into_iter().chain(profile).chain([policy, sweep])).is_err());
         assert!(Args::try_parse_from(base.into_iter().chain(profile).chain(["--infield-position-comparison"])).is_err());
     }
 

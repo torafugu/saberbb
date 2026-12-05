@@ -8,8 +8,11 @@ use super::{
 };
 use saberbb::domain::shared::{
     game::{BattingResult, GameResult},
-    game_state::{CENTER_FIELD_DEPTH_DELTAS_M, CenterFieldDepthPlay, LiftOutcome},
+    game_state::{
+        CENTER_FIELD_DEPTH_DELTAS_M, CenterFieldDepthPlay, CenterFieldDepthPolicyPlay, LiftOutcome,
+    },
 };
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -167,6 +170,95 @@ impl Audit {
                 row["batter_id"] = json!(id);
                 row
             }).collect::<Vec<_>>(),
+        })
+    }
+}
+
+#[derive(Default, Serialize)]
+struct PolicyCounts {
+    batted_plays: u64,
+    runs_on_batted_plays: u64,
+    plays_with_runner_snapshots: u64,
+    existing_runners_advancing_on_base: u64,
+    bases_gained_by_existing_runners_still_on_base: u64,
+}
+
+impl PolicyCounts {
+    fn observe_runners(&mut self, play: &CenterFieldDepthPolicyPlay) {
+        self.plays_with_runner_snapshots += 1;
+        for (base, runner) in play.runners_before.iter().enumerate() {
+            let Some(runner) = runner else { continue };
+            if let Some(next) = play
+                .runners_after
+                .iter()
+                .position(|id| id.as_ref() == Some(runner))
+                && next > base
+            {
+                self.existing_runners_advancing_on_base += 1;
+                self.bases_gained_by_existing_runners_still_on_base += (next - base) as u64;
+            }
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.batted_plays += other.batted_plays;
+        self.runs_on_batted_plays += other.runs_on_batted_plays;
+        self.plays_with_runner_snapshots += other.plays_with_runner_snapshots;
+        self.existing_runners_advancing_on_base += other.existing_runners_advancing_on_base;
+        self.bases_gained_by_existing_runners_still_on_base +=
+            other.bases_gained_by_existing_runners_still_on_base;
+    }
+}
+
+pub(super) struct PolicyAudit(BTreeMap<i64, PolicyCounts>);
+
+impl PolicyAudit {
+    pub(super) fn new(ids: &BTreeSet<i64>) -> Self {
+        Self(
+            ids.iter()
+                .map(|&id| (id, PolicyCounts::default()))
+                .collect(),
+        )
+    }
+
+    pub(super) fn observe(&mut self, plays: &[CenterFieldDepthPolicyPlay], result: &GameResult) {
+        let snapshots: BTreeMap<_, _> = plays
+            .iter()
+            .map(|play| ((play.count_seq, play.batter_id), play))
+            .collect();
+        let runs: BTreeMap<_, _> = result
+            .innings
+            .iter()
+            .flat_map(|inning| &inning.counts)
+            .filter(|count| count.point > 0)
+            .map(|count| (count.seq, count.point))
+            .collect();
+        for batting in &result.player_battings {
+            if !(is_bip(batting.result) || batting.result == BattingResult::HomeRun) {
+                continue;
+            }
+            let Some(counts) = self.0.get_mut(&batting.batter_id) else {
+                continue;
+            };
+            counts.batted_plays += 1;
+            counts.runs_on_batted_plays +=
+                u64::from(runs.get(&batting.count_seq).copied().unwrap_or(0));
+            if let Some(play) = snapshots.get(&(batting.count_seq, batting.batter_id)) {
+                counts.observe_runners(play);
+            }
+        }
+    }
+
+    pub(super) fn merge(&mut self, other: Self) {
+        for (id, counts) in other.0 {
+            self.0.entry(id).or_default().merge(counts);
+        }
+    }
+
+    pub(super) fn report(&self) -> Value {
+        json!({
+            "definition": "Runs on batted plays come from the final scoring count of balls in play and home runs. Runner advancement compares occupied bases before and after that play for existing runners who remain on base. Scored runners contribute to the runs count.",
+            "by_batter": self.0,
         })
     }
 }

@@ -1,6 +1,7 @@
 use super::{
     Args, Counts, GameSchedule, accumulate, batting_ability_sweep::is_power_window, derived_seed,
-    simulate_game,
+    bip_audit::is_bip, outfield_alignment::PULL_EDGE_DEG, simulate_game,
+    single_profile::HARD_LINER_SPEED_MS,
 };
 use anyhow::{Context, Result, ensure};
 use saberbb::domain::{
@@ -16,7 +17,7 @@ use saberbb::domain::{
         },
     },
     shared::{
-        ball::OutboundResult,
+        ball::{BattedBall, OutboundResult, TrajectoryType},
         game::{BattingResult, GameResult},
         game_state::{
             DoubleFenceObservation, IntentAimOffsets, IntentAimPlay, IntentAimSwing,
@@ -718,6 +719,41 @@ struct PairedAttributeCounts {
     home_runs_gained: u64,
     #[serde(skip)]
     home_runs_lost: u64,
+    #[serde(skip)]
+    bat_control_contact_outcomes: BatControlContactOutcomes,
+}
+
+#[derive(Default, serde::Serialize)]
+struct BatControlContactOutcomes {
+    singles: u64,
+    doubles: u64,
+    fair_ev_45_to_50_vla_10_to_15: u64,
+    singles_ev_45_to_50_vla_10_to_15: u64,
+    hard_center_liners: u64,
+    hard_center_liner_singles: u64,
+}
+
+impl BatControlContactOutcomes {
+    fn observe(&mut self, play: SwingReplay, launch: Option<(f64, f64)>) {
+        let single = play.outcome == Some(BattingResult::Single);
+        self.singles += u64::from(single);
+        self.doubles += u64::from(play.outcome == Some(BattingResult::Double));
+        let Some((_, vla)) = launch.filter(|(ev, _)| HARD_LINER_SPEED_MS.contains(ev)) else {
+            return;
+        };
+        if (10.0..15.0).contains(&vla) {
+            self.fair_ev_45_to_50_vla_10_to_15 += 1;
+            self.singles_ev_45_to_50_vla_10_to_15 += u64::from(single);
+        }
+        if play.outcome.is_some_and(is_bip)
+            && play.launch_hla_deg.is_some_and(|angle| angle.abs() < PULL_EDGE_DEG)
+            && let Some((spin, axis)) = play.launch_spin
+            && BattedBall::trajectory_from_launch(vla, spin, axis) == TrajectoryType::Liner
+        {
+            self.hard_center_liners += 1;
+            self.hard_center_liner_singles += u64::from(single);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -787,6 +823,7 @@ impl PairedAttributeCounts {
         self.home_runs += u64::from(home_run);
         self.home_runs_gained += u64::from(home_run && !baseline_home_run);
         self.home_runs_lost += u64::from(!home_run && baseline_home_run);
+        self.bat_control_contact_outcomes.observe(play, launch);
         self.geometry.observe(play);
         if baseline_launch.is_some_and(|(ev, vla)| ev >= 40.0 && (30.0..40.0).contains(&vla)) {
             self.baseline_hard_lift_geometry.observe(play);
@@ -1136,6 +1173,7 @@ where
                             group.baseline_hard_lift_geometry.report();
                         report["home_runs_gained"] = json!(group.home_runs_gained);
                         report["home_runs_lost"] = json!(group.home_runs_lost);
+                        report["contact_outcomes"] = json!(group.bat_control_contact_outcomes);
                     }
                     report
                 };
