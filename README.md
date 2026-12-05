@@ -427,7 +427,7 @@ The operations are split into three tabs, and each tab shows only its own form:
 
 | Operation | Count | Behavior |
 | --- | --- | --- |
-| Generate players & managers | 0–65535 players | Distribute players and fill vacant manager positions; 0 fills managers only |
+| Generate players & managers | 0–65535 players | Distribute players and fill vacant manager positions; 0 fills managers only. Enable **Delete players** to remove all existing players and their player data before generating |
 | Create schedule | 1–255 seasons | Add future season schedules |
 | Process games | 1–65535 rounds | Simulate scheduled games; enable **With diagnostics** to save detailed contact diagnostics |
 

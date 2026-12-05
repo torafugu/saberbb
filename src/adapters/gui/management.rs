@@ -32,10 +32,10 @@ impl Operation {
     fn parse(self, value: &str) -> Option<u16> {
         value.parse::<u16>().ok().filter(|n| *n >= self.min() && *n <= self.max())
     }
-    fn execute(self, amount: u16, diagnostics: bool, progress: impl FnMut(u16)) -> anyhow::Result<Option<management::GenerationReport>> {
+    fn execute(self, amount: u16, diagnostics: bool, delete_players: bool, progress: impl FnMut(u16)) -> anyhow::Result<Option<management::GenerationReport>> {
         match self {
             Self::Schedule => management::schedule_seasons_with_progress(amount as u8, progress)?,
-            Self::Generate => return management::generate_characters_with_progress(amount, progress).map(Some),
+            Self::Generate => return management::generate_characters_with_options(amount, delete_players, progress).map(Some),
             Self::Process => management::process_rounds_with_progress(amount, diagnostics, progress)?,
         }
         Ok(None)
@@ -54,14 +54,19 @@ pub(super) struct JobState {
 #[derive(Clone, Copy)]
 pub(super) struct Controller {
     pub state: Signal<JobState>,
-    worker: Coroutine<(Operation, u16, bool)>,
+    worker: Coroutine<(Operation, u16, bool, bool)>,
 }
 
 impl Controller {
-    fn submit(mut self, operation: Operation, amount: u16, diagnostics: bool) {
+    fn submit(mut self, operation: Operation, amount: u16, diagnostics: bool, delete_players: bool) {
         if self.state.peek().busy { return; }
         self.state.set(JobState { busy: true, operation: Some(operation), amount, ..Default::default() });
-        self.worker.send((operation, amount, diagnostics));
+        self.worker.send((operation, amount, diagnostics, delete_players));
+    }
+    /// Dismiss the completed job banner. Running jobs keep their progress visible.
+    fn clear_result(mut self) {
+        if self.state.peek().busy { return; }
+        self.state.set(JobState::default());
     }
 }
 
@@ -69,11 +74,11 @@ impl Controller {
 // job, lose its status, or allow a second writer while spawn_blocking continues.
 pub(super) fn provide_controller(mut refresh: Signal<u32>) {
     let mut state = use_signal(JobState::default);
-    let worker = use_coroutine(move |mut requests: UnboundedReceiver<(Operation, u16, bool)>| async move {
-        while let Some((operation, amount, diagnostics)) = requests.next().await {
+    let worker = use_coroutine(move |mut requests: UnboundedReceiver<(Operation, u16, bool, bool)>| async move {
+        while let Some((operation, amount, diagnostics, delete_players)) = requests.next().await {
             let (progress, mut updates) = tokio::sync::mpsc::unbounded_channel();
             let mut work = tokio::task::spawn_blocking(move || {
-                operation.execute(amount, diagnostics, |n| { let _ = progress.send(n); })
+                operation.execute(amount, diagnostics, delete_players, |n| { let _ = progress.send(n); })
             });
             let result = loop {
                 tokio::select! {
@@ -104,8 +109,9 @@ pub(super) fn Management() -> Element {
     let job = controller.state.read().clone();
     let mut tab = use_signal(|| Operation::Generate);
     let diagnostics = use_signal(|| false);
+    let delete_players = use_signal(|| false);
     let amounts = [
-        use_signal(|| "100".to_string()),
+        use_signal(|| "400".to_string()),
         use_signal(|| "1".to_string()),
         use_signal(|| "1".to_string()),
     ];
@@ -133,17 +139,22 @@ pub(super) fn Management() -> Element {
                     id: format!("management-{}", operation.id()),
                     class: if tab() == operation { "active" } else { "" },
                     aria_pressed: tab() == operation,
-                    onclick: move |_| tab.set(operation),
+                    onclick: move |_| {
+                        if tab() != operation {
+                            controller.clear_result();
+                            tab.set(operation);
+                        }
+                    },
                     {tr(operation.title())}
                 }
             }
         }
-        OperationCard {operation:tab(),amount:amounts[tab().index()],diagnostics,busy:job.busy}
+        OperationCard {operation:tab(),amount:amounts[tab().index()],diagnostics,delete_players,busy:job.busy}
     }
 }
 
 #[component]
-fn OperationCard(operation: Operation, mut amount: Signal<String>, mut diagnostics: Signal<bool>, busy: bool) -> Element {
+fn OperationCard(operation: Operation, mut amount: Signal<String>, mut diagnostics: Signal<bool>, mut delete_players: Signal<bool>, busy: bool) -> Element {
     let controller = use_context::<Controller>();
     let valid = operation.parse(&amount());
     let id = operation.id();
@@ -155,6 +166,13 @@ fn OperationCard(operation: Operation, mut amount: Signal<String>, mut diagnosti
             input {id:format!("manage-{id}-amount"),r#type:"number",min:operation.min().to_string(),max:operation.max().to_string(),step:"1",value:amount,disabled:busy,
                 oninput:move |event|amount.set(event.value())}
             if valid.is_none() {p {class:"validation",role:"alert",{bilingual(format!("{}〜{}の整数を入力してください。",operation.min(),operation.max()),format!("Enter a whole number from {} to {}.",operation.min(),operation.max()))}}}
+            if operation == Operation::Generate {
+                label {class:"diagnostics-option",r#for:format!("manage-{id}-delete-players"),
+                    input {id:format!("manage-{id}-delete-players"),r#type:"checkbox",checked:delete_players(),disabled:busy,
+                        onchange:move |event| delete_players.set(event.checked())}
+                    {tr("既存選手を削除")}
+                }
+            }
             if operation == Operation::Process {
                 label {class:"diagnostics-option",r#for:format!("manage-{id}-diagnostics"),
                     input {id:format!("manage-{id}-diagnostics"),r#type:"checkbox",checked:diagnostics(),disabled:busy,
@@ -163,7 +181,7 @@ fn OperationCard(operation: Operation, mut amount: Signal<String>, mut diagnosti
                 }
             }
             button {id:format!("manage-{id}-run"),class:"primary",disabled:busy || valid.is_none(),
-                onclick:move |_| { if let Some(n)=operation.parse(&amount()) { controller.submit(operation,n,diagnostics()); } },
+                onclick:move |_| { if let Some(n)=operation.parse(&amount()) { controller.submit(operation,n,diagnostics(),delete_players()); } },
                 {tr("実行")}}
         }
     }

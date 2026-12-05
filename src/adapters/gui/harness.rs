@@ -304,6 +304,8 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(
         h.html().contains("Generate players")
             && h.html().contains("id=\"manage-generate-amount\"")
+            && h.html().contains("id=\"manage-generate-delete-players\"")
+            && h.html().contains("Delete players")
             && !h.html().contains("id=\"manage-schedule-amount\"")
             && !h.html().contains("id=\"management-analyze\""),
         "management English translation or one-function-per-tab layout missing"
@@ -415,6 +417,16 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     h.input("manage-generate-amount","input","600").await?;
     h.click("manage-generate-run").await?;
     anyhow::ensure!(count("player_info")? == 600 && count("manager")? == managers,"generation duplicated managers or lost players");
+    // Replacing players must clear every player-owned table, not leave the old
+    // rows behind under new player IDs.
+    h.input("manage-generate-delete-players","change","true").await?;
+    h.input("manage-generate-amount","input","600").await?;
+    h.click("manage-generate-run").await?;
+    anyhow::ensure!(count("player_info")? == 600,"delete players did not clear existing players");
+    for table in ["player_batting_character","batter_info","running_skills","defense_skills","fielder_info","pitcher_info","pitch_skill"] {
+        let orphans:i64=db.get_conn()?.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE player_id NOT IN (SELECT id FROM player_info)"),[],|r|r.get(0))?;
+        anyhow::ensure!(orphans==0,"{table} retained rows for deleted players");
+    }
     h.click("management-schedule").await?;
     h.click("manage-schedule-run").await?;
     anyhow::ensure!(count("game")? > 0,"GUI scheduling did not save games");
@@ -437,6 +449,8 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(h.html().contains("game-card"),"completed games did not appear after automatic refresh");
     h.click("nav-6").await?;
     anyhow::ensure!(h.html().contains("完了しました"),"task result did not survive navigation");
+    h.click("management-schedule").await?;
+    anyhow::ensure!(!h.html().contains("完了しました"),"completed-job banner remained after switching tabs");
     h.click("management-process").await?;
     h.input("manage-process-diagnostics","change","true").await?;
     h.click("manage-process-run").await?;

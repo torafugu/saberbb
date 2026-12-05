@@ -10,11 +10,48 @@ use crate::I18nManager;
 #[derive(Clone, Debug)]
 pub struct GenerationReport { pub players: u16, pub managers: usize }
 
+/// Tables cleared when replacing generated players, in the required cleanup order.
+const PLAYER_DATA_TABLES: [&str; 8] = [
+    "player_batting_character",
+    "player_info",
+    "batter_info",
+    "running_skills",
+    "defense_skills",
+    "fielder_info",
+    "pitcher_info",
+    "pitch_skill",
+];
+
+/// Delete all generated players and their player-owned rows in one transaction.
+pub fn delete_players() -> Result<()> {
+    let db = crate::repositories::db::DbClient::new()?;
+    let mut conn = db.get_conn()?;
+    let tx = conn.transaction()?;
+    for table in PLAYER_DATA_TABLES {
+        tx.execute(&format!("DELETE FROM {table}"), [])
+            .with_context(|| format!("failed to delete {table} rows"))?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 pub fn generate_characters(players: u16) -> Result<GenerationReport> {
     generate_characters_with_progress(players, |_| {})
 }
 
-pub fn generate_characters_with_progress(players: u16, mut progress: impl FnMut(u16)) -> Result<GenerationReport> {
+pub fn generate_characters_with_progress(players: u16, progress: impl FnMut(u16)) -> Result<GenerationReport> {
+    generate_characters_with_options(players, false, progress)
+}
+
+/// Generate players, optionally replacing all existing players first.
+pub fn generate_characters_with_options(
+    players: u16,
+    delete_existing: bool,
+    mut progress: impl FnMut(u16),
+) -> Result<GenerationReport> {
+    if delete_existing {
+        delete_players().context("deleting existing players")?;
+    }
     if players > 0 {
         let service = PlayerService { repo: app_context().player_repository.clone() };
         let mut factory = PlayerFactory::new(service);
