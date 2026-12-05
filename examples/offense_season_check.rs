@@ -469,6 +469,9 @@ struct Args {
     /// Restrict the full-game comparison to two-strike correction at 100%, 90%, and 80%.
     #[arg(long, requires = "bat_control_correction_comparison")]
     bat_control_correction_two_strike: bool,
+    /// Compare baseline, 75% retention on both axes, and 75% on spatial correction only.
+    #[arg(long, requires = "bat_control_correction_comparison", conflicts_with = "bat_control_correction_two_strike")]
+    bat_control_correction_axes: bool,
     /// Compare full regular-season games with bat-side exit-speed transfer at 100%, 99%, and 98%.
     #[arg(long, conflicts_with_all = [
         "bat_control_correction_comparison", "batting_balance_comparison", "pitch_call_audit",
@@ -1492,6 +1495,8 @@ fn run(args: Args) -> Result<()> {
         Some(scheduled_batting_comparison::Comparison::OutfieldDepth)
     } else if !args.batted_ball_hit_conversion_batter_ids.is_empty() {
         Some(scheduled_batting_comparison::Comparison::BattedBallHitConversion)
+    } else if args.bat_control_correction_axes {
+        Some(scheduled_batting_comparison::Comparison::BatControlCorrectionAxes)
     } else if args.bat_control_correction_two_strike {
         Some(scheduled_batting_comparison::Comparison::TwoStrikeBatControlCorrection)
     } else if args.bat_control_correction_comparison {
@@ -2359,6 +2364,15 @@ mod tests {
         let live = args.into_iter().chain(["--paired-bat-control-live"]);
         assert!(Args::try_parse_from(live.clone()).unwrap().paired_bat_control_axes);
         assert!(Args::try_parse_from(live.chain(["--paired-bat-control-two-strike"])).is_err());
+    }
+
+    #[test]
+    fn full_game_correction_axes_require_the_comparison_and_exclude_two_strike() {
+        let args = ["check", "--season", "2026", "--bat-control-correction-axes"];
+        assert!(Args::try_parse_from(args).is_err());
+        let comparison = args.into_iter().chain(["--bat-control-correction-comparison"]);
+        assert!(Args::try_parse_from(comparison.clone()).unwrap().bat_control_correction_axes);
+        assert!(Args::try_parse_from(comparison.chain(["--bat-control-correction-two-strike"])).is_err());
     }
 
     #[test]
