@@ -934,6 +934,27 @@ appearance from 1.77% to 1.16%. Strikeouts per plate appearance went
 from 33.17% to 32.88%. Batter 627 hit 123 home runs over the three
 replications, down from 190 in the 1.00 arm.
 
+To test whether retaining more player power restores home runs after a
+roster rebuild, compare 25%, 37.5%, 50%, and 75% under the scheduled game
+pipeline. Set `SABERBB_DB` to the rebuilt roster's database.
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --seeds 137,241,20261205 --bat-transfer-comparison --scheduled-power-sweep > scheduled_power_sweep_2026.json
+```
+
+For each seed, compare `top_home_run_hitters`, `qualified_batting`, and
+`league`. The league launch counts show how often hard fly balls are
+created and how many become home runs. The diagnostic reads the same
+database history for every arm. Omit `--games` to replay the available
+regular-season schedule or pass a count of individual games across all
+teams.
+
+To apply a candidate to newly simulated scheduled games, use
+`collision_power_retained_fraction` under `[simulation]` in the application
+configuration. The default is 0.25. The setting interpolates each batter's
+contact-depth-dependent collision coefficient toward the roster-median
+coefficient. A value of 1 applies the batter's own coefficient in full.
+
 To replay how attack angle changes launch outcomes, set `SABERBB_DB` and run:
 
 ```sh
