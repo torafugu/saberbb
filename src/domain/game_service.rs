@@ -4,8 +4,8 @@ use crate::domain::random_provider::RealRng;
 use crate::domain::random_provider::RandomProvider;
 use crate::domain::resolver::batting_calibration::with_calibrated_batting;
 use crate::domain::resolver::batting_resolver::{
-    SwingExecutionModel, with_collision_power_trial, with_scheduled_bat_transfer,
-    with_swing_execution_model,
+    SwingExecutionModel, with_collision_power_trial, with_scheduled_bat_control_correction,
+    with_scheduled_bat_transfer, with_swing_execution_model,
 };
 use crate::domain::resolver::fielding_resolver::with_scheduled_outfield_air_direction;
 use crate::domain::resolver::pitching_resolver::PitchLocationSettings;
@@ -411,7 +411,7 @@ fn simulate_staffed_game(
             }
         }
     }
-    with_calibrated_batting(|| {
+    let run = || {
         with_swing_execution_model(execution_model, || {
             play_game(
                 state,
@@ -429,7 +429,8 @@ fn simulate_staffed_game(
                 execution_fatigue,
             )
         })
-    })
+    };
+    with_scheduled_bat_control_correction(|| with_calibrated_batting(run))
 }
 
 fn play_game(
@@ -1003,6 +1004,42 @@ mod tests {
         assert!(opening_control.iter().any(|entry| entry.0 == 20));
         assert_ne!(run(trial.clone(), None), opening_control);
         assert_eq!(run(trial, Some(&control)), opening_control);
+    }
+
+    #[test]
+    fn scheduled_games_use_the_spatial_correction_cap_and_honor_explicit_trials() {
+        use crate::domain::resolver::batting_resolver::{
+            SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION, with_bat_control_correction_axes_trial,
+        };
+
+        let mut schedule = schedule(1);
+        for team in [&mut schedule.away_team, &mut schedule.home_team] {
+            for player in &mut team.players {
+                if let Some(batter) = &mut player.offense_skills.batter {
+                    batter.bat_control = 1.8;
+                }
+            }
+        }
+        let repo = RecordingRepo::new(vec![schedule.clone()]);
+        let simulation = ScheduledGameSimulation::new(SimulationConfig::default()).unwrap();
+        let run = || {
+            let result = simulation
+                .simulate(
+                    &repo,
+                    schedule.clone(),
+                    Box::new(RealRng::from_seed(73)),
+                    0.0,
+                    Some(5000),
+                    false,
+                )
+                .unwrap();
+            serde_json::to_value(result).unwrap()
+        };
+        let live = run();
+        let expected =
+            with_bat_control_correction_axes_trial(SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION, 1.0, run);
+        assert_eq!(live, expected);
+        assert_ne!(live, with_bat_control_correction_axes_trial(1.0, 1.0, run));
     }
 
     #[test]

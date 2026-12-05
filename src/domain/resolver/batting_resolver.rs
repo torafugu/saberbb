@@ -27,12 +27,14 @@ pub const CONTACT_THICKNESS_LIMIT_M: f64 = 0.070;
 pub const CONTACT_TIMING_POSITION_SCALE: f64 = 0.75;
 /// Fraction of the bat-side exit-speed contribution used in scheduled games.
 pub const SCHEDULED_BAT_TRANSFER_SCALE: f64 = 0.98;
+/// Fraction of spatial pitch correction above 50% kept in normal games.
+pub const SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION: f64 = 0.75;
 
 thread_local! {
     static CONTACT_GEOMETRY_SCALE: std::cell::Cell<f64> =
         const { std::cell::Cell::new(CONTACT_TIMING_POSITION_SCALE) };
-    static BAT_CONTROL_CORRECTION_RETENTION: std::cell::Cell<[f64; 2]> =
-        const { std::cell::Cell::new([1.0; 2]) };
+    static BAT_CONTROL_CORRECTION_RETENTION: std::cell::Cell<Option<[f64; 2]>> =
+        const { std::cell::Cell::new(None) };
     static TWO_STRIKE_BAT_CONTROL_RETENTION: std::cell::Cell<Option<f64>> =
         const { std::cell::Cell::new(None) };
     static BAT_TRANSFER_SCALE: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
@@ -54,14 +56,23 @@ pub fn with_bat_control_correction_axes_trial<T>(
 ) -> T {
     let retentions = [spatial_retention, timing_retention];
     assert!(retentions.iter().all(|r| (0.0..=1.0).contains(r)));
-    struct Restore([f64; 2]);
+    struct Restore(Option<[f64; 2]>);
     impl Drop for Restore {
         fn drop(&mut self) {
             BAT_CONTROL_CORRECTION_RETENTION.set(self.0);
         }
     }
-    let _restore = Restore(BAT_CONTROL_CORRECTION_RETENTION.replace(retentions));
+    let _restore = Restore(BAT_CONTROL_CORRECTION_RETENTION.replace(Some(retentions)));
     run()
+}
+
+/// Use the normal game correction unless an explicit diagnostic has selected both axes.
+pub(crate) fn with_scheduled_bat_control_correction<T>(run: impl FnOnce() -> T) -> T {
+    if BAT_CONTROL_CORRECTION_RETENTION.get().is_some() {
+        run()
+    } else {
+        with_bat_control_correction_axes_trial(SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION, 1.0, run)
+    }
 }
 
 /// Apply upper bat-control correction retention only to two-strike swings.
@@ -332,7 +343,8 @@ pub(crate) fn adapt_to_pitch_at_count(
         .then(|| TWO_STRIKE_BAT_CONTROL_RETENTION.get())
         .flatten()
         .map(|retained| [retained; 2])
-        .unwrap_or_else(|| BAT_CONTROL_CORRECTION_RETENTION.get());
+        .or_else(|| BAT_CONTROL_CORRECTION_RETENTION.get())
+        .unwrap_or([1.0; 2]);
     let modifier = |retention: f64| {
         let residual = residual + (0.5 - residual).max(0.0) * (1.0 - retention);
         ((residual + batting_factor.total_modifier) / 2.0).clamp(0.1, 1.2)

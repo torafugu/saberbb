@@ -18,6 +18,7 @@ use saberbb::{
         resolver::{
             batting_resolver::{
                 SCHEDULED_BAT_TRANSFER_SCALE, with_bat_control_correction_trial, with_bat_transfer_trial,
+                SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION,
                 with_bat_control_correction_axes_trial,
                 with_two_strike_bat_control_correction_trial,
             },
@@ -55,7 +56,7 @@ pub(super) const TWO_STRIKE_RETENTIONS: [f64; 3] = [1.0, 0.90, 0.80];
 const CORRECTION_AXES_ARMS: [(&str, f64, f64); 3] = [
     ("baseline", 1.0, 1.0),
     ("both_75", 0.75, 0.75),
-    ("spatial_75", 0.75, 1.0),
+    ("spatial_75", SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION, 1.0),
 ];
 
 #[derive(Clone, Copy)]
@@ -86,7 +87,9 @@ impl Comparison {
                 with_bat_control_correction_axes_trial(spatial, timing, run)
             }
             Self::TwoStrikeBatControlCorrection => {
-                with_two_strike_bat_control_correction_trial(factor, run)
+                with_bat_control_correction_trial(1.0, || {
+                    with_two_strike_bat_control_correction_trial(factor, run)
+                })
             }
             Self::BatTransfer => with_bat_transfer_trial(factor, run),
             Self::OutfieldAirDirection => with_outfield_air_direction_expansion(factor, run),
@@ -125,8 +128,33 @@ fn qualified_batting(
         }
     }
     ranked.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut ba_bands = BTreeMap::from([
+        ("below_200", 0),
+        ("200_to_249", 0),
+        ("250_to_299", 0),
+        ("300_to_349", 0),
+        ("350_to_399", 0),
+        ("400_or_higher", 0),
+    ]);
+    for &(_, ba, _) in &ranked {
+        let band = if ba < 0.200 {
+            "below_200"
+        } else if ba < 0.250 {
+            "200_to_249"
+        } else if ba < 0.300 {
+            "250_to_299"
+        } else if ba < 0.350 {
+            "300_to_349"
+        } else if ba < 0.400 {
+            "350_to_399"
+        } else {
+            "400_or_higher"
+        };
+        *ba_bands.get_mut(band).unwrap() += 1;
+    }
     json!({
         "qualified_batters": ranked.len(),
+        "ba_bands": ba_bands,
         "qualified_at_least_400": ranked.iter().take_while(|(_, ba, _)| *ba >= 0.400).count(),
         "max_qualified_ba": ranked.first().map(|(_, ba, _)| *ba),
         "max_home_runs": players.values().map(|counts| counts.hr).max(),
@@ -406,6 +434,7 @@ pub(super) fn run(
     let roster = matches!(
         comparison,
         Comparison::TwoStrikeBatControlCorrection
+            | Comparison::BatControlCorrectionAxes
             | Comparison::PitchTimingNoiseFloor
             | Comparison::BattedBallHitConversion
             | Comparison::OutfieldDepth
@@ -872,6 +901,7 @@ pub(super) fn run(
         "roster_swing_power_median": power_median,
         "collision_power_retained_fraction": LIVE_COLLISION_POWER_RETAINED_FRACTION,
         "scheduled_bat_transfer_scale": SCHEDULED_BAT_TRANSFER_SCALE,
+        "scheduled_default_upper_spatial_bat_control_retention": SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION,
         "scheduled_outfield_air_direction_extra_deg": SCHEDULED_OUTFIELD_AIR_DIRECTION_EXTRA_DEG,
         "definition": format!(
             "Reuse the same regular-season games, diagnostic seeds and saved pregame history. \

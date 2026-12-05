@@ -842,6 +842,10 @@ to horizontal and vertical pitch-displacement correction. Player ability
 values, execution-noise scaling, and bat-angle calculations stay at their
 ordinary settings. Compare league BA, K/PA and HR/PA, and the selected hitter's
 BA, singles per PA, K/PA and HR. Each arm follows its own results within a game.
+Normal scheduled games use the spatial-only 75% correction setting. This
+command also reports batting-average bands and the highest batting averages
+among qualified hitters for each seed. Qualification uses 3.1 PA per
+simulated team game, rounded half up.
 
 For the narrower two-strike trial, start by replaying the same swings in
 scheduled games, using their original pitches, swing decisions, intents, and
