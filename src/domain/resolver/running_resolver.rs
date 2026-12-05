@@ -26,6 +26,9 @@ pub const ACCELERATION_LAG_AFTER_FIRST_BASE: f64 = 0.2;
 pub const ACCELERATION_LAG_FROM_FIRST_TO_SECOND_BASE: f64 = 0.7;
 pub const ACCELERATION_LAG_FROM_FIRST_TO_THIRD_BASE: f64 = 0.9;
 
+// Middle infielders usually start farther from the bag than the first baseman.
+const SECOND_BASE_LEAD_BONUS_M: f64 = 0.5;
+
 // A left-handed pitcher faces the runner on first from the set position.
 const LEFT_HANDED_PITCHER_LEAD_REDUCTION_M: f64 = 0.5;
 
@@ -363,15 +366,18 @@ impl RunnersOnBase {
         Ok(batter_runner_time)
     }
 
-    fn runner_advance_time(runner: ActiveRunner, base_count: u8, with_lag: bool) -> f64 {
-        let lag = if with_lag {
-            ACCELERATION_LAG_AFTER_FIRST_BASE * base_count as f64
+    fn lead_distance_at(runner: ActiveRunner, base: Base) -> f64 {
+        if base == Base::Second {
+            runner.skills.lead_distance + SECOND_BASE_LEAD_BONUS_M
         } else {
-            0.0
-        };
+            runner.skills.lead_distance
+        }
+    }
 
-        ((BASE_DISTANCE * base_count as f64) - runner.skills.lead_distance) / runner.skills.speed
-            + lag
+    fn runner_advance_time(runner: ActiveRunner, base_count: u8, lead_distance: f64) -> f64 {
+        let base_count = f64::from(base_count);
+        let distance = BASE_DISTANCE * base_count - lead_distance;
+        distance / runner.skills.speed + ACCELERATION_LAG_AFTER_FIRST_BASE * base_count
     }
 
     pub fn steal_base_runner_time(&self, from_base: Base, to_base: Base) -> Result<f64, GameError> {
@@ -412,7 +418,8 @@ impl RunnersOnBase {
         let runner = self.runner_on(from_base)?;
         let base_count = advance_count(from_base, to_base)?;
 
-        Ok(Self::runner_advance_time(runner, base_count, true))
+        let lead = Self::lead_distance_at(runner, from_base);
+        Ok(Self::runner_advance_time(runner, base_count, lead))
     }
 
     pub fn after_wild_pitch(&mut self, walk: bool) -> u8 {
@@ -1033,7 +1040,8 @@ impl RunnersOnBase {
         // A normal secondary lead builds at half speed as the runner reads contact.
         // Limit it to the first steps so a longer flight does not imply a steal.
         let secondary_lead = 0.5 * speed * catch_time.min(0.75);
-        let distance = (runner.skills.lead_distance.max(0.0) + secondary_lead).min(BASE_DISTANCE);
+        let primary_lead = Self::lead_distance_at(runner, base).max(0.0);
+        let distance = (primary_lead + secondary_lead).min(BASE_DISTANCE);
         let turn_time = runner.skills.start_reaction.max(0.0) + ACCELERATION_LAG_AFTER_FIRST_BASE;
         Some(catch_time + turn_time + distance / speed)
     }
@@ -1098,8 +1106,10 @@ impl RunnersOnBase {
                 // 1st runner does not move
                 unsaved_runners.runner_1st = self.runner_1st;
 
-                target_runner = self.runner_2nd;
-                runner_time = self.total_runner_time(Base::Second, Base::Third)?;
+                let runner = self.runner_on(Base::Second)?;
+                target_runner = Some(runner);
+                // A tag-up starts back at the bag, without the extra lead off second.
+                runner_time = Self::runner_advance_time(runner, 1, runner.skills.lead_distance);
                 (ruling, time_difference) = judge(defense_play_result.defense_time, runner_time);
 
                 if ruling == Ruling::Safe {
@@ -1877,6 +1887,45 @@ mod tests {
             ),
             Err(GameError::DoublePlayTargetBase)
         ));
+    }
+
+    #[test]
+    fn longer_second_base_lead_helps_advances_and_delays_return() {
+        let runner = runner_with_lead(8.0, 4.0);
+        let runners = RunnersOnBase {
+            runner_1st: Some(runner),
+            runner_2nd: Some(runner),
+            runner_3rd: Some(runner),
+            ..Default::default()
+        };
+        let lead_time = 0.5 / runner.skills.speed;
+        let from_first = runners.total_runner_time(Base::First, Base::Second).unwrap();
+        let from_second = runners.total_runner_time(Base::Second, Base::Third).unwrap();
+        let from_third = runners.total_runner_time(Base::Third, Base::Home).unwrap();
+        assert!((from_first - from_second - lead_time).abs() < EPSILON);
+        assert_eq!(from_first, from_third);
+
+        let second_to_home = runners.total_runner_time(Base::Second, Base::Home).unwrap();
+        let first_to_third = runners.total_runner_time(Base::First, Base::Third).unwrap();
+        assert!((first_to_third - second_to_home - lead_time).abs() < EPSILON);
+
+        let before_lead_bonus = from_third + runner.skills.start_reaction;
+        let tag_time = before_lead_bonus - lead_time / 2.0;
+        let result = runners
+            .steal_result(Base::Third, Some(tag_time), 0.0, RL::Right)
+            .unwrap();
+        assert_eq!(result.ruling, Ruling::Safe);
+        assert!((before_lead_bonus - result.runner_time - lead_time).abs() < EPSILON);
+
+        let tagup = runners
+            .after_tagup(&defense_result(Base::Third, PlayType::TouchPlay, 1.0, from_first))
+            .unwrap();
+        assert_eq!(tagup.runner_time, from_first);
+
+        let return_from_first = runners.liner_retouch_time(Base::First, 0.4).unwrap();
+        let return_from_second = runners.liner_retouch_time(Base::Second, 0.4).unwrap();
+        assert!((return_from_second - return_from_first - lead_time).abs() < EPSILON);
+        assert_eq!(runners.runner_2nd.unwrap().skills.lead_distance, 4.0);
     }
 
     #[test]
