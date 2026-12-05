@@ -16,9 +16,9 @@ impl Harness {
     }
     async fn settle(&mut self) {
         let edits=self.dom.render_immediate_to_vec();self.apply(edits);
-        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(120);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(600);
         loop {
-            assert!(std::time::Instant::now()<deadline,"GUI did not settle within 120 seconds");
+            assert!(std::time::Instant::now()<deadline,"GUI did not settle within 600 seconds");
             if tokio::time::timeout(std::time::Duration::from_millis(100),self.dom.wait_for_work()).await.is_err(){
                 if self.html().contains("class=\"loading\"") || self.html().contains("class=\"job-banner\"") {continue;} else {break;}
             }
@@ -295,6 +295,8 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
         Ok(db.get_conn()?.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r|r.get(0))?)
     };
     anyhow::ensure!(count("player_info")? == 0 && count("game")? == 0, "management harness requires a fresh test database");
+    // Keep full-season processing cheap while still exercising the season boundary.
+    db.get_conn()?.execute("UPDATE league SET number_of_games = 6", [])?;
     let mut h=Harness {dom:VirtualDom::new(super::App),ids:HashMap::new()};
     let edits=h.dom.rebuild_to_vec();h.apply(edits);h.settle().await;
     h.click("nav-6").await?;
@@ -409,13 +411,18 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
         "Switching back must restore the batting catalog"
     );
     h.click("nav-6").await?;
+    h.click("management-schedule").await?;
     h.input("manage-schedule-amount","input","0").await?;
     anyhow::ensure!(h.html().contains("1〜255の整数"),"invalid season count was not rejected");
     h.input("manage-schedule-amount","input","1").await?;
-    // Error recovery before any schedules exist.
+    // Before any schedule exists, Process offers no season and cannot run.
     h.click("management-process").await?;
-    h.click("manage-process-run").await?;
-    anyhow::ensure!(h.html().contains("処理に失敗しました"),"unscheduled processing should show a recoverable error");
+    anyhow::ensure!(
+        h.html().contains("id=\"manage-process-season\"")
+            && !h.html().contains("id=\"manage-process-amount\"")
+            && h.html().contains("スケジュール済みの試合がありません"),
+        "process tab must replace the round input with an empty season selector"
+    );
     h.save(output,"management-error")?;
     h.click("management-generate").await?;
     h.input("manage-generate-amount","input","0").await?;
@@ -436,11 +443,18 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
         anyhow::ensure!(orphans==0,"{table} retained rows for deleted players");
     }
     h.click("management-schedule").await?;
+    h.input("manage-schedule-amount","input","2").await?;
     h.click("manage-schedule-run").await?;
     anyhow::ensure!(count("game")? > 0,"GUI scheduling did not save games");
     // Dispatch a second click and navigate before the worker completes. The root
     // controller must reject duplicates and keep working after the form unmounts.
     h.click("management-process").await?;
+    anyhow::ensure!(
+        h.html().contains("id=\"manage-process-season\"")
+            && !h.html().contains("id=\"manage-process-amount\""),
+        "process tab must use a season selector instead of a round count"
+    );
+    let selected_season:i64=db.get_conn()?.query_row("SELECT MIN(season) FROM game WHERE actual_date IS NULL",[],|r|r.get(0))?;
     h.event("manage-process-run","click",EventData::Mouse(SerializedMouseData::default()))?;
     h.event("manage-process-run","click",EventData::Mouse(SerializedMouseData::default()))?;
     let edits=h.dom.render_immediate_to_vec();h.apply(edits);
@@ -451,8 +465,9 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     h.click("nav-6").await?;
     h.save(output,"management-process-result")?;
     h.click("nav-0").await?;
+    let pending:i64=db.get_conn()?.query_row("SELECT COUNT(*) FROM game WHERE season=?1 AND actual_date IS NULL",[selected_season],|r|r.get(0))?;
     let round:i64=db.get_conn()?.query_row("SELECT current_round_seq FROM game_season",[],|r|r.get(0))?;
-    anyhow::ensure!(round==2,"expected exactly one completed round, current_round_seq={round}; inspect management-process-result.html");
+    anyhow::ensure!(pending==0 && round>1,"the selected season must be processed to completion, pending={pending}, current_round_seq={round}; inspect management-process-result.html");
     anyhow::ensure!(count("player_game_batting")? > 0 && count("player_game_contact_state")? == 0,"normal GUI processing recorded contact diagnostics or saved no games");
     anyhow::ensure!(h.html().contains("game-card"),"completed games did not appear after automatic refresh");
     h.click("nav-6").await?;

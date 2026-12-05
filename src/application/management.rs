@@ -1,15 +1,20 @@
 //! Management use cases shared by CLI, TUI, and GUI.
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use chrono::Datelike;
 use crate::app_context;
-use crate::domain::{game_service::GameService, manager_service::ManagerService,
-    player_factory::PlayerFactory, player_service::PlayerService,
-    random_provider::RealRng, schedule_service::ScheduleService};
+use crate::domain::{game_service::GameService, holdout_schedule::ScheduleStatus,
+    manager_service::ManagerService, player_factory::PlayerFactory,
+    player_service::PlayerService, random_provider::RealRng,
+    schedule_service::ScheduleService};
 use crate::repositories::manager_repository::SqlManagerRepository;
 use crate::I18nManager;
 
 #[derive(Clone, Debug)]
 pub struct GenerationReport { pub players: u16, pub managers: usize }
+
+/// A season that still has unprocessed games and its remaining round count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScheduledSeason { pub season: u16, pub rounds: u16 }
 
 /// Game-owned tables cleared when deleting all games, in the required cleanup order.
 const GAME_DATA_TABLES: [&str; 11] = [
@@ -134,6 +139,75 @@ pub fn schedule_seasons_with_options(
     Ok(())
 }
 
+/// Seasons that still have scheduled games, with the number of pending rounds.
+/// The Management screen uses the years for the season selector.
+pub fn scheduled_seasons() -> Result<Vec<ScheduledSeason>> {
+    let db = crate::repositories::db::DbClient::new()?;
+    let conn = db.get_conn()?;
+    let mut stmt = conn.prepare(
+        "SELECT season, COUNT(DISTINCT round_seq)
+         FROM game
+         WHERE actual_date IS NULL
+         GROUP BY season
+         ORDER BY season",
+    )?;
+    let rows = stmt.query_map([], |row| Ok((row.get::<_, u16>(0)?, row.get::<_, i64>(1)?)))?;
+    let mut seasons = Vec::new();
+    for row in rows {
+        let (season, rounds) = row?;
+        let rounds = u16::try_from(rounds)
+            .with_context(|| format!("season {season} has too many pending rounds"))?;
+        seasons.push(ScheduledSeason { season, rounds });
+    }
+    Ok(seasons)
+}
+
+pub fn process_season(season: u16, analysis: bool) -> Result<()> {
+    process_season_with_progress(season, analysis, |_| {})
+}
+
+/// Process every unprocessed game in one season, one saved round at a time.
+/// Earlier pending seasons are refused so statistics are never built out of order.
+pub fn process_season_with_progress(
+    season: u16,
+    analysis: bool,
+    progress: impl FnMut(u16),
+) -> Result<()> {
+    let db = crate::repositories::db::DbClient::new()?;
+    let conn = db.get_conn()?;
+    let status = crate::domain::holdout_schedule::inspect(&conn)?;
+    drop(conn);
+    let rounds = pending_rounds_for_season(&status, season)?;
+    process_rounds_with_progress(rounds, analysis, progress)
+}
+
+fn pending_rounds_for_season(status: &ScheduleStatus, season: u16) -> Result<u16> {
+    ensure!(
+        status.past_pending_games == 0,
+        "Unprocessed games remain in an earlier season; process that season first."
+    );
+    let first = status
+        .pending_rounds
+        .first()
+        .context("No scheduled games remain. Create a schedule first.")?;
+    status
+        .pending_rounds
+        .iter()
+        .find(|round| round.season == season)
+        .with_context(|| format!("No scheduled games remain for season {season}."))?;
+    ensure!(
+        first.season == season,
+        "Unprocessed games remain before season {season}; process season {} first.",
+        first.season
+    );
+    let rounds = status
+        .pending_rounds
+        .iter()
+        .filter(|round| round.season == season)
+        .count();
+    u16::try_from(rounds).with_context(|| format!("season {season} has too many pending rounds"))
+}
+
 pub fn process_rounds(rounds: u16, analysis: bool) -> Result<()> {
     process_rounds_with_progress(rounds, analysis, |_| {})
 }
@@ -225,6 +299,32 @@ mod tests {
         }
         let current: i32 = conn.query_row("SELECT current_season FROM game_season", [], |r| r.get(0)).unwrap();
         assert_eq!(current, 2020);
+    }
+
+    fn schedule_status(rounds: &[(u16, u16)], past_pending_games: u64) -> ScheduleStatus {
+        ScheduleStatus {
+            current_season: rounds.first().map_or(0, |(season, _)| *season),
+            current_round_seq: rounds.first().map_or(0, |(_, round)| *round),
+            scheduled_season: rounds.last().map_or(0, |(season, _)| *season),
+            pending_rounds: rounds
+                .iter()
+                .map(|(season, round_seq)| crate::domain::holdout_schedule::PlannedRound {
+                    season: *season,
+                    round_seq: *round_seq,
+                    game_ids: Vec::new(),
+                })
+                .collect(),
+            past_pending_games,
+        }
+    }
+
+    #[test]
+    fn season_processing_counts_only_the_selected_season_in_order() {
+        let status = schedule_status(&[(2026, 1), (2026, 2), (2027, 1)], 0);
+        assert_eq!(pending_rounds_for_season(&status, 2026).unwrap(), 2);
+        assert!(pending_rounds_for_season(&status, 2027).is_err());
+        assert!(pending_rounds_for_season(&status, 2025).is_err());
+        assert!(pending_rounds_for_season(&schedule_status(&[(2026, 1)], 1), 2026).is_err());
     }
 
     #[test]

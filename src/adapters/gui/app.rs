@@ -96,7 +96,7 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
                     button {id:format!("refresh"),class:"refresh",disabled:busy,onclick:move |_|onrefresh.call(()),{tr("↻ 再読み込み")}}
                 }
             }
-            if busy { button {class:"job-banner",onclick:move |_|view.set(MANAGEMENT_VIEW),{tr("管理処理を実行中… 進捗を見る")}} }
+            if busy { button {class:"job-banner",onclick:move |_|view.set(MANAGEMENT_VIEW),{tr("管理処理を実行中…")}} }
             if view()==0 && selected_game().is_some() {
                 div { class:"filters",
                     button {id:"back-to-games",class:"back-button",onclick:move |_|selected_game.set(None),{tr("← 一覧へ")}}
@@ -161,7 +161,7 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
                 } },
                 5 => rsx!{ Teams {key:"team-{team()}",team:team(),refresh} },
                 TACTICS_VIEW => rsx! { Tactics {} },
-                _ => rsx!{ super::management::Management {} },
+                _ => rsx!{ super::management::Management { refresh } },
             }
         }
     }

@@ -429,7 +429,11 @@ The operations are split into three tabs, and each tab shows only its own form:
 | --- | --- | --- |
 | Generate players & managers | 0–65535 players | Distribute players and fill vacant manager positions; 0 fills managers only. Enable **Delete players** to remove all existing players and their player data before generating |
 | Create schedule | 1–255 seasons | Add future season schedules. Enable **Delete games** to remove all existing game results/statistics and rebuild the schedule from the current year |
-| Process games | 1–65535 rounds | Simulate scheduled games; enable **With diagnostics** to save detailed contact diagnostics |
+| Process games | Season with pending games | Simulate every unprocessed game in the selected season; enable **With diagnostics** to save detailed contact diagnostics |
+
+The Process games tab lists the years that still have scheduled games. Selecting a
+season and running it processes all remaining rounds in that season; earlier
+pending seasons must be processed first.
 
 Progress is reported after each saved player, season, or completed round. Only one
 management job runs at a time in the GUI. Keep the app open until it finishes; page
@@ -438,11 +442,13 @@ disabled while running. On success or failure, the catalog, statistics, games an
 rosters refresh automatically; successful work saved before a failure is retained.
 The management operations apply across the leagues rather than to viewing filters.
 
-Game processing now selects the first unfinished scheduled round, including when
+Game processing selects the first unfinished scheduled round, including when
 moving from the initial seed year or an exhausted season into a scheduled future
 season. No pending games is an error without advancing the cursor. Unprocessed
 past-season games require inspecting the cursor rather than silently skipping them.
-This behavior is shared by CLI, TUI and GUI.
+The GUI processes every remaining round in the selected season; the CLI and TUI
+still process a requested number of rounds. This cursor behavior is shared by CLI,
+TUI and GUI.
 
 The optional mutating event harness below must use an isolated, freshly initialized
 test database with no players or schedules. It checks the real GUI events and DB
