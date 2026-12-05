@@ -2,7 +2,9 @@ use super::locale::{tr,bilingual};
 use dioxus::prelude::*;
 use std::sync::Arc;
 use crate::application::viewing::{self,Catalog};
-use crate::domain::shared::{game::GameDetail,game_cursor::GameCursor};
+use crate::domain::shared::{
+    game::GameDetail, game_cursor::GameCursor, game_state::Ruling, stadium::Base,
+};
 use super::{blocking,tables::{DataTable,ErrorPanel}};
 
 #[component]
@@ -116,6 +118,7 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
     let pitcher_id = pitching.map(|p| p.pitcher_id).or_else(|| batting.map(|b| b.pitcher_id));
     let pitcher = game.0.player_entries.iter().find(|entry| Some(entry.player.id) == pitcher_id)
         .map(|entry| entry.player.full_name()).unwrap_or_else(|| "—".into());
+    let caught_stealing = c.current_steal_views().any(|play| play.ruling == Ruling::Out);
     let runners=[c.has_runner_on_first(),c.has_runner_on_second(),c.has_runner_on_third()];
     let half=if matches!(c.inning_tb,crate::domain::shared::game::TB::Top){tr("表")}else{tr("裏")};
     rsx!{
@@ -151,6 +154,25 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
                         rect {x:"{x}",y:"{y}",width:"12",height:"12",transform:"rotate(45 {x} {y})",fill:if runners[i]{"#ffe36c"}else{"white"}}
                     }
                     text {x:"150",y:"248",fill:"white",text_anchor:"middle","HOME"}
+                }
+                for steal in c.current_steal_views() {
+                    p { key: "{steal.seq}",
+                        {format!(
+                            "{} · {} · {}",
+                            steal.target_runner.as_ref().map(|runner| runner.full_name()).unwrap_or_else(|| "—".into()),
+                            tr(match steal.throw_target_base {
+                                Base::Home => "本塁",
+                                Base::First => "一塁",
+                                Base::Second => "二塁",
+                                Base::Third => "三塁",
+                            }),
+                            tr(match steal.ruling {
+                                Ruling::Out => "盗塁アウト",
+                                Ruling::Safe if caught_stealing => "盗塁で進塁",
+                                Ruling::Safe => "盗塁成功",
+                            }),
+                        )}
+                    }
                 }
                 if let Some(r)=c.current_running_view(){
                     p {{format!("{}: {}",tr("一塁"),r.runner_1st.as_ref().map(|p|p.full_name()).unwrap_or_else(||"—".into()))}}

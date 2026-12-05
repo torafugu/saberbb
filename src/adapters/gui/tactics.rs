@@ -77,9 +77,19 @@ pub(super) fn Tactics() -> Element {
             Defense => rsx! { defense::Defense {} },
             Baserunning => rsx! {
                 TacticTable {
-                    title: "監督の二盗方針",
-                    note: "二塁が空いているとき、アウト数と塁状況から二盗の損益分岐点を求めます。走者の走速・リード・スタート反応で仕掛けやすさが変わり、投手のクイックと捕手の送球も成功見込みに影響します。",
+                    title: "監督の盗塁方針",
+                    note: "アウト数と塁状況に応じて、二盗・三盗・重盗の得点期待値を比較します。走者の走速・リード・スタート反応と、投手のクイック・捕手の送球から成功の見込みを求めます。",
                     rows: ManagerStealPolicy::ALL.into_iter().map(steal_policy).collect::<Vec<_>>(),
+                }
+                RuleTable {
+                    title: "盗塁の種類",
+                    column_labels: ["場面", "内容"],
+                    rows: [
+                        ("二盗", "二塁が空いているとき、一塁走者が二塁を狙います。"),
+                        ("三盗", "三塁が空いているとき、二塁走者が三塁を狙います。"),
+                        ("一・二塁の重盗", "二塁走者が三塁へ、一塁走者が二塁へ同じ投球でスタートします。"),
+                        ("一・三塁の重盗", "一塁走者が二塁へスタートし、三塁走者は捕手の送球動作に合わせて本塁を狙います。"),
+                    ].into_iter().map(|(label, description)| (label, tr(description))).collect::<Vec<_>>(),
                 }
             },
             PlayerUsage => rsx! { usage::PlayerUsage {} },
@@ -319,7 +329,7 @@ fn catcher_style(style: CatcherCallingStyle) -> Tactic {
 
 fn steal_policy(policy: ManagerStealPolicy) -> Tactic {
     let description = match policy {
-        ManagerStealPolicy::Hold => "二盗を仕掛けません。",
+        ManagerStealPolicy::Hold => "盗塁を仕掛けません。",
         ManagerStealPolicy::Conservative => {
             "有利な場面をより厳しく選び、際どい場面では企図を控えます。"
         }
@@ -327,7 +337,7 @@ fn steal_policy(policy: ManagerStealPolicy) -> Tactic {
             "損益分岐点を基準に、成功の見込みが高いほど仕掛けやすくなります。"
         }
         ManagerStealPolicy::Aggressive => {
-            "僅差の見込みでも走者に任せ、十分に有利なときは二盗を促します。"
+            "僅差の見込みでも走者に任せ、十分に有利なときは盗塁を促します。"
         }
     };
     Tactic::new(policy, steal_policy_name(policy), description)

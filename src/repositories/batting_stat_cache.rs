@@ -85,6 +85,14 @@ struct Line {
 
 type Bases = [Option<i64>; 3];
 
+struct StealRecord {
+    runner: i64,
+    ruling: String,
+    bases: Bases,
+    runs: u32,
+}
+
+
 fn has_batting_column(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('player_game_batting') WHERE name=?1)",
@@ -203,6 +211,34 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
             tainted.entry(seq).or_default().push(runner);
         }
     }
+    // Multiple runners can attempt a steal on the same pitch. Keep these
+    // records out of the pitch join so it still visits each pitch only once.
+    let steal_runs_sql = if super::fielding_scoring::has_column(
+        conn,
+        "player_game_running",
+        "runs_scored",
+    )? {
+        "runs_scored"
+    } else {
+        "0"
+    };
+    let mut steal_rows = conn.prepare_cached(&format!(
+        "SELECT count_seq,target_runner_id,ruling,runner_1st_id,runner_2nd_id,runner_3rd_id,{steal_runs_sql}
+         FROM player_game_running
+         WHERE game_id=?1 AND event='BaseSteal' AND target_runner_id IS NOT NULL
+         ORDER BY count_seq,seq",
+    ))?;
+    let mut steals = BTreeMap::<u32, Vec<StealRecord>>::new();
+    let mut rows = steal_rows.query([game])?;
+    while let Some(row) = rows.next()? {
+        steals.entry(row.get(0)?).or_default().push(StealRecord {
+            runner: row.get(1)?,
+            ruling: row.get(2)?,
+            bases: [row.get(3)?, row.get(4)?, row.get(5)?],
+            runs: row.get(6)?,
+        });
+    }
+
     // Only databases that predate fielding_misplays have unreplayable legacy
     // errors. Newer records always record their fielding outcome (or lack of one)
     // in fielding_misplays, so a fumble with no scored effect must not be treated
@@ -230,7 +266,6 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
          )
          SELECT c.inning_seq,c.inning_tb,COALESCE(c.point,0),b.batter_id,b.result,
                 r.event,r.runner_1st_id,r.runner_2nd_id,r.runner_3rd_id,r.target_runner_id,r.ruling,
-                s.target_runner_id,s.ruling,s.runner_1st_id,s.runner_2nd_id,s.runner_3rd_id,
                 first.target_runner_id,first.ruling,p.actual_location_x,p.actual_location_y,
                 COALESCE(p.pitcher_id,b.pitcher_id),c.out,
                 {legacy_error}, {blocked}, {passed},
@@ -241,7 +276,6 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
          LEFT JOIN player_game_batting b ON b.game_id=?1 AND b.count_seq=k.seq
          LEFT JOIN player_game_pitching p ON p.game_id=?1 AND p.count_seq=k.seq
          LEFT JOIN running r ON r.count_seq=k.seq AND r.last=1
-         LEFT JOIN running s ON s.count_seq=k.seq AND s.event='BaseSteal'
          LEFT JOIN running first ON first.count_seq=k.seq AND first.event='GrounderPlay' AND r.event='DoublePlay'
          ORDER BY k.seq",
     ))?;
@@ -259,13 +293,14 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
             half = current_half;
         }
         let pitcher = pitching.record_pitch(
-            row.get(20)?,
+            row.get(15)?,
             half.0,
             half.1.as_deref(),
-            row.get(21)?,
-            row.get::<_, bool>(22)?,
+            row.get(16)?,
+            row.get::<_, bool>(17)?,
         );
-        if let Some(runners) = tainted.get(&row.get::<_, u32>(28)?) {
+        let seq = row.get::<_, u32>(23)?;
+        if let Some(runners) = tainted.get(&seq) {
             pitching.record_tainted(runners);
         }
         let points: u32 = row.get(2)?;
@@ -275,40 +310,51 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
         let recorded_bases = [row.get(6)?, row.get(7)?, row.get(8)?];
         let target: Option<i64> = row.get(9)?;
         let ruling: Option<String> = row.get(10)?;
-        let first_ruling: Option<String> = row.get(17)?;
+        let first_ruling: Option<String> = row.get(12)?;
         let first_retired = if first_ruling.as_deref() == Some("Out") {
-            row.get::<_, Option<i64>>(16)?
+            row.get::<_, Option<i64>>(11)?
         } else {
             None
         };
         let retired = (ruling.as_deref() == Some("Out")).then_some(target).flatten();
 
         let risp_at_pitch = bases[1].is_some() || bases[2].is_some();
-        if let Some(stealer) = row.get::<_, Option<i64>>(11)? {
-            let line = lines.entry(stealer).or_default();
-            match row.get::<_, Option<String>>(12)?.as_deref() {
-                Some("Safe") => {
-                    line.sb += 1;
-                    bases = [row.get(13)?, row.get(14)?, row.get(15)?];
-                }
-                Some("Out") => {
-                    line.cs += 1;
-                    // Legacy failed attempts saved the retired runner on his original base.
-                    for base in &mut bases {
-                        if *base == Some(stealer) {
-                            *base = None;
+        let mut scorers = Vec::new();
+        let mut steal_runs = 0;
+        if let Some(records) = steals.get(&seq) {
+            let caught = records.iter().any(|record| record.ruling == "Out");
+            for record in records {
+                let line = lines.entry(record.runner).or_default();
+                match record.ruling.as_str() {
+                    "Safe" => {
+                        // Rule 9.07(d): advancement stands when a partner is
+                        // retired on a double steal, but it carries no SB credit.
+                        line.sb += u32::from(!caught);
+                        bases = record.bases;
+                        if record.runs > 0 {
+                            steal_runs += record.runs;
+                            scorers.push(record.runner);
                         }
                     }
+                    "Out" => {
+                        line.cs += 1;
+                        // Older failed attempts saved the runner on the original base.
+                        for base in &mut bases {
+                            if *base == Some(record.runner) {
+                                *base = None;
+                            }
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
 
         let result = result.as_deref().unwrap_or_default();
         let event = event.as_deref().unwrap_or_default();
         let before = bases;
-        let runs_scored_on_error: u32 = row.get(25)?;
-        let prevented_double_play: bool = row.get(27)?;
+        let runs_scored_on_error: u32 = row.get(20)?;
+        let prevented_double_play: bool = row.get(22)?;
         // The first ruling is joined only for a recorded ground-ball relay.
         // Fall back to the batting result for older records without both legs.
         let grounded_into_double_play = first_ruling.as_deref().map_or(
@@ -317,12 +363,12 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
         ) || prevented_double_play;
         let sacrifice_fly = result == "Out" && event == "TagUp" && points > runs_scored_on_error;
         let wild_ball_four = result == "Walk"
-            && row.get::<_, Option<bool>>(23)? != Some(true)
+            && row.get::<_, Option<bool>>(18)? != Some(true)
             && matches!(
-                (row.get::<_, Option<f64>>(18)?, row.get::<_, Option<f64>>(19)?),
+                (row.get::<_, Option<f64>>(13)?, row.get::<_, Option<f64>>(14)?),
                 (Some(x), Some(y)) if matches!((BallLocation { x, y }).call(RL::Right), PitchResult::WildPitch)
             );
-        let scored_wild_pitch = row.get::<_, Option<bool>>(24)? != Some(true)
+        let scored_wild_pitch = row.get::<_, Option<bool>>(19)? != Some(true)
             && (wild_ball_four || result == "WildPitch")
             && loose_pitch_advances_runner(before.map(|runner| runner.is_some()), wild_ball_four);
         // A loose pitch (wild pitch or passed ball) advances runners beyond the
@@ -343,7 +389,6 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
             }
             pitching.record_tainted(&advanced);
         }
-        let mut scorers = Vec::new();
         match (result, event) {
             ("HomeRun", _) => {
                 scorers.extend(before.into_iter().flatten());
@@ -391,7 +436,7 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
                 bases = [None, batter, before[0]];
             }
             (_, "TagUp") => {
-                if row.get::<_, bool>(26)? {
+                if row.get::<_, bool>(21)? {
                     let retired = (ruling.as_deref() == Some("Out")).then_some(target).flatten();
                     scorers.extend(before.into_iter().rev().flatten().filter(|id| {
                         !recorded_bases.contains(&Some(*id)) && Some(*id) != retired
@@ -458,7 +503,7 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
                 && !matches!(result, "WildPitch" | "BalkNoStop" | "BalkInterruptedDelivery")
                 && (!wild_ball_four || before.iter().all(Option::is_some))
             {
-                line.rbi += points.saturating_sub(runs_scored_on_error);
+                line.rbi += points.saturating_sub(runs_scored_on_error + steal_runs);
             }
         }
         if points > 0

@@ -321,11 +321,17 @@ cargo run --bin batting_personnel -- set-manager --id 1 --name "Manager Name" --
 Omit `--team-id` to keep the manager's team assignment. Omitting
 `--lineup-strategy` also preserves the current strategy.
 
-Use `--steal-policy` with `set-manager` to set the second-base steal policy
+Use `--steal-policy` with `set-manager` to set the steal policy
 to `hold`, `conservative`, `balanced`, or `aggressive`. Existing managers
 and unassigned teams use `balanced` by default. Omitting the option preserves
 an explicitly saved policy. The desktop Tactics screen describes the available
 policies, and the Teams screen shows the policy for the assigned manager.
+The policy covers single steals of second and third, and double steals from
+first and second or first and third. On a first-and-third double steal, the
+runner from third breaks as the catcher starts the throw. The defense contests one base,
+with a relay available to cover home. A partner's advance stands when one
+runner is caught, with stolen-base credit withheld. A run counts if it scores
+before a third out on a tag.
 
 
 ## Desktop GUI and management TUI

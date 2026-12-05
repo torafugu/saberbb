@@ -1,14 +1,15 @@
 use super::common_strategy::RunExpectancyTable;
 use crate::domain::random_provider::RandomProvider;
 use crate::domain::resolver::{
-    fielding_resolver::steal_defense_time, pitching_resolver::calculate_flight_time,
-    running_resolver::RunnersOnBase,
+    fielding_resolver::{steal_defense_time, steal_pitch_arrival_time},
+    pitching_resolver::calculate_flight_time,
+    running_resolver::{RunnersOnBase, steal_origin},
 };
 use crate::domain::shared::{
     player::{CatcherInfo, PitcherInfo},
     stadium::{Base, MOUND_DISTANCE},
 };
-use crate::domain::util::sigmoid;
+use crate::domain::util::{FIRST, SECOND, THIRD, sigmoid};
 use serde::{Deserialize, Serialize};
 
 // Nominal running times for a strong and a slow second-base steal candidate.
@@ -67,58 +68,176 @@ impl ManagerStealPolicy {
     }
 }
 
-/// A runner has committed before the pitch. The play still needs a live pitch
-/// without a batting or award outcome that supersedes the attempt.
-#[derive(Clone, Copy)]
-pub(crate) struct SecondBaseSteal {
-    pub(crate) jump_offset_seconds: f64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StealKind {
+    Second,
+    Third,
+    SecondAndThird,
+    SecondAndHome,
 }
 
-pub(crate) fn plan_second_base_steal(
+impl StealKind {
+    pub(crate) fn targets(self) -> [Option<Base>; 2] {
+        match self {
+            Self::Second => [Some(Base::Second), None],
+            Self::Third => [Some(Base::Third), None],
+            Self::SecondAndThird => [Some(Base::Third), Some(Base::Second)],
+            Self::SecondAndHome => [Some(Base::Home), Some(Base::Second)],
+        }
+    }
+
+    fn opportunity_scale(self) -> f64 {
+        // Extra attempts need a jump on a shorter throw, or a coordinated break
+        // by two runners. These scales leave the established second-base rate intact.
+        match self {
+            Self::Second => 1.0,
+            Self::Third => 0.30,
+            Self::SecondAndThird => 0.16,
+            Self::SecondAndHome => 0.075,
+        }
+    }
+}
+
+/// A commitment before the pitch, resolved only if the pitch permits a steal.
+#[derive(Clone, Copy)]
+pub(crate) struct StealAttempt {
+    pub(crate) kind: StealKind,
+    pub(crate) defended_base: Base,
+    pub(crate) jump_offsets_seconds: [f64; 2],
+}
+
+pub(crate) fn plan_steal(
     runners: &RunnersOnBase,
     outs: u8,
     policy: ManagerStealPolicy,
     pitcher: &PitcherInfo,
     catcher: &CatcherInfo,
     rng: &mut dyn RandomProvider,
-) -> Option<SecondBaseSteal> {
-    if policy == ManagerStealPolicy::Hold || runners.has_runner_on(Base::Second) {
+) -> Option<StealAttempt> {
+    if policy == ManagerStealPolicy::Hold {
         return None;
     }
-    let runner_time = runners
-        .steal_base_runner_time(Base::First, Base::Second)
-        .ok()?;
+    let mask = runners.base_mask();
+    let (single, double) = match mask {
+        FIRST => (StealKind::Second, None),
+        SECOND => (StealKind::Third, None),
+        m if m == (FIRST | SECOND) => (StealKind::Third, Some(StealKind::SecondAndThird)),
+        m if m == (FIRST | THIRD) => (StealKind::Second, Some(StealKind::SecondAndHome)),
+        _ => return None,
+    };
+    let hold = RunExpectancyTable::MLB_2021_2024.get(outs, mask)?;
     let flight_time = calculate_flight_time(pitcher.velocity, MOUND_DISTANCE - pitcher.extension);
-    let expected_defense = steal_defense_time(Base::Second, pitcher, catcher, flight_time);
-    let margin = expected_defense - runner_time;
-    if !margin.is_finite() {
+    let evaluate = |kind: StealKind| {
+        let targets = kind.targets();
+        let timing = |target| {
+            let run = runners
+                .steal_base_runner_time(steal_origin(target)?, target)
+                .ok()?;
+            let delay = if target == Base::Home {
+                steal_pitch_arrival_time(pitcher, flight_time)
+            } else {
+                0.0
+            };
+            (run + delay).is_finite().then_some((run, run + delay))
+        };
+        let lead = timing(targets[0]?)?;
+        let trail = targets[1].and_then(timing);
+        if targets[1].is_some() && trail.is_none() {
+            return None;
+        }
+        let quickness_time = trail.map_or(lead.0, |trail| lead.0.max(trail.0));
+        // The defense contests one base. It favors the throw with the lowest
+        // expected runs allowed, using the same safe/out timing model as the offense.
+        let defense = targets
+            .into_iter()
+            .zip([Some(lead), trail])
+            .filter_map(|(target, time)| {
+                let target = target?;
+                let defense_time = steal_defense_time(target, pitcher, catcher, flight_time);
+                let margin = defense_time - time?.1;
+                if !margin.is_finite() {
+                    return None;
+                }
+                let chance = sigmoid(margin / JUMP_TIMING_SCALE_SECONDS);
+                let score_before_out = if kind == StealKind::SecondAndHome && target == Base::Second
+                {
+                    sigmoid((defense_time - lead.1) / JUMP_TIMING_SCALE_SECONDS)
+                } else {
+                    0.0
+                };
+                let (safe, out) =
+                    steal_run_expectancies(kind, target, outs, mask, score_before_out)?;
+                Some((target, chance, safe, out))
+            })
+            .min_by(|a, b| {
+                let expected =
+                    |&(_, chance, safe, out): &(Base, f64, f64, f64)| out + chance * (safe - out);
+                expected(a).total_cmp(&expected(b))
+            })?;
+        let (defended_base, chance, safe, out) = defense;
+        if safe <= out || !chance.is_finite() {
+            return None;
+        }
+        let probability =
+            policy.start_probability(quickness_time, chance, (hold - out) / (safe - out))
+                * kind.opportunity_scale();
+        Some((kind, defended_base, probability))
+    };
+
+    let single = evaluate(single);
+    let double = double.and_then(evaluate);
+    if single.is_none() && double.is_none() {
         return None;
     }
-
-    // The estimate uses a reference delivery. The actual pitch and the sampled
-    // start timing are only known when the play is resolved.
-    let chance = sigmoid(margin / JUMP_TIMING_SCALE_SECONDS);
-    let break_even = second_base_break_even(outs, runners.base_mask())?;
-    if rng.random() >= policy.start_probability(runner_time, chance, break_even) {
-        return None;
+    // One draw per pitch, with disjoint ranges for the single and double steal.
+    let mut draw = rng.random();
+    for (kind, defended_base, probability) in [double, single].into_iter().flatten() {
+        if draw < probability {
+            let mut offsets = [0.0; 2];
+            for (offset, target) in offsets.iter_mut().zip(kind.targets()) {
+                if target.is_some() {
+                    let sample = rng.random();
+                    *offset = (JUMP_TIMING_SCALE_SECONDS * (sample / (1.0 - sample)).ln())
+                        .clamp(-MAX_JUMP_OFFSET_SECONDS, MAX_JUMP_OFFSET_SECONDS);
+                }
+            }
+            return Some(StealAttempt {
+                kind,
+                defended_base,
+                jump_offsets_seconds: offsets,
+            });
+        }
+        draw -= probability;
     }
-
-    // Sample the same logistic timing model used by the success estimate and cap extreme jumps.
-    let draw = rng.random();
-    let jump_offset_seconds = (JUMP_TIMING_SCALE_SECONDS * (draw / (1.0 - draw)).ln())
-        .clamp(-MAX_JUMP_OFFSET_SECONDS, MAX_JUMP_OFFSET_SECONDS);
-    Some(SecondBaseSteal {
-        jump_offset_seconds,
-    })
+    None
 }
 
-fn second_base_break_even(outs: u8, base_mask: u8) -> Option<f64> {
+fn steal_run_expectancies(
+    kind: StealKind,
+    defended_base: Base,
+    outs: u8,
+    mask: u8,
+    score_before_out: f64,
+) -> Option<(f64, f64)> {
     let re = RunExpectancyTable::MLB_2021_2024;
-    let hold = re.get(outs, base_mask)?;
-    let other_bases = base_mask & !0b001;
-    let safe = re.get(outs, other_bases | 0b010)?;
-    let out = re.get(outs + 1, other_bases).unwrap_or(0.0);
-    Some((hold - out) / (safe - out))
+    let (safe_mask, out_mask, safe_run, out_run) = match (kind, defended_base) {
+        (StealKind::Second, Base::Second) => (mask & !FIRST | SECOND, mask & !FIRST, 0.0, 0.0),
+        (StealKind::Third, Base::Third) => (mask & !SECOND | THIRD, mask & !SECOND, 0.0, 0.0),
+        (StealKind::SecondAndThird, Base::Second) => (SECOND | THIRD, THIRD, 0.0, 0.0),
+        (StealKind::SecondAndThird, Base::Third) => (SECOND | THIRD, SECOND, 0.0, 0.0),
+        (StealKind::SecondAndHome, Base::Second) => (
+            SECOND,
+            0,
+            1.0,
+            if outs < 2 { 1.0 } else { score_before_out },
+        ),
+        (StealKind::SecondAndHome, Base::Home) => (SECOND, SECOND, 1.0, 0.0),
+        _ => return None,
+    };
+    Some((
+        safe_run + re.get(outs, safe_mask)?,
+        out_run + re.get(outs + 1, out_mask).unwrap_or(0.0),
+    ))
 }
 
 #[cfg(test)]
@@ -130,8 +249,12 @@ mod tests {
 
     #[test]
     fn steal_threshold_uses_success_and_failure_states() {
-        assert!((second_base_break_even(0, 0b001).unwrap() - 0.63 / 0.87).abs() < 1e-12);
-        assert!((second_base_break_even(2, 0b001).unwrap() - 0.23 / 0.33).abs() < 1e-12);
+        let re = RunExpectancyTable::MLB_2021_2024;
+        for (outs, expected) in [(0, 0.63 / 0.87), (2, 0.23 / 0.33)] {
+            let (safe, out) =
+                steal_run_expectancies(StealKind::Second, Base::Second, outs, FIRST, 0.0).unwrap();
+            assert!(((re.get(outs, FIRST).unwrap() - out) / (safe - out) - expected).abs() < 1e-12);
+        }
     }
 
     #[test]
@@ -177,7 +300,7 @@ mod tests {
             reach_range: 0.0,
         });
         let plan = |runners: &RunnersOnBase, policy| {
-            plan_second_base_steal(
+            plan_steal(
                 runners,
                 0,
                 policy,
@@ -194,5 +317,48 @@ mod tests {
         runners.runner_2nd = None;
         runners.runner_1st.as_mut().unwrap().skills.speed = 5.0;
         assert!(plan(&runners, ManagerStealPolicy::Aggressive).is_none());
+    }
+
+    #[test]
+    fn opportunities_require_an_open_destination_and_home_requires_the_double_steal() {
+        use crate::domain::test_support::catcher_info;
+        let pitcher = pitcher_info();
+        let catcher = catcher_info();
+        let mut fast = active_runner(11);
+        fast.skills.speed = 11.0;
+        for (mask, expected) in [
+            (0, None),
+            (FIRST, Some(StealKind::Second)),
+            (SECOND, Some(StealKind::Third)),
+            (THIRD, None),
+            (FIRST | SECOND, Some(StealKind::SecondAndThird)),
+            (FIRST | THIRD, Some(StealKind::SecondAndHome)),
+            (SECOND | THIRD, None),
+            (FIRST | SECOND | THIRD, None),
+        ] {
+            let runners = RunnersOnBase {
+                runner_1st: (mask & FIRST != 0).then_some(fast),
+                runner_2nd: (mask & SECOND != 0).then_some(fast),
+                runner_3rd: (mask & THIRD != 0).then_some(fast),
+                ..Default::default()
+            };
+            let plan = |policy| {
+                plan_steal(
+                    &runners,
+                    1,
+                    policy,
+                    &pitcher,
+                    &catcher,
+                    &mut FixedRng::new(0.0),
+                )
+                .map(|attempt| attempt.kind)
+            };
+            assert_eq!(
+                plan(ManagerStealPolicy::Aggressive),
+                expected,
+                "mask={mask}"
+            );
+            assert_eq!(plan(ManagerStealPolicy::Hold), None);
+        }
     }
 }

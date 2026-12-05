@@ -27,10 +27,16 @@ fn fill(conn: &Connection, game: Option<u32>) -> Result<()> {
           SUM(b.result IN ('Single','Double','Triple','HomeRun','Strikeout','Out','FieldersChoice','ReachedOnError','DoublePlay')) AS ab
         FROM player_game_batting b JOIN count c ON c.game_id=b.game_id AND c.seq=b.count_seq
         WHERE ({batting}) GROUP BY b.game_id,c.inning_tb
+      ), steal_pitches AS (
+        SELECT r.game_id,r.count_seq,SUM(r.ruling='Safe') AS sb
+        FROM player_game_running r
+        WHERE ({running}) AND r.event='BaseSteal'
+        GROUP BY r.game_id,r.count_seq
+        HAVING SUM(r.ruling='Out')=0
       ), running AS (
-        SELECT r.game_id,c.inning_tb,SUM(r.event='BaseSteal' AND r.ruling='Safe') AS sb
-        FROM player_game_running r JOIN count c ON c.game_id=r.game_id AND c.seq=r.count_seq
-        WHERE ({running}) GROUP BY r.game_id,c.inning_tb
+        SELECT r.game_id,c.inning_tb,SUM(r.sb) AS sb
+        FROM steal_pitches r JOIN count c ON c.game_id=r.game_id AND c.seq=r.count_seq
+        GROUP BY r.game_id,c.inning_tb
       ), fielding AS (
         SELECT f.game_id,c.inning_tb,COUNT(*) AS errors
         FROM ({error_credits}) f JOIN count c ON c.game_id=f.game_id AND c.seq=f.count_seq
@@ -95,7 +101,7 @@ mod tests {
             INSERT INTO game VALUES(1,1,2,'2026-04-01',4,2),(2,2,1,'2026-04-02',3,1),(3,1,2,NULL,99,99),(4,1,2,'1900-01-01',99,99);
             INSERT INTO count VALUES(1,1,1,'Top',0),(1,2,1,'Top',1),(1,3,1,'Top',3),(1,4,1,'Bottom',1),(1,5,1,'Bottom',2),(2,1,1,'Top',3),(2,2,1,'Bottom',3);
             INSERT INTO player_game_batting VALUES(1,1,'Single'),(1,2,'HomeRun'),(1,3,'Strikeout'),(1,4,'Out'),(1,5,'Walk'),(2,1,'Double'),(2,2,'Out');
-            INSERT INTO player_game_running VALUES(1,1,'BaseSteal','Safe'),(1,1,'BaseSteal','Out'),(1,1,'TagUp','Safe'),(2,1,'BaseSteal','Safe');
+            INSERT INTO player_game_running VALUES(1,1,'BaseSteal','Safe'),(1,1,'BaseSteal','Out'),(1,1,'TagUp','Safe'),(1,2,'BaseSteal','Safe'),(1,2,'BaseSteal','Safe'),(2,1,'BaseSteal','Safe');
             INSERT INTO player_game_fielding VALUES(1,2,'Fumble'),(1,4,'Passed'),(2,1,NULL),(2,2,'None');").unwrap();
         ensure_schema(&conn).unwrap();conn
     }
@@ -105,7 +111,7 @@ mod tests {
         let row:(i64,i64,i64,i64,i64,i64,i64,i64,i64,i64,i64)=conn.query_row(
             "SELECT games,wins,losses,runs,runs_allowed,homeruns,steals,hits,at_bats,pitching_outs,errors FROM team_stat_totals WHERE team_id=1",[],
             |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?,r.get(9)?,r.get(10)?))).unwrap();
-        assert_eq!(row,(2,1,1,5,5,1,1,2,4,5,1));
+        assert_eq!(row,(2,1,1,5,5,1,2,2,4,5,1));
         assert_eq!(conn.query_row("SELECT COUNT(*) FROM game_team_stat_cache",[],|r|r.get::<_,i64>(0)).unwrap(),4);
         let home:(i64,i64,i64)=conn.query_row("SELECT steals,pitching_outs,errors FROM team_stat_totals WHERE team_id=2",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
         assert_eq!(home,(1,6,1));

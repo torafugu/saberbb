@@ -362,6 +362,7 @@ impl GameResult {
         count_seq: u16,
         catcher_id: i64,
         covering_fielder: &ActiveFielder,
+        relay_fielder: Option<&ActiveFielder>,
     ) {
         self.player_fieldings.push(PlayerGameFielding {
             count_seq,
@@ -370,8 +371,8 @@ impl GameResult {
             catch_diagnostics: None,
             catch_fielder_id: catcher_id,
             catch_fielder_position: Position::C,
-            cutoff_fielder_id: None,
-            cutoff_fielder_position: None,
+            cutoff_fielder_id: relay_fielder.map(|fielder| fielder.id),
+            cutoff_fielder_position: relay_fielder.map(|fielder| fielder.position),
             final_fielder_id: Some(covering_fielder.id),
             final_fielder_position: Some(covering_fielder.position),
             time_to_field: 0.0,
@@ -421,9 +422,14 @@ impl GameResult {
             None
         };
 
+        let seq = self
+            .player_runnings
+            .last()
+            .filter(|running| running.count_seq == count_seq)
+            .map_or(1, |running| running.seq + 1);
         let player_running = PlayerGameRunning {
             count_seq: count_seq,
-            seq: 1,
+            seq,
             defense_time: result.defense_time,
             runner_time: result.runner_time,
             throw_target_base: result.throw_target_base,
@@ -431,7 +437,7 @@ impl GameResult {
             event: RunningEvent::BaseSteal,
             play_type: PlayType::TouchPlay,
             ruling: result.ruling,
-            runs_scored: 0,
+            runs_scored: result.runs_scored(),
             runner_1st_id: runners.runner_id_on(Base::First),
             runner_2nd_id: runners.runner_id_on(Base::Second),
             runner_3rd_id: runners.runner_id_on(Base::Third),

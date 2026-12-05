@@ -9,7 +9,7 @@ use std::sync::Mutex;
 // Serialize cold backfills across repositories so switching tabs cannot start
 // another writer that times out while the first backfill is still running.
 static CACHE_BUILD: Mutex<()> = Mutex::new(());
-const CACHE_VERSION: u32 = 12;
+const CACHE_VERSION: u32 = 13;
 
 pub fn ensure_schema(conn:&Connection)->Result<()> {
     // Version 5 counted each touched half-inning as a full inning. Replace only derived tables.
@@ -277,6 +277,45 @@ mod tests {
             .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap();
         assert_eq!(totals, [(2, 0), (3, 1), (4, 1)]);
+    }
+
+    #[test]
+    fn double_steals_rebuild_both_runner_records_without_duplicating_batting_or_pitching() {
+        let conn = fixture();
+        conn.execute_batch(
+            "ALTER TABLE player_game_running ADD COLUMN runs_scored INTEGER NOT NULL DEFAULT 0;
+             DELETE FROM count WHERE game_id=1;
+             DELETE FROM player_game_batting WHERE game_id=1;
+             INSERT INTO count VALUES
+                 (1,1,1,'Top',0,0),(1,2,1,'Top',0,0),(1,3,1,'Top',1,1),
+                 (1,4,1,'Top',0,1),(1,5,1,'Top',0,2);
+             INSERT INTO player_game_batting VALUES
+                 (1,1,11,10,'Triple'),(1,2,12,10,'Walk'),(1,3,13,10,'Strikeout'),
+                 (1,4,14,10,'Walk'),(1,5,15,10,'Take');
+             INSERT INTO player_game_running VALUES
+                 (1,3,1,'BaseSteal','Safe',12,NULL,12,NULL,0),
+                 (1,3,2,'BaseSteal','Safe',11,NULL,12,NULL,1),
+                 (1,5,1,'BaseSteal','Safe',14,NULL,14,NULL,0),
+                 (1,5,2,'BaseSteal','Out',12,NULL,14,NULL,0);",
+        ).unwrap();
+        rebuild_in_transaction(&conn).unwrap();
+
+        let batting = |player| conn.query_row(
+            "SELECT pa,sb,cs,runs,rbi FROM game_batting_stat_cache WHERE game_id=1 AND player_id=?1",
+            [player],
+            |row| Ok((row.get::<_, u32>(0)?, row.get::<_, u32>(1)?, row.get::<_, u32>(2)?,
+                      row.get::<_, u32>(3)?, row.get::<_, u32>(4)?)),
+        ).unwrap();
+        assert_eq!(batting(11), (1, 1, 0, 1, 0));
+        assert_eq!(batting(12), (1, 1, 1, 0, 0));
+        assert_eq!(batting(13), (1, 0, 0, 0, 0));
+        assert_eq!(batting(14), (1, 0, 0, 0, 0));
+        let pitching = conn.query_row(
+            "SELECT outs,so,runs FROM game_pitching_stat_cache WHERE game_id=1 AND player_id=10",
+            [],
+            |row| Ok((row.get::<_, u32>(0)?, row.get::<_, u32>(1)?, row.get::<_, u32>(2)?)),
+        ).unwrap();
+        assert_eq!(pitching, (2, 1, 1));
     }
 
     #[test]
