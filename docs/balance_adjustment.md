@@ -606,6 +606,29 @@ with and without exit-speed bands, and reports coverage when a launch is
 unknown or lacks a league comparison. Home runs are outside this diagnostic's
 balls-in-play denominator.
 
+### Fielding hard liners to center
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 73,101,20261204 --single-profile-batter-ids 521 --center-liner-fielding > center_liner_fielding_2026.json
+```
+
+Use the same `SABERBB_DB` and seeds as the singles profile. The extra report
+selects the existing liner cell with exit speed in [45, 50) m/s and absolute
+launch direction below 15°. It groups outcomes for the league, the selected
+batters, and the league excluding each selected batter. Compare `Single` and
+`Out` for launch angle, projected first ground contact, airborne opportunity,
+and recorded interception. Other outcomes stay in the report to reconcile the
+full cell. The pooled report includes individual plays for selected batters.
+
+The projected landing uses the unfielded trajectory, including on caught balls.
+The best net airborne margin uses the reconstructed flight already evaluated
+by the fielding resolver at 10 ms intervals. It subtracts the outfielder's
+reaction and travel time and their required margin from the time of a sample
+within reach height before first ground or fence contact. The opportunity
+summary distinguishes the time and height checks from the ordinary lane and
+distance filters. A viable sample is a diagnostic estimate. The separately
+recorded interception shows what the game actually selected.
+
 To investigate a specific outlier, select the displayed PA and HR or supply
 `--batter-id ID`. Omit `--season` when matching the career batting screen.
 
