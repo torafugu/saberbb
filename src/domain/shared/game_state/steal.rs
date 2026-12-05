@@ -52,7 +52,12 @@ impl GameState {
                 0.0
             };
             let tag_time = (target == defense.throw_target_base).then_some(defense.defense_time);
-            results.push(runners.steal_result(target, tag_time, offset + delay)?);
+            results.push(runners.steal_result(
+                target,
+                tag_time,
+                offset + delay,
+                pitcher.throw_side,
+            )?);
         }
         // The tag is a time play. Crossing home only counts before the third
         // out. At equal times resolve the out first.
