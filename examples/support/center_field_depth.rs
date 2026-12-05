@@ -18,8 +18,12 @@ const DEPTH_EDGES_M: &[f64] = &[60.0, 70.0, 80.0, 90.0, 100.0, 110.0];
 
 fn verified_play(
     play: &CenterFieldDepthPlay,
+    recorded_result: BattingResult,
 ) -> Result<(LiftOutcome, [LiftOutcome; TRIAL_COUNT]), String> {
     let observed = play.observed.map_err(|error| format!("live:{error}"))?;
+    if observed.batting != recorded_result {
+        return Err("recorded_result_mismatch".into());
+    }
     let control = play.control.map_err(|error| format!("control:{error}"))?;
     if control != observed {
         return Err("control_reproduction_mismatch".into());
@@ -46,8 +50,13 @@ struct Profile {
 }
 
 impl Profile {
-    fn observe(&mut self, play: &CenterFieldDepthPlay, center_hard_liner: bool) {
-        let pair = verified_play(play);
+    fn observe(
+        &mut self,
+        play: &CenterFieldDepthPlay,
+        recorded_result: BattingResult,
+        center_hard_liner: bool,
+    ) {
+        let pair = verified_play(play, recorded_result);
         let status = pair.as_ref().map_or_else(|err| err.as_str(), |_| "paired");
         *self.statuses.entry(status.into()).or_default() += 1;
         if center_hard_liner {
@@ -121,22 +130,21 @@ impl Audit {
     }
 
     pub(super) fn observe(&mut self, plays: &[CenterFieldDepthPlay], result: &GameResult) {
-        let center_liners: BTreeSet<_> = result
+        // A provisional batted ball can be removed when the game enforces a balk.
+        let recorded: BTreeMap<_, _> = result
             .player_battings
             .iter()
-            .filter(|batting| is_center_hard_liner(batting))
-            .map(|batting| batting.count_seq)
+            .filter(|batting| is_bip(batting.result) || batting.result == BattingResult::HomeRun)
+            .map(|batting| ((batting.count_seq, batting.batter_id), batting))
             .collect();
         for play in plays {
-            if play.observed.is_ok_and(|outcome| {
-                !is_bip(outcome.batting) && outcome.batting != BattingResult::HomeRun
-            }) {
+            let Some(batting) = recorded.get(&(play.count_seq, play.batter_id)) else {
                 continue;
-            }
-            let center_hard_liner = center_liners.contains(&play.count_seq);
-            self.league.observe(play, center_hard_liner);
+            };
+            let center_hard_liner = is_center_hard_liner(batting);
+            self.league.observe(play, batting.result, center_hard_liner);
             if let Some(batter) = self.batters.get_mut(&play.batter_id) {
-                batter.observe(play, center_hard_liner);
+                batter.observe(play, batting.result, center_hard_liner);
             }
         }
     }
@@ -187,13 +195,13 @@ mod tests {
             alternatives: [Ok(out), Ok(out)],
         };
         let mut profile = Profile::default();
-        profile.observe(&play, true);
+        profile.observe(&play, BattingResult::Single, true);
         play.observed = Ok(out);
         play.control = Ok(out);
         play.alternatives = [Ok(out), Ok(double)];
-        profile.observe(&play, false);
+        profile.observe(&play, BattingResult::Out, false);
         play.control = Ok(single);
-        profile.observe(&play, true);
+        profile.observe(&play, BattingResult::Out, true);
 
         let report = profile.report();
         assert_eq!(report["statuses"]["control_reproduction_mismatch"], 1);
@@ -207,5 +215,40 @@ mod tests {
             report["overall"]["trials"]["-6"]["batting_result_transitions"]["Out"]["Double"],
             1
         );
+    }
+
+    #[test]
+    fn a_balk_replacing_the_contact_keeps_it_out_of_the_report() {
+        use saberbb::domain::shared::game_stats::PlayerGameBattingMetrics;
+
+        let ball = BattedBall::default();
+        let out = LiftOutcome {
+            batting: BattingResult::Out,
+            air_catch: true,
+            outfield_air_catch: true,
+        };
+        let mut result = GameResult::new(1, chrono::NaiveDate::default(), &[], &[]);
+        result.add_player_batting(
+            1,
+            10,
+            521,
+            PlayerGameBattingMetrics::default(),
+            ball,
+            None,
+            BattingResult::BalkNoStop,
+        );
+        let mut audit = Audit::new(&BTreeSet::from([521]));
+        audit.observe(
+            &[CenterFieldDepthPlay {
+                count_seq: 1,
+                batter_id: 521,
+                ball,
+                control: Ok(out),
+                observed: Ok(out),
+                alternatives: [Ok(out), Ok(out)],
+            }],
+            &result,
+        );
+        assert_eq!(audit.report()["league"]["statuses"], json!({}));
     }
 }
