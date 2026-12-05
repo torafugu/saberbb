@@ -300,7 +300,15 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     h.save(output,"management")?;
     h.click("language-en-US").await?;
     h.save(output,"management-english")?;
-    anyhow::ensure!(h.html().contains("Generate players"),"management English translation missing");
+    h.click("management-generate").await?;
+    anyhow::ensure!(
+        h.html().contains("Generate players")
+            && h.html().contains("id=\"manage-generate-amount\"")
+            && !h.html().contains("id=\"manage-schedule-amount\""),
+        "management English translation or one-function-per-tab layout missing"
+    );
+    h.save(output,"management-generate-english")?;
+    h.click("management-schedule").await?;
     h.click("nav-7").await?;
     let batting = h.html();
     anyhow::ensure!(
@@ -394,9 +402,11 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(h.html().contains("1〜255の整数"),"invalid season count was not rejected");
     h.input("manage-schedule-amount","input","1").await?;
     // Error recovery before any schedules exist.
+    h.click("management-process").await?;
     h.click("manage-process-run").await?;
     anyhow::ensure!(h.html().contains("処理に失敗しました"),"unscheduled processing should show a recoverable error");
     h.save(output,"management-error")?;
+    h.click("management-generate").await?;
     h.input("manage-generate-amount","input","0").await?;
     h.click("manage-generate-run").await?;
     anyhow::ensure!(count("player_info")? == 0 && count("team_manager")? > 0,"generate 0 did not fill only manager vacancies");
@@ -404,10 +414,12 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     h.input("manage-generate-amount","input","600").await?;
     h.click("manage-generate-run").await?;
     anyhow::ensure!(count("player_info")? == 600 && count("manager")? == managers,"generation duplicated managers or lost players");
+    h.click("management-schedule").await?;
     h.click("manage-schedule-run").await?;
     anyhow::ensure!(count("game")? > 0,"GUI scheduling did not save games");
     // Dispatch a second click and navigate before the worker completes. The root
     // controller must reject duplicates and keep working after the form unmounts.
+    h.click("management-process").await?;
     h.event("manage-process-run","click",EventData::Mouse(SerializedMouseData::default()))?;
     h.event("manage-process-run","click",EventData::Mouse(SerializedMouseData::default()))?;
     let edits=h.dom.render_immediate_to_vec();h.apply(edits);
@@ -424,6 +436,7 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(h.html().contains("game-card"),"completed games did not appear after automatic refresh");
     h.click("nav-6").await?;
     anyhow::ensure!(h.html().contains("完了しました"),"task result did not survive navigation");
+    h.click("management-analyze").await?;
     h.click("manage-analyze-run").await?;
     anyhow::ensure!(count("player_game_contact_state")? > 0,"analysis processing did not record diagnostics");
     h.save(output,"management-complete")?;

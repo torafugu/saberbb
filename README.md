@@ -422,7 +422,8 @@ an existing database before opening the GUI, close other writers and run
 
 ### GUI management
 
-Open **管理 / Management** in the sidebar to run the same four operations as the TUI:
+Open **管理 / Management** in the sidebar to run the same four operations as the TUI.
+The operations are split into four tabs, and each tab shows only its own form:
 
 | Operation | Count | Behavior |
 | --- | --- | --- |

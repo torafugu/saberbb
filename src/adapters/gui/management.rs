@@ -27,6 +27,9 @@ impl Operation {
     }
     fn max(self) -> u16 { if self == Self::Schedule { 255 } else { u16::MAX } }
     fn min(self) -> u16 { if self == Self::Generate { 0 } else { 1 } }
+    fn index(self) -> usize {
+        match self { Self::Schedule => 0, Self::Generate => 1, Self::Process => 2, Self::Analyze => 3 }
+    }
     fn parse(self, value: &str) -> Option<u16> {
         value.parse::<u16>().ok().filter(|n| *n >= self.min() && *n <= self.max())
     }
@@ -100,6 +103,13 @@ pub(super) fn provide_controller(mut refresh: Signal<u32>) {
 pub(super) fn Management() -> Element {
     let controller = use_context::<Controller>();
     let job = controller.state.read().clone();
+    let mut tab = use_signal(|| Operation::Schedule);
+    let amounts = [
+        use_signal(|| "1".to_string()),
+        use_signal(|| "100".to_string()),
+        use_signal(|| "1".to_string()),
+        use_signal(|| "1".to_string()),
+    ];
     rsx! {
         p {class:"muted", {tr("リーグ全体が対象です。各処理の完了後に試合結果・成績・選手一覧を自動更新します。")}}
         if let Some(operation) = job.operation {
@@ -118,15 +128,23 @@ pub(super) fn Management() -> Element {
                 }
             }
         }
-        div {class:"management-grid",
-            for operation in Operation::ALL { OperationCard {operation,busy:job.busy} }
+        div {class:"tabs", role:"group", aria_label:tr("管理処理の種別"),
+            for operation in Operation::ALL {
+                button {
+                    id: format!("management-{}", operation.id()),
+                    class: if tab() == operation { "active" } else { "" },
+                    aria_pressed: tab() == operation,
+                    onclick: move |_| tab.set(operation),
+                    {tr(operation.title())}
+                }
+            }
         }
+        OperationCard {operation:tab(),amount:amounts[tab().index()],busy:job.busy}
     }
 }
 
 #[component]
-fn OperationCard(operation: Operation, busy: bool) -> Element {
-    let mut amount = use_signal(|| if operation == Operation::Generate {"100".to_string()} else {"1".to_string()});
+fn OperationCard(operation: Operation, mut amount: Signal<String>, busy: bool) -> Element {
     let controller = use_context::<Controller>();
     let valid = operation.parse(&amount());
     let id = operation.id();
