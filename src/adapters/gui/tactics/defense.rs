@@ -13,6 +13,10 @@ pub(super) fn Defense() -> Element {
     let [shallow, shallower] = CENTER_FIELD_DEPTH_DELTAS_M.map(i8::abs);
     let formations = vec![
         (
+            "一塁走者を押さえる",
+            tr("一塁に走者がいて二塁が空いていると、一塁手は一塁ベースの近くに寄ります。一塁手と二塁手の間が広がります。"),
+        ),
+        (
             "二遊間を二塁寄りに",
             bilingual(
                 format!(
@@ -92,7 +96,7 @@ pub(super) fn Defense() -> Element {
         RuleTable {
             title: "監督レベルの守備配置",
             column_labels: ["配置", "内容"],
-            note: "通常試合では各ポジションの標準配置を使います。以下の配置は比較実験で試せます。",
+            note: "通常試合では一塁走者を押さえる配置を自動で使います。ほかの配置は比較実験で試せます。",
             rows: formations,
         }
         TacticTable {

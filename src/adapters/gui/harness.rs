@@ -366,6 +366,7 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(
         defense.contains(">Defense</button>")
             && defense.contains("Manager-level defensive positioning")
+            && defense.contains("Hold the runner at first")
             && defense.contains("available in diagnostic comparisons")
             && defense.contains("Manager runner awareness policies")
             && defense.contains("No pitchouts")

@@ -895,6 +895,15 @@ impl GameState {
         } else {
             self.away_lineup.fielders()
         };
+        let runners = &self.inning_state.runners;
+        if runners.runner_1st.is_some()
+            && runners.runner_2nd.is_none()
+            && let Some(first_baseman) = fielders.iter_mut().find(|f| f.position == Position::FB)
+        {
+            let first = Base::First.polar_position();
+            // Stand about one meter inside the foul line, within reach of the bag.
+            first_baseman.polar_position = PolarPosition::new(first.distance, first.angle - 2.0);
+        }
         let depth_offset_m = self.current_outfield_depth_offset_m();
         let center_depth_offset_m = self.center_field_depth_offset_m
             + self.inning_state.active_batter.as_ref()
@@ -3634,6 +3643,47 @@ mod tests {
         assert_eq!(game.current_pitcher()?.id, 1);
 
         Ok(())
+    }
+
+    #[test]
+    fn first_baseman_holds_the_runner_when_second_is_open() {
+        let mut game = game_state();
+        for half in [TB::Top, TB::Bottom] {
+            game.inning_tb = half;
+            game.inning_state.runners = RunnersOnBase::default();
+            let standard = game.current_fielders();
+            let second_baseman = standard
+                .iter()
+                .find(|fielder| fielder.position == Position::SB)
+                .unwrap();
+            for mask in 0..8 {
+                game.inning_state.runners.runner_1st = (mask & 1 != 0).then(|| runner(10));
+                game.inning_state.runners.runner_2nd = (mask & 2 != 0).then(|| runner(20));
+                game.inning_state.runners.runner_3rd = (mask & 4 != 0).then(|| runner(30));
+                let actual = game.current_fielders();
+                assert_eq!(actual.len(), standard.len());
+                for (fielder, usual) in actual.iter().zip(&standard) {
+                    if matches!(mask, 1 | 5) && usual.position == Position::FB {
+                        let first = Base::First.polar_position();
+                        let shifted = fielder.polar_position;
+                        assert!(calculate_polar_distance(&shifted, &first) < 1.0);
+                        assert!(shifted.angle > usual.angle() && shifted.angle < first.angle);
+                        assert!(shifted.distance < usual.distance());
+                        assert!(
+                            calculate_polar_distance(&shifted, &second_baseman.polar_position)
+                                > calculate_polar_distance(
+                                    &usual.polar_position,
+                                    &second_baseman.polar_position,
+                                )
+                        );
+                    } else {
+                        assert_eq!(fielder, usual);
+                    }
+                }
+                let replay = game.swing_replay_state(game.rng.fork().unwrap());
+                assert_eq!(replay.current_fielders(), actual);
+            }
+        }
     }
 
     #[test]
