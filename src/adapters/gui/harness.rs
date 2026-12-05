@@ -304,7 +304,8 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(
         h.html().contains("Generate players")
             && h.html().contains("id=\"manage-generate-amount\"")
-            && !h.html().contains("id=\"manage-schedule-amount\""),
+            && !h.html().contains("id=\"manage-schedule-amount\"")
+            && !h.html().contains("id=\"management-analyze\""),
         "management English translation or one-function-per-tab layout missing"
     );
     h.save(output,"management-generate-english")?;
@@ -436,9 +437,10 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(h.html().contains("game-card"),"completed games did not appear after automatic refresh");
     h.click("nav-6").await?;
     anyhow::ensure!(h.html().contains("完了しました"),"task result did not survive navigation");
-    h.click("management-analyze").await?;
-    h.click("manage-analyze-run").await?;
-    anyhow::ensure!(count("player_game_contact_state")? > 0,"analysis processing did not record diagnostics");
+    h.click("management-process").await?;
+    h.input("manage-process-diagnostics","change","true").await?;
+    h.click("manage-process-run").await?;
+    anyhow::ensure!(count("player_game_contact_state")? > 0,"processing with diagnostics did not record contact diagnostics");
     h.save(output,"management-complete")?;
     h.click("nav-2").await?;
     anyhow::ensure!(h.html().contains("打点") && !h.html().contains("読み込みできませんでした"),"batting stats not available after GUI processing");

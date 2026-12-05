@@ -422,15 +422,14 @@ an existing database before opening the GUI, close other writers and run
 
 ### GUI management
 
-Open **管理 / Management** in the sidebar to run the same four operations as the TUI.
-The operations are split into four tabs, and each tab shows only its own form:
+Open **管理 / Management** in the sidebar to run the management operations.
+The operations are split into three tabs, and each tab shows only its own form:
 
 | Operation | Count | Behavior |
 | --- | --- | --- |
-| Create schedule | 1–255 seasons | Add future season schedules |
 | Generate players & managers | 0–65535 players | Distribute players and fill vacant manager positions; 0 fills managers only |
-| Process games | 1–65535 rounds | Simulate scheduled games without detailed contact diagnostics |
-| Process with diagnostics | 1–65535 rounds | Simulate games and save detailed contact diagnostics |
+| Create schedule | 1–255 seasons | Add future season schedules |
+| Process games | 1–65535 rounds | Simulate scheduled games; enable **With diagnostics** to save detailed contact diagnostics |
 
 Progress is reported after each saved player, season, or completed round. Only one
 management job runs at a time in the GUI. Keep the app open until it finishes; page

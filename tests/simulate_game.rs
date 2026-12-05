@@ -204,12 +204,16 @@ fn test_through_half_inning() -> Result<(), GameError> {
 
                 // TODO: stolen base tunrned into hit-and-run case
                 let mut steal_attempt_rng = RealRng::new();
-                if inning_state.can_steal_base(&mut steal_attempt_rng) {
+                if inning_state.runners.has_runner_on(Base::First)
+                    && !inning_state.runners.has_runner_on(Base::Second)
+                    && steal_attempt_rng.random() < 0.3
+                {
                     let mut steal_defense_rng = RealRng::new();
                     let steal_defense_play_result = evaluate_base_stealing(
                         Base::Second,
                         &pitcher,
                         &catcher,
+                        pitched_ball.flight_time,
                         &mut steal_defense_rng,
                     );
 
@@ -217,7 +221,7 @@ fn test_through_half_inning() -> Result<(), GameError> {
 
                     let steal_runner_advance_result = inning_state
                         .runners
-                        .after_base_stealing(steal_defense_play_result)?;
+                        .after_base_stealing(steal_defense_play_result, 0.0)?;
 
                     println!("{:#?}", steal_runner_advance_result);
 
@@ -437,15 +441,19 @@ fn test_inning_base_steal_deterministically() -> Result<(), GameError> {
     let mut inning_state = InningState::new();
     inning_state.runners.runner_1st = Some(runner_on_first);
 
-    let mut steal_attempt_rng = FixedRng::new(0.1);
-    assert!(inning_state.can_steal_base(&mut steal_attempt_rng));
+    assert!(inning_state.runners.has_runner_on(Base::First));
 
     let mut steal_defense_rng = FixedRng::new(0.1);
-    let steal_defense_play_result =
-        evaluate_base_stealing(Base::Second, &pitcher, &catcher, &mut steal_defense_rng);
+    let steal_defense_play_result = evaluate_base_stealing(
+        Base::Second,
+        &pitcher,
+        &catcher,
+        0.42,
+        &mut steal_defense_rng,
+    );
     let steal_runner_advance_result = inning_state
         .runners
-        .after_base_stealing(steal_defense_play_result)?;
+        .after_base_stealing(steal_defense_play_result, 0.0)?;
 
     assert_eq!(steal_runner_advance_result.ruling, Ruling::Safe);
     assert!(inning_state.runners.runner_1st.is_none());

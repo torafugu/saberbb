@@ -4,22 +4,21 @@ use dioxus::prelude::*;
 use futures::StreamExt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Operation { Schedule, Generate, Process, Analyze }
+enum Operation { Schedule, Generate, Process }
 
 impl Operation {
-    const ALL: [Self; 4] = [Self::Schedule, Self::Generate, Self::Process, Self::Analyze];
+    const ALL: [Self; 3] = [Self::Generate, Self::Schedule, Self::Process];
     fn id(self) -> &'static str {
-        match self { Self::Schedule => "schedule", Self::Generate => "generate", Self::Process => "process", Self::Analyze => "analyze" }
+        match self { Self::Schedule => "schedule", Self::Generate => "generate", Self::Process => "process" }
     }
     fn title(self) -> &'static str {
-        match self { Self::Schedule => "スケジュール作成", Self::Generate => "選手・監督作成", Self::Process => "試合進行", Self::Analyze => "分析用の試合進行" }
+        match self { Self::Schedule => "スケジュール作成", Self::Generate => "選手・監督作成", Self::Process => "試合進行" }
     }
     fn description(self) -> &'static str {
         match self {
             Self::Schedule => "指定年数分のシーズン日程を追加します。",
             Self::Generate => "選手を作成してチームに分配し、監督がいないチームに監督を配置します。0人で監督のみ補充できます。",
-            Self::Process => "スケジュール済みの試合を進めます。詳細な接触診断データは記録しません。",
-            Self::Analyze => "試合を進め、詳細な接触診断データを記録します。データ容量が増えます。",
+            Self::Process => "スケジュール済みの試合を進めます。「診断付き」を選ぶと詳細な接触診断データを記録します。データ容量が増えます。",
         }
     }
     fn unit(self) -> &'static str {
@@ -28,16 +27,16 @@ impl Operation {
     fn max(self) -> u16 { if self == Self::Schedule { 255 } else { u16::MAX } }
     fn min(self) -> u16 { if self == Self::Generate { 0 } else { 1 } }
     fn index(self) -> usize {
-        match self { Self::Schedule => 0, Self::Generate => 1, Self::Process => 2, Self::Analyze => 3 }
+        match self { Self::Generate => 0, Self::Schedule => 1, Self::Process => 2 }
     }
     fn parse(self, value: &str) -> Option<u16> {
         value.parse::<u16>().ok().filter(|n| *n >= self.min() && *n <= self.max())
     }
-    fn execute(self, amount: u16, progress: impl FnMut(u16)) -> anyhow::Result<Option<management::GenerationReport>> {
+    fn execute(self, amount: u16, diagnostics: bool, progress: impl FnMut(u16)) -> anyhow::Result<Option<management::GenerationReport>> {
         match self {
             Self::Schedule => management::schedule_seasons_with_progress(amount as u8, progress)?,
             Self::Generate => return management::generate_characters_with_progress(amount, progress).map(Some),
-            Self::Process | Self::Analyze => management::process_rounds_with_progress(amount, self == Self::Analyze, progress)?,
+            Self::Process => management::process_rounds_with_progress(amount, diagnostics, progress)?,
         }
         Ok(None)
     }
@@ -55,14 +54,14 @@ pub(super) struct JobState {
 #[derive(Clone, Copy)]
 pub(super) struct Controller {
     pub state: Signal<JobState>,
-    worker: Coroutine<(Operation, u16)>,
+    worker: Coroutine<(Operation, u16, bool)>,
 }
 
 impl Controller {
-    fn submit(mut self, operation: Operation, amount: u16) {
+    fn submit(mut self, operation: Operation, amount: u16, diagnostics: bool) {
         if self.state.peek().busy { return; }
         self.state.set(JobState { busy: true, operation: Some(operation), amount, ..Default::default() });
-        self.worker.send((operation, amount));
+        self.worker.send((operation, amount, diagnostics));
     }
 }
 
@@ -70,11 +69,11 @@ impl Controller {
 // job, lose its status, or allow a second writer while spawn_blocking continues.
 pub(super) fn provide_controller(mut refresh: Signal<u32>) {
     let mut state = use_signal(JobState::default);
-    let worker = use_coroutine(move |mut requests: UnboundedReceiver<(Operation, u16)>| async move {
-        while let Some((operation, amount)) = requests.next().await {
+    let worker = use_coroutine(move |mut requests: UnboundedReceiver<(Operation, u16, bool)>| async move {
+        while let Some((operation, amount, diagnostics)) = requests.next().await {
             let (progress, mut updates) = tokio::sync::mpsc::unbounded_channel();
             let mut work = tokio::task::spawn_blocking(move || {
-                operation.execute(amount, |n| { let _ = progress.send(n); })
+                operation.execute(amount, diagnostics, |n| { let _ = progress.send(n); })
             });
             let result = loop {
                 tokio::select! {
@@ -103,9 +102,9 @@ pub(super) fn provide_controller(mut refresh: Signal<u32>) {
 pub(super) fn Management() -> Element {
     let controller = use_context::<Controller>();
     let job = controller.state.read().clone();
-    let mut tab = use_signal(|| Operation::Schedule);
+    let mut tab = use_signal(|| Operation::Generate);
+    let diagnostics = use_signal(|| false);
     let amounts = [
-        use_signal(|| "1".to_string()),
         use_signal(|| "100".to_string()),
         use_signal(|| "1".to_string()),
         use_signal(|| "1".to_string()),
@@ -139,12 +138,12 @@ pub(super) fn Management() -> Element {
                 }
             }
         }
-        OperationCard {operation:tab(),amount:amounts[tab().index()],busy:job.busy}
+        OperationCard {operation:tab(),amount:amounts[tab().index()],diagnostics,busy:job.busy}
     }
 }
 
 #[component]
-fn OperationCard(operation: Operation, mut amount: Signal<String>, busy: bool) -> Element {
+fn OperationCard(operation: Operation, mut amount: Signal<String>, mut diagnostics: Signal<bool>, busy: bool) -> Element {
     let controller = use_context::<Controller>();
     let valid = operation.parse(&amount());
     let id = operation.id();
@@ -156,8 +155,15 @@ fn OperationCard(operation: Operation, mut amount: Signal<String>, busy: bool) -
             input {id:format!("manage-{id}-amount"),r#type:"number",min:operation.min().to_string(),max:operation.max().to_string(),step:"1",value:amount,disabled:busy,
                 oninput:move |event|amount.set(event.value())}
             if valid.is_none() {p {class:"validation",role:"alert",{bilingual(format!("{}〜{}の整数を入力してください。",operation.min(),operation.max()),format!("Enter a whole number from {} to {}.",operation.min(),operation.max()))}}}
+            if operation == Operation::Process {
+                label {class:"diagnostics-option",r#for:format!("manage-{id}-diagnostics"),
+                    input {id:format!("manage-{id}-diagnostics"),r#type:"checkbox",checked:diagnostics(),disabled:busy,
+                        onchange:move |event| diagnostics.set(event.checked())}
+                    {tr("診断付き")}
+                }
+            }
             button {id:format!("manage-{id}-run"),class:"primary",disabled:busy || valid.is_none(),
-                onclick:move |_| { if let Some(n)=operation.parse(&amount()) { controller.submit(operation,n); } },
+                onclick:move |_| { if let Some(n)=operation.parse(&amount()) { controller.submit(operation,n,diagnostics()); } },
                 {tr("実行")}}
         }
     }
@@ -167,6 +173,10 @@ fn OperationCard(operation: Operation, mut amount: Signal<String>, busy: bool) -
 mod tests {
     use super::*;
     #[test]
+    fn tabs_follow_management_workflow_order() {
+        assert_eq!(Operation::ALL.map(Operation::id), ["generate", "schedule", "process"]);
+    }
+    #[test]
     fn counts_match_tui_limits_and_reject_fractional_or_invalid_values() {
         assert_eq!(Operation::Generate.parse("0"), Some(0));
         assert_eq!(Operation::Schedule.parse("255"), Some(255));
@@ -174,6 +184,6 @@ mod tests {
         for operation in Operation::ALL {
             for invalid in ["", "-1", "1.5", "65536", "abc"] { assert_eq!(operation.parse(invalid), None); }
         }
-        for operation in [Operation::Schedule, Operation::Process, Operation::Analyze] {assert_eq!(operation.parse("0"), None);}
+        for operation in [Operation::Schedule, Operation::Process] {assert_eq!(operation.parse("0"), None);}
     }
 }
