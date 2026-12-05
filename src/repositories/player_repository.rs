@@ -195,7 +195,7 @@ impl PlayerRepository for SqlPlayerRepository {
                                                 player_id, speed, lead_distance, start_reaction
                                                 ) VALUES (
                                                 ?1, ?2, ?3, ?4)";
-        self.db_client.execute_tx(
+        let inserted = self.db_client.execute_tx(
             tx,
             insert_running_skills_sql,
             params![
@@ -204,7 +204,15 @@ impl PlayerRepository for SqlPlayerRepository {
                 running_skills.lead_distance,
                 running_skills.start_reaction,
             ],
-        )
+        )?;
+        if !running_skills.extra_base_tendency.is_balanced() {
+            super::batting_personnel_repository::update_runner_tendency(
+                tx,
+                player_id,
+                running_skills.extra_base_tendency,
+            )?;
+        }
+        Ok(inserted)
     }
 
     #[tracing::instrument(skip(self, tx, defense_skills), fields(player_id = %player_id), err)]
@@ -854,6 +862,7 @@ mod tests {
                     consistency: 0.03,
                 }),
                 running: RunningSkills {
+                    extra_base_tendency: Default::default(),
                     speed: 7.1,
                     lead_distance: 2.2,
                     start_reaction: 0.3,

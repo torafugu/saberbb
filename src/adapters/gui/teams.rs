@@ -1,9 +1,16 @@
-use super::locale::{tr,bilingual,lineup_strategy_name,steal_policy_name,pitchout_policy_name};
-use dioxus::prelude::*;
+use super::locale::{
+    bilingual, extra_base_tendency_name, lineup_strategy_name, pitchout_policy_name,
+    steal_policy_name, tr,
+};
+use super::{
+    blocking,
+    game::GamePanel,
+    tables::{DataTable, ErrorPanel},
+};
 use crate::application::viewing::{self, TableData};
 use crate::domain::shared::player::Player;
 use chrono::{Datelike, Local, Months, NaiveDate};
-use super::{blocking, tables::{DataTable, ErrorPanel}, game::GamePanel};
+use dioxus::prelude::*;
 
 #[component]
 pub(super) fn Teams(team:u16, refresh:u32) -> Element {
@@ -34,6 +41,7 @@ pub(super) fn Teams(team:u16, refresh:u32) -> Element {
                             span {" / {m.batting_policy:?}"}
                             span {{format!(" / {}: {}", tr("先発起用"), tr(lineup_strategy_name(m.lineup_strategy)))}}
                             span {{format!(" / {}: {}", tr("盗塁方針"), tr(steal_policy_name(m.steal_policy)))}}
+                            span {{format!(" / {}: {}", tr("追加進塁方針"), tr(extra_base_tendency_name(m.extra_base_policy)))}}
                             span {{format!(" / {}: {}", tr("走塁警戒"), tr(pitchout_policy_name(m.pitchout_policy)))}}
                         }
                         else {{tr("監督未配置（管理画面の選手・監督作成で補充できます）")}}
@@ -75,6 +83,13 @@ fn player_tables(player:&Player)->Vec<TableData> {
         ("守備・投球能力",serde_json::to_value(&player.defense_skills).unwrap())];
     sections.into_iter().filter(|(_,v)|!v.is_null()).map(|(title,value)| {
         let mut rows=Vec::new(); flatten("",&value,&mut rows);
+        if title == "走塁能力" {
+            rows.retain(|row| row[0] != "extra_base_tendency");
+            rows.push(vec![
+                tr("追加進塁傾向"),
+                tr(extra_base_tendency_name(player.offense_skills.running.extra_base_tendency)),
+            ]);
+        }
         TableData::new(title,&["パラメータ","値"],rows)
     }).collect()
 }

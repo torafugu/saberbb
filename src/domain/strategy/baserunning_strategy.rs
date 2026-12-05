@@ -98,6 +98,36 @@ impl StealKind {
     }
 }
 
+/// Risk tolerance for optional advancement on a ball hit to the outfield.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtraBaseTendency {
+    Conservative,
+    #[default]
+    Balanced,
+    Aggressive,
+}
+
+impl ExtraBaseTendency {
+    pub const ALL: [Self; 3] = [Self::Conservative, Self::Balanced, Self::Aggressive];
+
+    pub fn is_balanced(&self) -> bool {
+        *self == Self::Balanced
+    }
+
+    pub(crate) fn required_margin(self, runner: Self) -> f64 {
+        0.18 + self.margin_adjustment() + runner.margin_adjustment()
+    }
+
+    fn margin_adjustment(self) -> f64 {
+        match self {
+            Self::Conservative => 0.30,
+            Self::Balanced => 0.0,
+            Self::Aggressive => -0.30,
+        }
+    }
+}
+
 /// A commitment before the pitch, resolved only if the pitch permits a steal.
 #[derive(Clone, Copy)]
 pub(crate) struct StealAttempt {

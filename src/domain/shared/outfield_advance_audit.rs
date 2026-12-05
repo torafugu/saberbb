@@ -1,4 +1,5 @@
 //! Observe the live outfield play and compare throws to third without consuming RNG.
+use crate::domain::resolver::running_resolver::OutfieldRunningPlan;
 use super::{
     game::BattingResult,
     game_state::Ruling,
@@ -233,6 +234,7 @@ struct FixedPlay<'a, 'b> {
     batting_side: RL,
     batter_to_second_sec: f64,
     batter_to_third_sec: f64,
+    running_plan: Option<OutfieldRunningPlan>,
 }
 
 impl FixedPlay<'_, '_> {
@@ -257,10 +259,14 @@ impl FixedPlay<'_, '_> {
             defense_time,
             ..self.defense.clone()
         };
-        let running = self
-            .ctx
-            .runners
-            .after_outfield_hit(&defense, self.batting_side);
+        // Hold the committed destinations fixed along with the throw target.
+        let running = match self.running_plan {
+            Some(plan) => Ok(plan.resolve(&defense)),
+            None => self
+                .ctx
+                .runners
+                .after_outfield_hit(&defense, self.batting_side),
+        };
         let direct_to = |base| {
             ready_to_throw_sec + clock.direct_play_time(fielder, &pickup_position, base, true)
         };
@@ -519,6 +525,7 @@ pub(crate) fn record(
     defense: &DefensePlayResult,
     field_play: &FieldPlayPlayResult,
     running: &RunnerAdvanceResult,
+    running_plan: Option<OutfieldRunningPlan>,
 ) {
     // The optional right-field force at first has a different advance model.
     if !ctx.fielded_ball.fielded_by.is_outfielder() || defense.throw_target_base == Base::First {
@@ -674,6 +681,7 @@ pub(crate) fn record(
                 batting_side,
                 batter_to_second_sec: second,
                 batter_to_third_sec: third,
+                running_plan,
             };
             let pre_fence = early
                 .zip(
@@ -768,6 +776,7 @@ mod tests {
             runner_1st: Some(ActiveRunner {
                 id: 42,
                 skills: RunningSkills {
+                    extra_base_tendency: Default::default(),
                     speed: 8.0,
                     lead_distance: 0.0,
                     start_reaction: 0.0,

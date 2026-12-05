@@ -376,7 +376,24 @@ impl FromRow for RunningSkills {
     type Error = AppError;
 
     fn from_row(row: &rusqlite::Row) -> Result<Self, Self::Error> {
+        let extra_base_tendency =
+            if let Ok(index) = row.as_ref().column_index("extra_base_tendency") {
+                row.get::<_, Option<String>>(index)?
+                    .map(|raw| serde_json::from_value(serde_json::Value::String(raw)))
+                    .transpose()
+                    .map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            index,
+                            rusqlite::types::Type::Text,
+                            Box::new(error),
+                        )
+                    })?
+                    .unwrap_or_default()
+            } else {
+                Default::default()
+            };
         let running_skills = RunningSkills {
+            extra_base_tendency,
             speed: row.get("speed")?,
             lead_distance: row.get("lead_distance")?,
             start_reaction: row.get("start_reaction")?,

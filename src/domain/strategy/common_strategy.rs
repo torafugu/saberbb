@@ -188,6 +188,7 @@ mod tests {
         ActiveRunner {
             id,
             skills: RunningSkills {
+                extra_base_tendency: Default::default(),
                 speed: 8.0,
                 lead_distance: 0.0,
                 start_reaction: 0.1,

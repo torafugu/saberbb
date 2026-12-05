@@ -1,5 +1,8 @@
 use super::fielding_config::*;
-use super::running_resolver::{DoublePlayRunnerAdvanceResult, RunnerAdvanceResult, RunnersOnBase};
+use super::running_resolver::{
+    DoublePlayRunnerAdvanceResult, OutfieldRunningPlan, RunnerAdvanceResult, RunnersOnBase,
+    outfield::DESTINATIONS,
+};
 use super::throw_target_rules::*;
 use crate::domain::random_provider::RandomProvider;
 use crate::domain::resolver::fielding_physics::{
@@ -14,6 +17,7 @@ use crate::domain::shared::game_state::{ActiveFielder, GameError, Ruling};
 use crate::domain::shared::game_stats::FieldingCredit;
 use crate::domain::shared::player::{CatcherInfo, PitcherInfo, Position, RL};
 use crate::domain::shared::stadium::Base;
+use crate::domain::strategy::baserunning_strategy::ExtraBaseTendency;
 use crate::domain::util::{PolarPosition, calculate_polar_distance};
 use crate::t;
 use serde::{Deserialize, Serialize};
@@ -278,6 +282,60 @@ pub(crate) fn plan_liner_retouch(
     Ok(best)
 }
 
+pub(crate) fn plan_outfield_hit(
+    ctx: &PlayContext,
+    rng: &mut dyn RandomProvider,
+    origin: PolarPosition,
+    batting_side: RL,
+    outs_before: u8,
+    policy: ExtraBaseTendency,
+) -> Result<(DefensePlayResult, ThrowPlan, OutfieldRunningPlan), GameError> {
+    let normal_target = judge_outfield_hit_throw_target(ctx, rng);
+    let (normal, _) = outfield_hit_tagup_defense_play(ctx, &normal_target, &origin)?;
+    let right = ctx.try_catch_fielder.position == Position::RF;
+    let cutoff = Some(if right { Position::SB } else { Position::SS });
+    let targets = DESTINATIONS.map(|base| {
+        if base == normal_target.base {
+            return normal_target;
+        }
+        let final_fielder_position = match base {
+            Base::First => Position::FB,
+            Base::Second if right => Position::SS,
+            Base::Second => Position::SB,
+            Base::Third => Position::TB,
+            Base::Home => Position::C,
+        };
+        ThrowTarget {
+            base,
+            final_fielder_position,
+            cutoff_fielder_position: cutoff,
+            play_type: PlayType::TouchPlay,
+        }
+    });
+    let mut clocks = [0.0; 4];
+    for (clock, target) in clocks.iter_mut().zip(&targets) {
+        *clock = outfield_hit_tagup_defense_play(ctx, target, &origin)?
+            .0
+            .defense_time;
+    }
+    let running = OutfieldRunningPlan::new(
+        ctx.runners,
+        batting_side,
+        outs_before,
+        policy,
+        normal.defense_time,
+        clocks,
+    )?;
+    let base = running.contested_base(clocks).unwrap_or(Base::Second);
+    let mut target = targets
+        .into_iter()
+        .find(|target| target.base == base)
+        .unwrap();
+    target.play_type = running.play_type(base);
+    let (defense, throws) = outfield_hit_tagup_defense_play(ctx, &target, &origin)?;
+    Ok((defense, throws, running))
+}
+
 fn outfield_hit_tagup_defense_play(
     ctx: &PlayContext,
     throw_target: &ThrowTarget,
@@ -442,7 +500,7 @@ pub struct MultiPlayThrowTargetPlan {
     pub final_fielder_position: CoverAssignment,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct ThrowTarget {
     pub base: Base,
     pub play_type: PlayType,
@@ -1073,6 +1131,7 @@ mod tests {
             ActiveRunner {
                 id: 0,
                 skills: RunningSkills {
+                    extra_base_tendency: Default::default(),
                     speed: speed,
                     lead_distance: 0.0,
                     start_reaction: 0.1,

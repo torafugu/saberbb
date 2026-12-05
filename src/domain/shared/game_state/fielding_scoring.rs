@@ -523,13 +523,13 @@ impl GameState {
         if ball.fielded_by == Position::RF && diagnostics.catch_type == CatchType::BounceCatch {
             diagnostics.right_field_first_base = super::right_field_first_snapshot(fielders, &ball);
         }
-        let (_, result, _) = Self::resolve_ball_in_play(
+        let (_, result, _, _) = Self::resolve_ball_in_play(
             rng.as_mut(),
-            before,
             &ctx,
             batting_side,
             outs_before,
             diagnostics,
+            self.offense_extra_base_policy(),
         )?;
         let result =
             Self::right_field_first_outcome(&ctx, batting_side, diagnostics, &result, outs_before)?
@@ -620,6 +620,7 @@ mod tests {
         ActiveRunner {
             id,
             skills: RunningSkills {
+                extra_base_tendency: Default::default(),
                 speed: 7.0,
                 lead_distance: 0.0,
                 start_reaction: 0.0,
