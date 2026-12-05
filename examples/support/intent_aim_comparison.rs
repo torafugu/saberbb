@@ -6,7 +6,7 @@ use super::{
 use anyhow::{Context, Result, ensure};
 use saberbb::domain::{
     game_service::{
-        GAME_BATTING_EYE_REDUCTION, LIVE_COLLISION_POWER_RETAINED_FRACTION,
+        GAME_BATTING_EYE_REDUCTION,
         ScheduledGameSimulation, roster_swing_power_median,
     },
     random_provider::RealRng,
@@ -938,7 +938,7 @@ pub(super) fn run_bat_control(
             "settings": simulation.settings(),
             "batting_eye_reduction": GAME_BATTING_EYE_REDUCTION,
             "roster_swing_power_median": median,
-            "collision_power_retained_fraction": LIVE_COLLISION_POWER_RETAINED_FRACTION,
+            "collision_power_retained_fraction": simulation.settings().collision_power_retained_fraction,
             "history": "Read the saved pregame history for each scheduled game.",
             "seed_source": "The diagnostic seeds; the configured scheduled-game seed is informational.",
         });

@@ -65,6 +65,7 @@ pub(super) enum Comparison {
     BatControlCorrectionAxes,
     TwoStrikeBatControlCorrection,
     BatTransfer,
+    CollisionPower,
     OutfieldAirDirection,
     OutfieldDepth,
     OutfieldAlignment,
@@ -80,7 +81,7 @@ pub(super) enum Comparison {
 impl Comparison {
     fn simulate<T>(self, factor: f64, run: impl FnOnce() -> T) -> T {
         match self {
-            Self::BattedBallHitConversion => run(),
+            Self::BattedBallHitConversion | Self::CollisionPower => run(),
             Self::BatControlCorrection => with_bat_control_correction_trial(factor, run),
             Self::BatControlCorrectionAxes => {
                 let (_, spatial, timing) = CORRECTION_AXES_ARMS[factor as usize];
@@ -378,6 +379,12 @@ pub(super) fn run(
             "bat_transfer_scale",
             "Each arm scales the bat contribution to final exit speed after contact evaluation.",
         ),
+        Comparison::CollisionPower => (
+            args.bat_transfer_batter_id,
+            &[LIVE_COLLISION_POWER_RETAINED_FRACTION, 0.375, 0.5, 0.75],
+            "collision_power_retained_fraction",
+            "Each arm changes the retained difference between each batter's collision coefficient and the roster-median coefficient. The ordinary scheduled game uses the other configured settings.",
+        ),
         Comparison::OutfieldAirDirection => (
             args.outfield_air_direction_batter_id,
             if args.outfield_air_direction_small_angle_sweep {
@@ -485,6 +492,7 @@ pub(super) fn run(
     let roster = matches!(
         comparison,
         Comparison::TwoStrikeBatControlCorrection
+            | Comparison::CollisionPower
             | Comparison::BatControlCorrectionAxes
             | Comparison::PitchTimingNoiseFloor
             | Comparison::BattedBallHitConversion
@@ -547,6 +555,14 @@ pub(super) fn run(
     let new_center_policy = || policy_batters.as_ref()
         .map(|batters| center_field_depth::PolicyAudit::new(batters));
     for &factor in factors {
+        let arm_simulation = if matches!(comparison, Comparison::CollisionPower) {
+            let mut settings = simulation.settings().clone();
+            settings.collision_power_retained_fraction = factor;
+            Some(ScheduledGameSimulation::new(settings)?)
+        } else {
+            None
+        };
+        let game_simulation = arm_simulation.as_ref().unwrap_or(&simulation);
         let correction_axes = matches!(comparison, Comparison::BatControlCorrectionAxes)
             .then(|| CORRECTION_AXES_ARMS[factor as usize]);
         let deep_batters_for_arm = deep_batters.as_ref().filter(|_| factor == 1.0);
@@ -641,7 +657,7 @@ pub(super) fn run(
             for game in games {
                 let simulate = || {
                     let play_game = || {
-                        simulation.simulate(
+                        game_simulation.simulate(
                             repo,
                             game.clone(),
                             Box::new(RealRng::from_seed(derived_seed(seed, game.id))),
@@ -774,6 +790,19 @@ pub(super) fn run(
             if is_infield_season {
                 report["league_fielding"]["double_plays"] = json!(double_plays);
                 pooled_double_plays += double_plays;
+            }
+            if matches!(comparison, Comparison::CollisionPower) {
+                let mut hitters = players.iter().collect::<Vec<_>>();
+                hitters.extend(batter_id.as_ref().map(|id| (id, &summary.batter)));
+                hitters.retain(|(_, line)| line.hr > 0);
+                hitters.sort_unstable_by_key(|(id, line)| (std::cmp::Reverse(line.hr), **id));
+                report["top_home_run_hitters"] = json!(hitters
+                    .iter()
+                    .take(10)
+                    .map(|(id, line)| json!({
+                        "batter_id": id, "hr": line.hr, "pa": line.pa,
+                    }))
+                    .collect::<Vec<_>>());
             }
             if let Some(qualified) = qualified {
                 report["qualified_batting"] = qualified;
@@ -958,7 +987,7 @@ pub(super) fn run(
         "engine_source_sha256": saberbb::domain::seeded_diagnostic::ENGINE,
         "simulation_settings": simulation.settings(),
         "roster_swing_power_median": power_median,
-        "collision_power_retained_fraction": LIVE_COLLISION_POWER_RETAINED_FRACTION,
+        "collision_power_retained_fraction": simulation.settings().collision_power_retained_fraction,
         "scheduled_bat_transfer_scale": SCHEDULED_BAT_TRANSFER_SCALE,
         "scheduled_default_upper_spatial_bat_control_retention": SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION,
         "scheduled_default_upper_timing_bat_control_retention": SCHEDULED_TIMING_BAT_CONTROL_RETENTION,

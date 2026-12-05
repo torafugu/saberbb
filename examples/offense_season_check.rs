@@ -492,6 +492,9 @@ struct Args {
         "infield_opportunity_diagnostics", "outfield_advance_diagnostics", "no_bounce_catch_diagnostics"
     ])]
     bat_transfer_comparison: bool,
+    /// Compare retaining 25%, 37.5%, 50%, or 75% of each batter's collision-power difference.
+    #[arg(long, requires = "bat_transfer_comparison")]
+    scheduled_power_sweep: bool,
     /// Include this batter's batting and launches in the league-wide comparison.
     #[arg(long, requires = "bat_transfer_comparison")]
     bat_transfer_batter_id: Option<i64>,
@@ -1504,6 +1507,8 @@ fn run(args: Args) -> Result<()> {
         Some(scheduled_batting_comparison::Comparison::TwoStrikeBatControlCorrection)
     } else if args.bat_control_correction_comparison {
         Some(scheduled_batting_comparison::Comparison::BatControlCorrection)
+    } else if args.scheduled_power_sweep {
+        Some(scheduled_batting_comparison::Comparison::CollisionPower)
     } else if args.bat_transfer_comparison {
         Some(scheduled_batting_comparison::Comparison::BatTransfer)
     } else if args.outfield_air_direction_comparison {
@@ -2183,6 +2188,14 @@ mod tests {
         assert!(Args::try_parse_from(flags.into_iter().chain([sweep])).unwrap().pitch_timing_noise_floor_sweep);
         assert!(Args::try_parse_from(flags.into_iter().chain(["--paired-bat-control"])).is_err());
         assert!(Args::try_parse_from(flags.into_iter().chain(["--legacy-flight-drag"])).is_err());
+    }
+
+    #[test]
+    fn scheduled_power_sweep_requires_the_scheduled_transfer_mode() {
+        let base = ["check", "--season", "2026", "--scheduled-power-sweep"];
+        assert!(Args::try_parse_from(base).is_err());
+        let flags = base.into_iter().chain(["--bat-transfer-comparison"]);
+        assert!(Args::try_parse_from(flags).unwrap().scheduled_power_sweep);
     }
 
     #[test]

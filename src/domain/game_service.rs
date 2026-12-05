@@ -80,6 +80,7 @@ pub struct ScheduledGameSimulation {
 impl ScheduledGameSimulation {
     pub fn new(settings: SimulationConfig) -> Result<Self> {
         let execution_model = settings.swing_execution_model()?;
+        settings.validate_collision_power_retention()?;
         let bat_control_correction_retentions = settings.bat_control_correction_retentions()?;
         let pitch_location_error_floor = settings.pitch_location_error_floor;
         let pitch_location_irreducible_error = settings.pitch_location_irreducible_error;
@@ -162,7 +163,7 @@ impl ScheduledGameSimulation {
         };
         with_collision_power_trial(
             roster_power_median,
-            LIVE_COLLISION_POWER_RETAINED_FRACTION,
+            settings.collision_power_retained_fraction,
             || {
                 with_scheduled_bat_transfer(|| {
                     with_scheduled_outfield_air_direction(|| self.edge_scale.with(simulate))
@@ -193,7 +194,7 @@ impl<R: GameRoundRepository> GameService<R> {
         info!(
             swing_speed_bonus_ms = settings.swing_speed_bonus_ms,
             swing_speed_cap_ms = settings.swing_speed_cap_ms,
-            collision_power_retained_fraction = LIVE_COLLISION_POWER_RETAINED_FRACTION,
+            collision_power_retained_fraction = settings.collision_power_retained_fraction,
             execution_model = ?simulation.execution_model,
             observe_pitch_timing = settings.observe_pitch_timing,
             pitch_border_1_2 = settings.pitch_border_1_2,

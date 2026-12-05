@@ -3,6 +3,7 @@
 [simulation]
 swing_speed_bonus_ms = 0.0
 swing_speed_cap_ms = 34.0
+collision_power_retained_fraction = 0.25 # Fraction of the collision coefficient difference from the roster median (0..1).
 swing_execution = "mixture" # legacy, gaussian, or mixture
 observe_pitch_timing = true # Use early flight observations to update expected arrival time.
 # Fraction of the correction above 50% retained on each axis (0..1).

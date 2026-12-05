@@ -1,3 +1,4 @@
+use crate::domain::game_service::LIVE_COLLISION_POWER_RETAINED_FRACTION;
 use crate::domain::resolver::batting_resolver::{
     SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION, SCHEDULED_TIMING_BAT_CONTROL_RETENTION,
 };
@@ -129,6 +130,7 @@ pub fn save_language(language: &str) -> anyhow::Result<()> {
 pub struct SimulationConfig {
     pub swing_speed_bonus_ms: f64,
     pub swing_speed_cap_ms: f64,
+    pub collision_power_retained_fraction: f64,
     pub swing_execution: String,
     pub observe_pitch_timing: bool,
     pub bat_control_upper_spatial_retention: f64,
@@ -150,6 +152,7 @@ impl Default for SimulationConfig {
         Self {
             swing_speed_bonus_ms: 0.0,
             swing_speed_cap_ms: 34.0,
+            collision_power_retained_fraction: LIVE_COLLISION_POWER_RETAINED_FRACTION,
             swing_execution: "mixture".into(),
             observe_pitch_timing: true,
             bat_control_upper_spatial_retention: SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION,
@@ -195,8 +198,17 @@ impl SimulationConfig {
         Ok([spatial, timing])
     }
 
+    pub(crate) fn validate_collision_power_retention(&self) -> anyhow::Result<()> {
+        ensure!(
+            (0.0..=1.0).contains(&self.collision_power_retained_fraction),
+            "simulation.collision_power_retained_fraction must be between 0 and 1"
+        );
+        Ok(())
+    }
+
     fn validate(&self) -> anyhow::Result<()> {
         self.swing_execution_model()?;
+        self.validate_collision_power_retention()?;
         self.bat_control_correction_retentions()?;
         ensure!(
             self.swing_speed_bonus_ms.is_finite() && self.swing_speed_bonus_ms >= 0.0,
@@ -278,9 +290,10 @@ mod tests {
 
     #[test]
     fn simulation_overrides_survive_serialization() {
-        let config = read("language = 'ja-JP'\n[simulation]\ncatcher_blocking = false\nobserve_pitch_timing = false\nbat_control_upper_spatial_retention = 0.5\nbat_control_upper_timing_retention = 1.0\nswing_execution = 'gaussian'\npitch_control_cap = 1.5\nscheduled_game_seed = 42").unwrap();
+        let config = read("language = 'ja-JP'\n[simulation]\ncatcher_blocking = false\nobserve_pitch_timing = false\ncollision_power_retained_fraction = 0.375\nbat_control_upper_spatial_retention = 0.5\nbat_control_upper_timing_retention = 1.0\nswing_execution = 'gaussian'\npitch_control_cap = 1.5\nscheduled_game_seed = 42").unwrap();
         assert!(!config.simulation.catcher_blocking);
         assert!(!config.simulation.observe_pitch_timing);
+        assert_eq!(config.simulation.collision_power_retained_fraction, 0.375);
         assert_eq!(
             config
                 .simulation
@@ -316,6 +329,9 @@ mod tests {
             "swing_speed_bonus_ms = inf",
             "swing_speed_cap_ms = 0.0",
             "swing_speed_cap_ms = nan",
+            "collision_power_retained_fraction = -0.01",
+            "collision_power_retained_fraction = 1.01",
+            "collision_power_retained_fraction = nan",
             "bat_control_upper_spatial_retention = -0.01",
             "bat_control_upper_spatial_retention = nan",
             "bat_control_upper_timing_retention = 1.01",
