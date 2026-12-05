@@ -1,6 +1,7 @@
 use crate::domain::game_service::LIVE_COLLISION_POWER_RETAINED_FRACTION;
 use crate::domain::resolver::batting_resolver::{
-    SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION, SCHEDULED_TIMING_BAT_CONTROL_RETENTION,
+    SCHEDULED_BAT_TRANSFER_SCALE, SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION,
+    SCHEDULED_TIMING_BAT_CONTROL_RETENTION,
 };
 use crate::proj_dirs;
 use anyhow::{Context, ensure};
@@ -131,6 +132,7 @@ pub struct SimulationConfig {
     pub swing_speed_bonus_ms: f64,
     pub swing_speed_cap_ms: f64,
     pub collision_power_retained_fraction: f64,
+    pub bat_transfer_scale: f64,
     pub swing_execution: String,
     pub observe_pitch_timing: bool,
     pub bat_control_upper_spatial_retention: f64,
@@ -153,6 +155,7 @@ impl Default for SimulationConfig {
             swing_speed_bonus_ms: 0.0,
             swing_speed_cap_ms: 34.0,
             collision_power_retained_fraction: LIVE_COLLISION_POWER_RETAINED_FRACTION,
+            bat_transfer_scale: SCHEDULED_BAT_TRANSFER_SCALE,
             swing_execution: "mixture".into(),
             observe_pitch_timing: true,
             bat_control_upper_spatial_retention: SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION,
@@ -198,17 +201,21 @@ impl SimulationConfig {
         Ok([spatial, timing])
     }
 
-    pub(crate) fn validate_collision_power_retention(&self) -> anyhow::Result<()> {
+    pub(crate) fn validate_collision_settings(&self) -> anyhow::Result<()> {
         ensure!(
             (0.0..=1.0).contains(&self.collision_power_retained_fraction),
             "simulation.collision_power_retained_fraction must be between 0 and 1"
+        );
+        ensure!(
+            self.bat_transfer_scale > 0.0 && self.bat_transfer_scale <= 1.0,
+            "simulation.bat_transfer_scale must be greater than 0 and at most 1"
         );
         Ok(())
     }
 
     fn validate(&self) -> anyhow::Result<()> {
         self.swing_execution_model()?;
-        self.validate_collision_power_retention()?;
+        self.validate_collision_settings()?;
         self.bat_control_correction_retentions()?;
         ensure!(
             self.swing_speed_bonus_ms.is_finite() && self.swing_speed_bonus_ms >= 0.0,
@@ -290,10 +297,11 @@ mod tests {
 
     #[test]
     fn simulation_overrides_survive_serialization() {
-        let config = read("language = 'ja-JP'\n[simulation]\ncatcher_blocking = false\nobserve_pitch_timing = false\ncollision_power_retained_fraction = 0.375\nbat_control_upper_spatial_retention = 0.5\nbat_control_upper_timing_retention = 1.0\nswing_execution = 'gaussian'\npitch_control_cap = 1.5\nscheduled_game_seed = 42").unwrap();
+        let config = read("language = 'ja-JP'\n[simulation]\ncatcher_blocking = false\nobserve_pitch_timing = false\ncollision_power_retained_fraction = 0.375\nbat_transfer_scale = 0.99\nbat_control_upper_spatial_retention = 0.5\nbat_control_upper_timing_retention = 1.0\nswing_execution = 'gaussian'\npitch_control_cap = 1.5\nscheduled_game_seed = 42").unwrap();
         assert!(!config.simulation.catcher_blocking);
         assert!(!config.simulation.observe_pitch_timing);
         assert_eq!(config.simulation.collision_power_retained_fraction, 0.375);
+        assert_eq!(config.simulation.bat_transfer_scale, 0.99);
         assert_eq!(
             config
                 .simulation
@@ -332,6 +340,9 @@ mod tests {
             "collision_power_retained_fraction = -0.01",
             "collision_power_retained_fraction = 1.01",
             "collision_power_retained_fraction = nan",
+            "bat_transfer_scale = 0.0",
+            "bat_transfer_scale = 1.01",
+            "bat_transfer_scale = nan",
             "bat_control_upper_spatial_retention = -0.01",
             "bat_control_upper_spatial_retention = nan",
             "bat_control_upper_timing_retention = 1.01",

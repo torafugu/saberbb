@@ -109,11 +109,11 @@ pub fn with_bat_transfer_trial<T>(scale: f64, run: impl FnOnce() -> T) -> T {
     run()
 }
 
-pub(crate) fn with_scheduled_bat_transfer<T>(run: impl FnOnce() -> T) -> T {
+pub(crate) fn with_scheduled_bat_transfer<T>(scale: f64, run: impl FnOnce() -> T) -> T {
     if BAT_TRANSFER_SCALE.get().is_some() {
         run()
     } else {
-        with_bat_transfer_trial(SCHEDULED_BAT_TRANSFER_SCALE, run)
+        with_bat_transfer_trial(scale, run)
     }
 }
 
@@ -2541,11 +2541,12 @@ mod tests {
                 * terms.thickness_retention
                 * terms.length_retention
         };
-        let (scheduled, _) = with_scheduled_bat_transfer(&launch)?;
+        let (scheduled, _) = with_scheduled_bat_transfer(0.98, &launch)?;
         assert_eq!(scheduled.launch_speed, expected_speed(0.98));
+        assert_eq!(with_scheduled_bat_transfer(0.99, &launch)?.0.launch_speed, expected_speed(0.99));
         for scale in [1.0, 0.99, 0.98] {
             let (ball, metrics) = with_bat_transfer_trial(scale, || {
-                with_scheduled_bat_transfer(|| {
+                with_scheduled_bat_transfer(0.98, || {
                     assert_eq!(
                         pre_trial_exit_speed_ms(&batter, pitch.speed, &offset, &execution),
                         Some(terms.exit_speed_ms()),

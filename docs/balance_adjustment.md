@@ -914,7 +914,9 @@ scheduled games.
 cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 7 --bat-transfer-comparison --bat-transfer-batter-id 627 > bat_transfer_2026.json
 ```
 
-Scheduled games use a bat-transfer scale of 0.98 by default. The comparison
+Scheduled games use a bat-transfer scale of 0.98 by default. Set
+`bat_transfer_scale` under `[simulation]` to apply a different scale to
+newly simulated scheduled games. The comparison
 arms explicitly select 1.00, 0.99, and 0.98. The scale multiplies the bat term
 after contact evaluation. The pitch contribution, contact retention, and
 spin formulas use their regular-game settings.
@@ -954,6 +956,19 @@ To apply a candidate to newly simulated scheduled games, use
 configuration. The default is 0.25. The setting interpolates each batter's
 contact-depth-dependent collision coefficient toward the roster-median
 coefficient. A value of 1 applies the batter's own coefficient in full.
+
+To compare the current 75% collision-power retention with full retention
+at bat transfer scales of 0.98, 0.99, and 1.0, run the home-run sweep:
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --seeds 137,241,20261205 --bat-transfer-comparison --scheduled-home-run-sweep > scheduled_home_run_sweep_2026.json
+```
+
+Compare the home-run leaders and the highest qualified batting average per
+seed. Actual season play can use a different random seed and its saved
+results become the history for later games. To confirm the settings for a
+normal round, check `collision_power_retained_fraction` and
+`bat_transfer_scale` in the `process_game_round() started` log.
 
 To replay how attack angle changes launch outcomes, set `SABERBB_DB` and run:
 

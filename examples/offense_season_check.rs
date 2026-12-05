@@ -495,6 +495,9 @@ struct Args {
     /// Compare retaining 25%, 37.5%, 50%, or 75% of each batter's collision-power difference.
     #[arg(long, requires = "bat_transfer_comparison")]
     scheduled_power_sweep: bool,
+    /// Compare six combinations of collision-power retention and bat transfer in scheduled games.
+    #[arg(long, requires = "bat_transfer_comparison", conflicts_with = "scheduled_power_sweep")]
+    scheduled_home_run_sweep: bool,
     /// Include this batter's batting and launches in the league-wide comparison.
     #[arg(long, requires = "bat_transfer_comparison")]
     bat_transfer_batter_id: Option<i64>,
@@ -1507,6 +1510,8 @@ fn run(args: Args) -> Result<()> {
         Some(scheduled_batting_comparison::Comparison::TwoStrikeBatControlCorrection)
     } else if args.bat_control_correction_comparison {
         Some(scheduled_batting_comparison::Comparison::BatControlCorrection)
+    } else if args.scheduled_home_run_sweep {
+        Some(scheduled_batting_comparison::Comparison::HomeRunBalance)
     } else if args.scheduled_power_sweep {
         Some(scheduled_batting_comparison::Comparison::CollisionPower)
     } else if args.bat_transfer_comparison {
@@ -2196,6 +2201,15 @@ mod tests {
         assert!(Args::try_parse_from(base).is_err());
         let flags = base.into_iter().chain(["--bat-transfer-comparison"]);
         assert!(Args::try_parse_from(flags).unwrap().scheduled_power_sweep);
+    }
+
+    #[test]
+    fn home_run_sweep_requires_the_scheduled_transfer_mode_and_excludes_the_power_sweep() {
+        let base = ["check", "--season", "2026", "--scheduled-home-run-sweep"];
+        assert!(Args::try_parse_from(base).is_err());
+        let flags = base.into_iter().chain(["--bat-transfer-comparison"]);
+        assert!(Args::try_parse_from(flags.clone()).unwrap().scheduled_home_run_sweep);
+        assert!(Args::try_parse_from(flags.chain(["--scheduled-power-sweep"])).is_err());
     }
 
     #[test]
