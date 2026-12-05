@@ -9,12 +9,14 @@ use crate::domain::strategy::{
 use dioxus::prelude::*;
 use strum::IntoEnumIterator;
 
+mod defense;
 mod usage;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TacticsTab {
     Batting,
     Pitching,
+    Defense,
     Baserunning,
     PlayerUsage,
 }
@@ -26,6 +28,7 @@ pub(super) fn Tactics() -> Element {
     let tabs = [
         (Batting, "tactics-batting", "打撃"),
         (Pitching, "tactics-pitching", "投球"),
+        (Defense, "tactics-defense", "守備"),
         (Baserunning, "tactics-baserunning", "走塁"),
         (PlayerUsage, "tactics-player-usage", "選手起用"),
     ];
@@ -71,6 +74,7 @@ pub(super) fn Tactics() -> Element {
                     rows: BatterCharacter::iter().map(batter_character).collect::<Vec<_>>(),
                 }
             },
+            Defense => rsx! { defense::Defense {} },
             Baserunning => rsx! {
                 TacticTable {
                     title: "監督の二盗方針",
@@ -87,7 +91,7 @@ pub(super) fn Tactics() -> Element {
 struct Tactic {
     code: String,
     name: &'static str,
-    description: &'static str,
+    description: String,
     weights: Option<[f64; 3]>,
 }
 
@@ -96,7 +100,7 @@ impl Tactic {
         Self {
             code: format!("{code:?}"),
             name,
-            description,
+            description: tr(description),
             weights: None,
         }
     }
@@ -137,12 +141,50 @@ fn TacticTable(
                                     {tr(row.name)}
                                     code { "{row.code}" }
                                 }
-                                td { {tr(row.description)} }
+                                td { "{row.description}" }
                                 if let Some(weights) = row.weights {
                                     for weight in weights {
                                         td { class: "tactics-weight", "{weight:.2}" }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn RuleTable(
+    title: &'static str,
+    column_labels: [&'static str; 2],
+    rows: Vec<(&'static str, String)>,
+    #[props(optional)] note: Option<&'static str>,
+) -> Element {
+    rsx! {
+        section { class: "panel",
+            div { class: "tactics-heading",
+                h2 { {tr(title)} }
+                if let Some(note) = note {
+                    p { {tr(note)} }
+                }
+            }
+            div { class: "table-scroll",
+                table { class: "tactics-table", aria_label: tr(title),
+                    thead {
+                        tr {
+                            for label in column_labels {
+                                th { scope: "col", {tr(label)} }
+                            }
+                        }
+                    }
+                    tbody {
+                        for (label, description) in &rows {
+                            tr { key: "{label}",
+                                th { scope: "row", {tr(label)} }
+                                td { "{description}" }
                             }
                         }
                     }
