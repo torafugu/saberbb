@@ -196,6 +196,7 @@ impl<R: PlayerRepository> PlayerFactory<R> {
 
     fn assign_running_skills(&mut self) -> Result<RunningSkills, AppError> {
         Ok(RunningSkills {
+            extra_base_tendency: Default::default(),
             speed: self.rng.normal(self.running_skill_probs.speed),
             lead_distance: self.rng.normal(self.running_skill_probs.lead_distance),
             start_reaction: self.rng.normal(self.running_skill_probs.start_reaction),

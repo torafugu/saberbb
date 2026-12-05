@@ -25,6 +25,7 @@ pub(crate) fn test_date() -> NaiveDate {
 
 pub(crate) fn running_skills() -> RunningSkills {
     RunningSkills {
+        extra_base_tendency: Default::default(),
         speed: 7.7,
         lead_distance: 4.0,
         start_reaction: 0.1,

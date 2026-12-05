@@ -702,6 +702,7 @@ mod tests {
             id as u8,
         ));
         player.offense_skills.running = RunningSkills {
+            extra_base_tendency: Default::default(),
             speed: 7.5,
             lead_distance: 2.0,
             start_reaction: 0.3,

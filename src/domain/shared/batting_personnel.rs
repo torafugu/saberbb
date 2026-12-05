@@ -1,9 +1,12 @@
 //! Persistent people and pre-pitch decision inputs. Coefficients are diagnostic hypotheses.
-use serde::{Serialize,Deserialize};
-use crate::domain::strategy::position_player_usage::ManagerLineupStrategy;
+use crate::domain::strategy::baserunning_strategy::{ExtraBaseTendency, ManagerStealPolicy};
+use crate::domain::strategy::batting_strategy::{
+    BattedBallIntent, BattingIntentDecision, BattingPreferences, BattingStrategy,
+    decide_batting_intent,
+};
 use crate::domain::strategy::pitching_strategy::pitchout::PitchoutPolicy;
-use crate::domain::strategy::baserunning_strategy::ManagerStealPolicy;
-use crate::domain::strategy::batting_strategy::{BattingStrategy,BattedBallIntent,BattingPreferences,BattingIntentDecision,decide_batting_intent};
+use crate::domain::strategy::position_player_usage::ManagerLineupStrategy;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, strum_macros::EnumIter)]
 #[serde(rename_all="snake_case")]
@@ -54,6 +57,8 @@ pub struct Manager {
     pub lineup_strategy: ManagerLineupStrategy,
     #[serde(default, skip_serializing_if = "ManagerStealPolicy::is_balanced")]
     pub steal_policy: ManagerStealPolicy,
+    #[serde(default, skip_serializing_if = "ExtraBaseTendency::is_balanced")]
+    pub extra_base_policy: ExtraBaseTendency,
     #[serde(default, skip_serializing_if = "PitchoutPolicy::is_balanced")]
     pub pitchout_policy: PitchoutPolicy,
 }
@@ -112,6 +117,7 @@ mod tests {
             batting_policy: ManagerBattingPolicy::PutBallInPlay,
             lineup_strategy: ManagerLineupStrategy::Balanced,
             steal_policy: Default::default(),
+            extra_base_policy: Default::default(),
             pitchout_policy: Default::default(),
         };
         let trace=select_batting_intent(7,BatterCharacter::LineDriveOriented,hitter,Some(&manager)).unwrap();
@@ -128,6 +134,7 @@ mod tests {
             batting_policy: ManagerBattingPolicy::Situational,
             lineup_strategy: ManagerLineupStrategy::Balanced,
             steal_policy: Default::default(),
+            extra_base_policy: Default::default(),
             pitchout_policy: Default::default(),
         };
         let s=situation();assert_eq!(manager.instruction(s).unwrap().strategy,BattingStrategy::LetBatterDecide);

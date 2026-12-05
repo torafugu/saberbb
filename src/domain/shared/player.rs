@@ -5,6 +5,7 @@ use crate::domain::shared::ball::BallLocation;
 use crate::domain::shared::game_state::GameError;
 use crate::domain::shared::prob::ItemWeighted;
 use crate::domain::shared::stadium::MOUND_DISTANCE;
+use crate::domain::strategy::baserunning_strategy::ExtraBaseTendency;
 use crate::domain::strategy::batting_strategy::{default_plate_approach, zone_aptitude_peaks};
 use crate::domain::strategy::pitching_strategy::{
     Margin, PitchCall, TargetZone, default_location_distribution,
@@ -323,6 +324,7 @@ impl Player {
             offense_skills: OffenseSkills {
                 batter: None,
                 running: RunningSkills {
+                    extra_base_tendency: Default::default(),
                     speed: 0.0,
                     lead_distance: 0.0,
                     start_reaction: 0.0,
@@ -535,6 +537,8 @@ impl BatterInfo {
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Debug, Validate)]
 pub struct RunningSkills {
+    #[serde(default, skip_serializing_if = "ExtraBaseTendency::is_balanced")]
+    pub extra_base_tendency: ExtraBaseTendency,
     pub speed: f64,          // NOTE: Base running speed (m/s) e.g. 7.7
     pub lead_distance: f64,  // NOTE: Current lead distance (m), valid when current_base > 0
     pub start_reaction: f64, // TODO: judge mechanism should be implemented.

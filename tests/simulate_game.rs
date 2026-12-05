@@ -311,6 +311,7 @@ fn test_inning_double_play_deterministically() -> Result<(), GameError> {
     let batter_runner = ActiveRunner {
         id: 0,
         skills: RunningSkills {
+            extra_base_tendency: Default::default(),
             speed: 7.0,
             lead_distance: 0.0,
             start_reaction: 0.1,
@@ -320,6 +321,7 @@ fn test_inning_double_play_deterministically() -> Result<(), GameError> {
     let runner_on_first = ActiveRunner {
         id: 1,
         skills: RunningSkills {
+            extra_base_tendency: Default::default(),
             speed: 7.0,
             lead_distance: 0.0,
             start_reaction: 0.1,
@@ -432,6 +434,7 @@ fn test_inning_base_steal_deterministically() -> Result<(), GameError> {
     let runner_on_first = ActiveRunner {
         id: 0,
         skills: RunningSkills {
+            extra_base_tendency: Default::default(),
             speed: 9.5,
             lead_distance: 3.0,
             start_reaction: 0.1,

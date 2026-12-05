@@ -165,6 +165,7 @@ impl Play {
             batter_runner: Some(ActiveRunner {
                 id: self.batter_id,
                 skills: RunningSkills {
+                    extra_base_tendency: Default::default(),
                     speed,
                     lead_distance: 0.0,
                     start_reaction: 0.0,
