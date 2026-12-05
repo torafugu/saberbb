@@ -1,7 +1,7 @@
 use super::{
     Args, Counts, GameSchedule, accumulate, batted_ball_hit_conversion, bip_audit::is_bip,
     derived_seed, flight_carry_diagnostics, infield_position, lift_line_drive_transitions, outfield_alignment, outfield_depth_sweep,
-    paired_airborne_lift,
+    paired_airborne_lift, single_profile,
     upper_angle_batted_ball,
     upper_angle_fence_plays,
 };
@@ -60,6 +60,7 @@ pub(super) enum Comparison {
     OutfieldDepthPolicy,
     InfieldPosition,
     InfieldPositionSeason,
+    InfieldSingleProfile,
     PitchTimingNoiseFloor,
     BattedBallHitConversion,
 }
@@ -78,7 +79,7 @@ impl Comparison {
                 with_outfield_depth_trial(factor as i8, run)
             }
             Self::OutfieldDepthPolicy => with_outfield_depth_trial(ALIGNMENT_BASE_DEPTH_M, run),
-            Self::InfieldPositionSeason => with_outfield_depth_trial(ALIGNMENT_BASE_DEPTH_M, || {
+            Self::InfieldPositionSeason | Self::InfieldSingleProfile => with_outfield_depth_trial(ALIGNMENT_BASE_DEPTH_M, || {
                 with_middle_infield_shift_trial(factor > 0.0, run)
             }),
             Self::PitchTimingNoiseFloor => {
@@ -332,6 +333,12 @@ pub(super) fn run(
              batting results scored as DoublePlay. Qualification is 3.1 PA per simulated \
              team game, rounded half up. Diagnostic AB counts sacrifice-fly outs as at-bats.",
         ),
+        Comparison::InfieldSingleProfile => (
+            None,
+            &[INFIELD_SHIFT_ANGLE_DEG],
+            "middle_infield_angle_toward_second_deg",
+            "The single profile uses +3 m outfield depth and the 4-degree inward middle-infield alignment.",
+        ),
         Comparison::BattedBallHitConversion => (
             None,
             &[DEFAULT_PITCH_TIMING_OBSERVATION_NOISE_FLOOR_MM],
@@ -376,6 +383,7 @@ pub(super) fn run(
             | Comparison::OutfieldDepthPolicy
             | Comparison::InfieldPosition
             | Comparison::InfieldPositionSeason
+            | Comparison::InfieldSingleProfile
     )
     .then(|| {
         games
@@ -392,6 +400,7 @@ pub(super) fn run(
         Comparison::OutfieldDepthPolicy => args.outfield_depth_policy_batter_ids.as_slice(),
         Comparison::InfieldPosition => args.infield_position_batter_ids.as_slice(),
         Comparison::InfieldPositionSeason => args.infield_position_comparison_batter_ids.as_slice(),
+        Comparison::InfieldSingleProfile => args.single_profile_batter_ids.as_slice(),
         _ => &[],
     }
     .iter()
@@ -417,7 +426,9 @@ pub(super) fn run(
         )
     });
     let mut arms = Vec::new();
-    let is_infield_season = matches!(comparison, Comparison::InfieldPositionSeason);
+    let is_infield_season = matches!(comparison, Comparison::InfieldPositionSeason | Comparison::InfieldSingleProfile);
+    let new_single_profile = || matches!(comparison, Comparison::InfieldSingleProfile)
+        .then(|| single_profile::Audit::new(&tracked_ids));
     for &factor in factors {
         let deep_batters_for_arm = deep_batters.as_ref().filter(|_| factor == 1.0);
         let depth_policy = is_depth_policy.then_some(if deep_batters_for_arm.is_some() {
@@ -478,6 +489,7 @@ pub(super) fn run(
         let new_infield_audit = || matches!(comparison, Comparison::InfieldPosition)
             .then(|| infield_position::Audit::new(&tracked_ids));
         let mut pooled_infield = new_infield_audit();
+        let mut pooled_single_profile = new_single_profile();
         let mut pooled_double_plays = 0_u64;
         let mut reports = Vec::new();
         for &seed in &args.seeds {
@@ -491,6 +503,7 @@ pub(super) fn run(
             let mut depth = new_depth_audit();
             let mut alignment = new_alignment_audit();
             let mut infield = new_infield_audit();
+            let mut single_profile = new_single_profile();
             let mut double_plays = 0_u64;
             let mut teams = BTreeMap::new();
             let mut players = BTreeMap::new();
@@ -577,6 +590,9 @@ pub(super) fn run(
                     if let Some(audit) = &mut hit_conversion {
                         audit.observe(batting);
                     }
+                    if let Some(audit) = &mut single_profile {
+                        audit.observe(batting);
+                    }
                     if Some(batting.batter_id) == batter_id {
                         summary.batter_launches.observe(batting);
                     }
@@ -658,6 +674,12 @@ pub(super) fn run(
                     pooled_audit.merge(audit);
                 }
             }
+            if let Some(audit) = single_profile {
+                report["single_profile"] = audit.report(false);
+                if let Some(pooled_audit) = &mut pooled_single_profile {
+                    pooled_audit.merge(audit);
+                }
+            }
             reports.push(report);
             pooled.merge(summary);
             eprintln!(
@@ -726,6 +748,9 @@ pub(super) fn run(
         }
         if let Some(audit) = pooled_infield {
             arm["pooled"]["infield_position"] = audit.report();
+        }
+        if let Some(audit) = pooled_single_profile {
+            arm["pooled"]["single_profile"] = audit.report(true);
         }
         arms.push(arm);
     }

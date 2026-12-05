@@ -67,6 +67,8 @@ mod outfield_depth_sweep;
 mod outfield_alignment;
 #[path = "support/infield_position.rs"]
 mod infield_position;
+#[path = "support/single_profile.rs"]
+mod single_profile;
 #[path = "support/paired_airborne_lift.rs"]
 mod paired_airborne_lift;
 #[path = "support/flight_carry_diagnostics.rs"]
@@ -115,7 +117,7 @@ mod vertical_contact_replay;
     .args([
         "pitch_timing_noise_floor_comparison", "batted_ball_hit_conversion_batter_ids",
         "outfield_depth_comparison", "outfield_alignment_audit", "outfield_depth_policy_comparison",
-        "infield_position_audit", "infield_position_comparison"
+        "infield_position_audit", "infield_position_comparison", "single_profile_batter_ids"
     ])
     .conflicts_with_all([
         "paired_bat_control", "paired_attack_angle", "paired_batting_eye_timing",
@@ -426,6 +428,9 @@ struct Args {
     /// Include batting results for these players in the full-game infield comparison.
     #[arg(long, value_delimiter = ',', requires = "infield_position_comparison")]
     infield_position_comparison_batter_ids: Vec<i64>,
+    /// Profile these hitters' singles on the +3 m outfield and 4-degree inward infield baseline.
+    #[arg(long, value_delimiter = ',', num_args = 1.., conflicts_with = "balance_contact_audit_mode")]
+    single_profile_batter_ids: Vec<i64>,
     /// Trace fair launches at vertical angles from 20 to below 35 degrees through fielding and running.
     #[arg(long, requires = "batted_ball_hit_conversion_batter_ids")]
     upper_angle_batted_ball_diagnostics: bool,
@@ -1265,6 +1270,7 @@ fn schedules(
             || args.outfield_depth_policy_comparison
             || args.infield_position_audit
             || args.infield_position_comparison
+            || !args.single_profile_batter_ids.is_empty()
             || !args.batted_ball_hit_conversion_batter_ids.is_empty()
             || args.bat_control_correction_comparison
             || args.bat_transfer_comparison
@@ -1462,6 +1468,8 @@ fn run(args: Args) -> Result<()> {
         Some(scheduled_batting_comparison::Comparison::InfieldPosition)
     } else if args.infield_position_comparison {
         Some(scheduled_batting_comparison::Comparison::InfieldPositionSeason)
+    } else if !args.single_profile_batter_ids.is_empty() {
+        Some(scheduled_batting_comparison::Comparison::InfieldSingleProfile)
     } else if args.outfield_depth_comparison {
         Some(scheduled_batting_comparison::Comparison::OutfieldDepth)
     } else if !args.batted_ball_hit_conversion_batter_ids.is_empty() {
@@ -2176,6 +2184,15 @@ mod tests {
         let args = Args::try_parse_from(base.into_iter().chain([audit]).chain(batters)).unwrap();
         assert_eq!(args.outfield_alignment_batter_ids, [627, 521]);
         assert!(Args::try_parse_from(base.into_iter().chain([audit, "--outfield-depth-comparison"])).is_err());
+    }
+
+    #[test]
+    fn single_profile_selects_its_own_scheduled_mode() {
+        let base = ["check", "--season", "2026"];
+        let profile = ["--single-profile-batter-ids", "521,627"];
+        let args = Args::try_parse_from(base.into_iter().chain(profile)).unwrap();
+        assert_eq!(args.single_profile_batter_ids, [521, 627]);
+        assert!(Args::try_parse_from(base.into_iter().chain(profile).chain(["--infield-position-comparison"])).is_err());
     }
 
     #[test]
