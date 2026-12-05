@@ -58,6 +58,19 @@ pub struct StealRunnerAdvanceResult {
     pub ruling: Ruling,
 }
 
+impl StealRunnerAdvanceResult {
+    pub(crate) fn completed_at(&self) -> f64 {
+        match self.ruling {
+            Ruling::Safe => self.runner_time,
+            Ruling::Out => self.defense_time,
+        }
+    }
+
+    pub(crate) fn runs_scored(&self) -> u8 {
+        u8::from(self.ruling == Ruling::Safe && self.throw_target_base == Base::Home)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct DoublePlayRunnerAdvanceResult {
     /// Elapsed time from contact through the second play at the base.
@@ -1168,35 +1181,69 @@ impl RunnersOnBase {
         defense: StealDefensePlayResult,
         jump_offset_seconds: f64,
     ) -> Result<StealRunnerAdvanceResult, GameError> {
-        let from_base = match defense.throw_target_base {
-            Base::Second if self.runner_2nd.is_none() => Base::First,
-            Base::Third if self.runner_3rd.is_none() => Base::Second,
-            _ => return Err(GameError::StealTargetBase),
-        };
-        let target_runner = self.runner_on(from_base)?;
-        let runner_time =
-            self.steal_base_runner_time(from_base, defense.throw_target_base)? + jump_offset_seconds;
-        let (ruling, time_difference) = judge(defense.defense_time, runner_time);
-
-        let runner = (ruling == Ruling::Safe).then_some(target_runner);
-        if from_base == Base::First {
-            self.runner_1st = None;
-            self.runner_2nd = runner;
-        } else {
-            self.runner_2nd = None;
-            self.runner_3rd = runner;
+        let target = defense.throw_target_base;
+        if !matches!(target, Base::Second | Base::Third) || self.has_runner_on(target) {
+            return Err(GameError::StealTargetBase);
         }
+        let result = self.steal_result(target, Some(defense.defense_time), jump_offset_seconds)?;
+        self.apply_steal_results(std::slice::from_ref(&result));
+        Ok(result)
+    }
+
+    pub(crate) fn steal_result(
+        &self,
+        target: Base,
+        defense_time: Option<f64>,
+        jump_offset_seconds: f64,
+    ) -> Result<StealRunnerAdvanceResult, GameError> {
+        let origin = steal_origin(target).ok_or(GameError::StealTargetBase)?;
+        let runner = self.runner_on(origin)?;
+        let runner_time = self.steal_base_runner_time(origin, target)? + jump_offset_seconds;
+        let (ruling, time_difference) = defense_time
+            .map(|time| judge(time, runner_time))
+            .unwrap_or((Ruling::Safe, 0.0));
 
         Ok(StealRunnerAdvanceResult {
-            defense_time: defense.defense_time,
+            defense_time: defense_time.unwrap_or(0.0),
             runner_time,
             time_difference,
-            throw_target_base: defense.throw_target_base,
-            target_runner: Some(target_runner),
+            throw_target_base: target,
+            target_runner: Some(runner),
             ruling,
         })
     }
 
+    pub(crate) fn apply_steal_results(&mut self, results: &[StealRunnerAdvanceResult]) {
+        // Clear all participating origins before placing any safe runners.
+        // The runner from first can take second even if the other runner is
+        // still on the way to third when that runner arrives.
+        for result in results {
+            match result.throw_target_base {
+                Base::Second => self.runner_1st = None,
+                Base::Third => self.runner_2nd = None,
+                Base::Home => self.runner_3rd = None,
+                Base::First => unreachable!("first base cannot be stolen"),
+            }
+        }
+        for result in results.iter().filter(|result| result.ruling == Ruling::Safe) {
+            match result.throw_target_base {
+                Base::Second => self.runner_2nd = result.target_runner,
+                Base::Third => self.runner_3rd = result.target_runner,
+                Base::Home => {}
+                Base::First => unreachable!("first base cannot be stolen"),
+            }
+        }
+    }
+
+}
+
+pub(crate) fn steal_origin(target: Base) -> Option<Base> {
+    match target {
+        Base::Second => Some(Base::First),
+        Base::Third => Some(Base::Second),
+        Base::Home => Some(Base::Third),
+        Base::First => None,
+    }
 }
 
 #[cfg(test)]
@@ -1307,6 +1354,7 @@ mod tests {
         StealDefensePlayResult {
             throw_target_base,
             final_fielder_position: Position::SB,
+            cutoff_fielder_position: None,
             defense_time,
         }
     }

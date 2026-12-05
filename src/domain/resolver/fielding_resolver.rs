@@ -411,6 +411,7 @@ impl std::fmt::Display for PlayType {
 pub struct StealDefensePlayResult {
     pub throw_target_base: Base,
     pub final_fielder_position: Position,
+    pub cutoff_fielder_position: Option<Position>,
     pub defense_time: f64,
 }
 
@@ -669,22 +670,32 @@ impl DefensePlayResult {
     }
 }
 
+pub(crate) fn steal_pitch_arrival_time(pitcher: &PitcherInfo, pitch_flight_time: f64) -> f64 {
+    // The stored delivery attribute is centered at zero in generated and legacy rosters.
+    let motion = 1.20 + 0.12 * pitcher.delivery_motion_time.clamp(-3.0, 3.0);
+    motion + pitch_flight_time
+}
+
 pub(crate) fn steal_defense_time(
     target_base: Base,
     pitcher: &PitcherInfo,
     catcher: &CatcherInfo,
     pitch_flight_time: f64,
 ) -> f64 {
-    // The stored delivery attribute is centered at zero in generated and legacy rosters.
-    let motion = 1.20 + 0.12 * pitcher.delivery_motion_time.clamp(-3.0, 3.0);
-    let distance = calculate_polar_distance(
-        &Base::Home.polar_position(),
-        &target_base.polar_position(),
-    );
-    motion
-        + pitch_flight_time
+    let throw_time = |base: Base| {
+        calculate_polar_distance(&Base::Home.polar_position(), &base.polar_position())
+            / catcher.fielder_info.throw_speed
+    };
+    let flight = if target_base == Base::Home {
+        // On a delayed first-and-third steal the middle infielder can return
+        // the throw without tagging at second. Use a reference relay exchange.
+        2.0 * throw_time(Base::Second) + 0.30
+    } else {
+        throw_time(target_base)
+    };
+    steal_pitch_arrival_time(pitcher, pitch_flight_time)
         + catcher.fielder_info.prep_time
-        + distance / catcher.fielder_info.throw_speed
+        + flight
         + TOUCH_PENALTY_TIME
 }
 
@@ -695,15 +706,24 @@ pub fn evaluate_base_stealing(
     pitch_flight_time: f64,
     rng: &mut dyn RandomProvider,
 ) -> StealDefensePlayResult {
-    let final_fielder_position = if rng.random() < WEIGHT_SS_BASE_COVER {
-        Position::SS
-    } else {
-        Position::SB
+    let mut middle_fielder = || {
+        if rng.random() < WEIGHT_SS_BASE_COVER {
+            Position::SS
+        } else {
+            Position::SB
+        }
+    };
+    let (final_fielder_position, cutoff_fielder_position) = match target_base {
+        Base::Second => (middle_fielder(), None),
+        Base::Third => (Position::TB, None),
+        Base::Home => (Position::C, Some(middle_fielder())),
+        Base::First => (Position::FB, None),
     };
 
     StealDefensePlayResult {
         throw_target_base: target_base,
         final_fielder_position,
+        cutoff_fielder_position,
         defense_time: steal_defense_time(target_base, pitcher, catcher, pitch_flight_time),
     }
 }
@@ -1243,6 +1263,7 @@ mod tests {
         let third_result = evaluate_base_stealing(Base::Third, &pitcher, &catcher, 0.42, &mut *third_rng);
 
         assert_eq!(third_result.throw_target_base, Base::Third);
+        assert_eq!(third_result.final_fielder_position, Position::TB);
         assert_near(
             third_result.defense_time,
             expected_steal_defense_time(Base::Third, &pitcher, &catcher),

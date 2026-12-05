@@ -15,9 +15,9 @@ use crate::domain::resolver::fielding_physics::{
     FieldingSelectionPath, RightFieldFirstBaseSnapshot,
 };
 use crate::domain::resolver::fielding_resolver::{
-    DefensePlayResult, PlayContext, PlayType, ThrowLeg, ThrowPlan, evaluate_base_stealing,
-    evaluate_defense_play_from, find_fielder_by_position, plan_double_play, plan_infield_grounder,
-    plan_liner_retouch, process_fielding,
+    DefensePlayResult, PlayContext, PlayType, ThrowLeg, ThrowPlan, evaluate_defense_play_from,
+    find_fielder_by_position, plan_double_play, plan_infield_grounder, plan_liner_retouch,
+    process_fielding,
 };
 use crate::domain::resolver::fielding_timing::DefenseTimeCalculator;
 use crate::domain::resolver::pitching_resolver::{
@@ -35,7 +35,7 @@ use crate::domain::shared::game::{GameResult, GameSchedule};
 use crate::domain::shared::game_stats::{PlayerGameBattingMetrics, PlayerGameFieldingCandidate};
 use crate::domain::shared::pitcher_fatigue::PitchExecutionFatigue;
 use crate::domain::shared::stadium::{Base, Stadium};
-use crate::domain::strategy::baserunning_strategy::{SecondBaseSteal, plan_second_base_steal};
+use crate::domain::strategy::baserunning_strategy::plan_steal;
 use crate::domain::strategy::batting_strategy::{BattedBallIntent, BattingStrategySettings, SwingExecution};
 use crate::domain::strategy::pitching_strategy::{
     PitchCall, PitchEvaluationContext, catcher_preferences, pitcher_preferences,
@@ -52,6 +52,7 @@ use strum_macros::{AsRefStr, EnumString};
 use tracing::info;
 
 mod balk;
+mod steal;
 mod contact_first_ev_audit;
 pub use contact_first_ev_audit::{
     ContactFirstEvPlay, ContactFirstEvSwing, ContactFirstLaunch, with_contact_first_ev_audit,
@@ -1216,88 +1217,6 @@ impl GameState {
         Ok(())
     }
 
-    fn resolve_second_base_steal(
-        &mut self,
-        pitch_seq: u16,
-        attempt: SecondBaseSteal,
-        pitcher: &PitcherInfo,
-        pitch_flight_time: f64,
-    ) -> Result<(), GameError> {
-        let live_pitch = self
-            .game_result
-            .player_battings
-            .last()
-            .is_some_and(|batting| {
-                batting.count_seq == pitch_seq
-                    && matches!(
-                        batting.result,
-                        BattingResult::Take | BattingResult::StrikeSwung | BattingResult::Strikeout
-                    )
-            });
-        if !live_pitch || self.inning_state.out >= MAX_OUT {
-            return Ok(());
-        }
-
-        let catcher = self.current_catcher()?;
-        let defense = evaluate_base_stealing(
-            Base::Second,
-            pitcher,
-            &catcher.catcher,
-            pitch_flight_time,
-            self.rng.as_mut(),
-        );
-        let covering_position = defense.final_fielder_position;
-        let result = self
-            .inning_state
-            .runners
-            .after_base_stealing(defense, attempt.jump_offset_seconds)?;
-        if self.track_position_player_workload {
-            let work = &mut self.game_result.position_player_workloads;
-            work.entry(catcher.id).or_default().fielding += 0.018;
-            if let Some(runner) = result.target_runner {
-                work.entry(runner.id).or_default().running += 0.018;
-            }
-        }
-        self.game_result.add_player_running_from_stolen_base(
-            pitch_seq,
-            self.inning_state.runners.current_runners(),
-            &result,
-        );
-
-        if result.ruling == Ruling::Out {
-            if let Some(cover) = self
-                .current_fielders()
-                .iter()
-                .find(|f| f.position == covering_position)
-            {
-                self.game_result
-                    .add_player_fielding_from_caught_stealing(pitch_seq, catcher.id, cover);
-            }
-            self.inning_state.add_out();
-            // The pitch and the tag share a single count and both count as outs when applicable.
-            if let Some(count) = self
-                .inning
-                .counts
-                .last_mut()
-                .filter(|count| count.seq == pitch_seq)
-            {
-                count.out = self.inning_state.out;
-            }
-            if self.inning_state.out == MAX_OUT
-                && let Some(batter) = self.inning_state.active_batter.as_ref()
-            {
-                let lineup = if self.inning_tb == TB::Top {
-                    &mut self.away_lineup
-                } else {
-                    &mut self.home_lineup
-                };
-                lineup.current_index = usize::from(batter.index.saturating_sub(1));
-                self.finish_plate_appearance();
-            }
-        }
-        Ok(())
-    }
-
     fn resolve_ball_in_play(
         rng: &mut dyn RandomProvider,
         runners: &RunnersOnBase,
@@ -1615,7 +1534,7 @@ impl GameState {
         } else {
             &self.home_manager
         };
-        let steal = plan_second_base_steal(
+        let steal = plan_steal(
             &self.inning_state.runners,
             self.inning_state.out,
             offense
@@ -1857,7 +1776,7 @@ impl GameState {
         };
 
         if let Some(attempt) = steal {
-            self.resolve_second_base_steal(
+            self.resolve_steal(
                 decision_count_seq,
                 attempt,
                 pitcher,
@@ -2723,6 +2642,7 @@ impl InningState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::strategy::baserunning_strategy::{StealAttempt, StealKind};
     use crate::domain::test_support::{active_runner as runner, game_state};
 
     #[test]
@@ -3432,10 +3352,12 @@ mod tests {
             let seq = game.count_seq;
 
             game.resolve_take(101, batter.id, &pitch, RL::Right, &catcher);
-            game.resolve_second_base_steal(
+            game.resolve_steal(
                 seq,
-                SecondBaseSteal {
-                    jump_offset_seconds: 0.0,
+                StealAttempt {
+                    kind: StealKind::Second,
+                    defended_base: Base::Second,
+                    jump_offsets_seconds: [0.0; 2],
                 },
                 &pitcher,
                 pitch.flight_time,
@@ -3488,10 +3410,12 @@ mod tests {
             let seq = game.count_seq;
 
             game.resolve_take(101, batter.id, &pitch, RL::Right, &catcher);
-            game.resolve_second_base_steal(
+            game.resolve_steal(
                 seq,
-                SecondBaseSteal {
-                    jump_offset_seconds: 0.0,
+                StealAttempt {
+                    kind: StealKind::Second,
+                    defended_base: Base::Second,
+                    jump_offsets_seconds: [0.0; 2],
                 },
                 &pitcher,
                 pitch.flight_time,

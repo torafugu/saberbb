@@ -6,6 +6,7 @@ use super::game_stats::{
 };
 use super::player::{Player, PlayerInfo, Position};
 use super::team::Team;
+use crate::domain::resolver::running_resolver::RunningEvent;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -319,6 +320,12 @@ impl GameCursor {
             .filter(|running| running.count_seq == self.count_seq)
             .max_by_key(|running| running.seq)
             .cloned()
+    }
+
+    pub fn current_steal_views(&self) -> impl Iterator<Item = &PlayerGameRunningView> {
+        self.game.player_runnings.iter().filter(|running| {
+            running.count_seq == self.count_seq && running.event == RunningEvent::BaseSteal
+        })
     }
 
     pub fn current_pitching_view(&self) -> Result<PlayerGamePitchingView, GameViewError> {
