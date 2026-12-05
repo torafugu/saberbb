@@ -646,6 +646,21 @@ including deeper outs that turn into extra-base hits. The depth bands use
 projected first ground or wall impact. Both pooled and per-seed reports
 include league and selected batter totals.
 
+### Full-game comparison of batter-specific center field depth
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 73,101,20261204 --single-profile-batter-ids 521 --center-field-depth-policy-comparison > center_field_depth_policy_2026.json
+```
+
+Use the same `SABERBB_DB` as the depth sweep. Each arm plays the same schedule
+and seeds with its own outcomes through the end of each game. The `-3` arm
+moves only the center fielder, only while one of the selected batters is
+active. Both arms start from +3 m outfield depth and 4° inward middle infield.
+Compare `tracked_batters` for batting results, `league.runs` for total scoring,
+and `center_field_depth_policy.by_batter` for runs on each hitter's batted plays
+and advances by existing runners who remain on base. Compare rates using each
+arm's own batted plays, since the games can diverge.
+
 To investigate a specific outlier, select the displayed PA and HR or supply
 `--batter-id ID`. Omit `--season` when matching the career batting screen.
 
@@ -774,6 +789,13 @@ gained and lost and the mean absolute length and thickness offsets for all
 swings. It also reports those offsets for the fixed set of zero-delta fair
 contacts with exit speed at least 40 m/s and vertical launch angle in
 [30°, 40°). Both offset comparisons include swings that miss in a trial.
+
+To check a high-contact batter such as 521, compare the zero-delta and
+`bat_control_delta: -1.0` arms. Live `contact_outcomes` includes singles and
+doubles, the low-angle 10–15° band for 45–50 m/s fair flights, and 45–50 m/s
+balls in play classified as liners with absolute launch direction below 15°.
+Compare counts per swing and the fraction of the hard center liners scored
+as singles. The replay uses the original swing decision and intent.
 
 Compare the upper part of the bat-control correction over a regular season:
 

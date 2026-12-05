@@ -79,6 +79,7 @@ pub use outfield_depth_audit::{
     OUTFIELD_DEPTH_OFFSETS_M, OutfieldAlignmentPlay, OutfieldBatterAlignment, OutfieldDepthPlay,
     with_center_field_depth_audit, with_outfield_alignment_audit, with_outfield_depth_audit,
 };
+pub use outfield_depth_audit::{CenterFieldDepthPolicyPlay, with_center_field_depth_policy};
 mod fence_play_audit;
 pub use fence_play_audit::{
     FencePlayAudit, FencePlayFlight, NEAR_FENCE_BOUNCE_GAP_M, UPPER_ANGLE_MAX_DEG,
@@ -891,14 +892,17 @@ impl GameState {
             self.away_lineup.fielders()
         };
         let depth_offset_m = self.current_outfield_depth_offset_m();
+        let center_depth_offset_m = self.center_field_depth_offset_m
+            + self.inning_state.active_batter.as_ref()
+                .map_or(0, |batter| outfield_depth_audit::policy_depth_delta_m(batter.id));
         if depth_offset_m != 0
             || self.center_field_angle_offset_deg != 0.0
-            || self.center_field_depth_offset_m != 0
+            || center_depth_offset_m != 0
         {
             for fielder in fielders.iter_mut().filter(|f| f.position.is_outfielder()) {
                 let (extra_depth_m, angle) = if fielder.position == Position::CF {
                     (
-                        self.center_field_depth_offset_m,
+                        center_depth_offset_m,
                         fielder.angle() + self.center_field_angle_offset_deg,
                     )
                 } else {
@@ -2133,6 +2137,8 @@ impl GameState {
             swing_contact,
             flight,
         );
+        let center_policy_play = flight
+            .and_then(|_| CenterFieldDepthPolicyPlay::prepare(self, batter_id));
         let count_seq = self.count_seq;
         self.commit_swing(
             pitcher_id,
@@ -2154,6 +2160,9 @@ impl GameState {
             play.record(self, count_seq);
         }
         if let Some(play) = center_depth_play {
+            play.record(self);
+        }
+        if let Some(play) = center_policy_play {
             play.record(self);
         }
         if let Some(play) = infield_play {
@@ -3657,6 +3666,31 @@ mod tests {
                 assert_eq!(trial.current_fielders(), expected);
             }
             assert_eq!(game.current_fielders(), baseline);
+        }
+    }
+
+    #[test]
+    fn center_field_depth_policy_follows_the_active_batter() {
+        let mut game = with_outfield_depth_trial(ALIGNMENT_BASE_DEPTH_M, game_state);
+        for _ in 0..2 {
+            game.advance_half_inning().unwrap();
+            let batter = game.active_batter_for_count().unwrap().id;
+            let standard = game.current_fielders();
+            with_center_field_depth_policy(Arc::new(BTreeSet::from([batter])), -3, || {
+                let mut expected = standard.clone();
+                let center = expected
+                    .iter_mut()
+                    .find(|fielder| fielder.position == Position::CF)
+                    .unwrap();
+                center.polar_position = PolarPosition::new(center.distance() - 3.0, center.angle());
+                assert_eq!(game.current_fielders(), expected);
+                let replay = game.swing_replay_state(game.rng.fork().unwrap());
+                assert_eq!(replay.current_fielders(), expected);
+                game.finish_plate_appearance();
+                assert_ne!(game.active_batter_for_count().unwrap().id, batter);
+                assert_eq!(game.current_fielders(), standard);
+            });
+            assert_eq!(game.current_fielders(), standard);
         }
     }
 

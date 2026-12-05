@@ -10,11 +10,13 @@ use crate::domain::{
         ball::{BattedBall, OutboundResult},
         game_stats::PlayerGameBattingMetrics,
         player::RL,
+        stadium::Base,
     },
 };
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Signed radial offsets from the ordinary starting positions, in meters.
 pub const OUTFIELD_DEPTH_OFFSETS_M: [i8; 4] = [-6, -3, 3, 6];
@@ -58,6 +60,19 @@ pub struct CenterFieldDepthPlay {
     pub alternatives: [Replay; CENTER_FIELD_DEPTH_DELTAS_M.len()],
 }
 
+pub struct CenterFieldDepthPolicyPlay {
+    pub count_seq: u16,
+    pub batter_id: i64,
+    pub runners_before: [Option<i64>; 3],
+    pub runners_after: [Option<i64>; 3],
+}
+
+struct CenterFieldDepthPolicy {
+    batters: Arc<BTreeSet<i64>>,
+    delta_m: i8,
+    plays: Vec<CenterFieldDepthPolicyPlay>,
+}
+
 struct AlignmentCapture {
     by_batter: Rc<BTreeMap<i64, OutfieldBatterAlignment>>,
     plays: Vec<OutfieldAlignmentPlay>,
@@ -67,6 +82,69 @@ thread_local! {
     static PLAYS: RefCell<Option<Vec<OutfieldDepthPlay>>> = const { RefCell::new(None) };
     static ALIGNMENT: RefCell<Option<AlignmentCapture>> = const { RefCell::new(None) };
     static CENTER_DEPTH: RefCell<Option<Vec<CenterFieldDepthPlay>>> = const { RefCell::new(None) };
+    static CENTER_POLICY: RefCell<Option<CenterFieldDepthPolicy>> = const { RefCell::new(None) };
+}
+
+/// Run a full game with a depth delta for the center fielder keyed by the active batter.
+pub fn with_center_field_depth_policy<T>(
+    batters: Arc<BTreeSet<i64>>,
+    delta_m: i8,
+    run: impl FnOnce() -> T,
+) -> (T, Vec<CenterFieldDepthPolicyPlay>) {
+    struct Restore(Option<CenterFieldDepthPolicy>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CENTER_POLICY.replace(self.0.take());
+        }
+    }
+    let _restore = Restore(CENTER_POLICY.replace(Some(CenterFieldDepthPolicy {
+        batters,
+        delta_m,
+        plays: Vec::new(),
+    })));
+    let result = run();
+    let capture = CENTER_POLICY
+        .take()
+        .expect("center field depth policy is active");
+    (result, capture.plays)
+}
+
+pub(super) fn policy_depth_delta_m(batter_id: i64) -> i8 {
+    CENTER_POLICY.with_borrow(|slot| {
+        slot.as_ref()
+            .filter(|policy| policy.batters.contains(&batter_id))
+            .map_or(0, |policy| policy.delta_m)
+    })
+}
+
+fn occupied_bases(state: &GameState) -> [Option<i64>; 3] {
+    let runners = state.inning_state.runners.current_runners();
+    [Base::First, Base::Second, Base::Third].map(|base| runners.runner_id_on(base))
+}
+
+impl CenterFieldDepthPolicyPlay {
+    pub(super) fn prepare(state: &GameState, batter_id: i64) -> Option<Self> {
+        CENTER_POLICY.with_borrow(|slot| {
+            slot.as_ref()
+                .filter(|policy| policy.batters.contains(&batter_id))
+                .map(|_| Self {
+                    count_seq: state.count_seq,
+                    batter_id,
+                    runners_before: occupied_bases(state),
+                    runners_after: [None; 3],
+                })
+        })
+    }
+
+    pub(super) fn record(mut self, state: &GameState) {
+        self.runners_after = occupied_bases(state);
+        CENTER_POLICY.with_borrow_mut(|slot| {
+            slot.as_mut()
+                .expect("center field depth policy is active")
+                .plays
+                .push(self);
+        });
+    }
 }
 
 /// Compare center fielder depth on realized contacts without advancing the live game.
