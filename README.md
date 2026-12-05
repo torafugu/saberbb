@@ -333,6 +333,14 @@ with a relay available to cover home. A partner's advance stands when one
 runner is caught, with stolen-base credit withheld. A run counts if it scores
 before a third out on a tag.
 
+Use `--pitchout-policy off|balanced|aggressive` with `set-manager` to set the
+manager's runner awareness. The default is `balanced`. The catcher uses the
+runner's speed, lead, reaction and the count to call an occasional pitchout.
+Pitchouts are skipped with three balls. An accurately placed pitchout lets the
+catcher begin the throw sooner, while a taken pitchout outside the zone counts
+as a ball. The desktop Defense tactics tab lists the policies, and pitch-by-pitch
+replay marks pitchouts.
+
 
 ## Desktop GUI and management TUI
 

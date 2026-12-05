@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use strum_macros::{AsRefStr, EnumIter};
 
+pub mod pitchout;
 pub mod audit;
 
 const WIDE_AIM_FACTOR: f64 = 3.0;
@@ -1142,10 +1143,21 @@ pub enum TargetZone {
     LowOutside,
     HighInside,
     HighOutside,
+    PitchoutLeft,
+    PitchoutRight,
 }
 impl TargetZone {
     pub fn zone(self) -> BallZone {
         match self {
+            TargetZone::PitchoutLeft | TargetZone::PitchoutRight => {
+                let sign = if self == Self::PitchoutLeft { -1.0 } else { 1.0 };
+                BallZone {
+                    x1: sign * 1.12,
+                    x2: sign * 2.02,
+                    y1: 0.80,
+                    y2: -0.10,
+                }
+            }
             TargetZone::Center => BallZone {
                 x1: -0.25,
                 y1: 0.25,
@@ -1179,6 +1191,10 @@ impl TargetZone {
         }
     }
 
+    pub fn is_pitchout(self) -> bool {
+        matches!(self, Self::PitchoutLeft | Self::PitchoutRight)
+    }
+
     pub fn similarity(self, another: TargetZone) -> TargetZoneSimilarity {
         let is_same_hight = self.zone().x1 == another.zone().x1;
         let is_same_course = self.zone().y1 == another.zone().y1;
@@ -1201,6 +1217,8 @@ pub struct PitchCall {
 impl PitchCall {
     pub fn aim_location(&self) -> BallLocation {
         let mut aim = match self.target_zone {
+            TargetZone::PitchoutLeft => return BallLocation { x: -1.57, y: 0.35 },
+            TargetZone::PitchoutRight => return BallLocation { x: 1.57, y: 0.35 },
             TargetZone::Center => BallLocation { x: 0.0, y: 0.0 },
             TargetZone::LowInside => BallLocation {
                 x: self.target_zone.zone().x1

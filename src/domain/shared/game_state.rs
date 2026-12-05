@@ -37,6 +37,7 @@ use crate::domain::shared::pitcher_fatigue::PitchExecutionFatigue;
 use crate::domain::shared::stadium::{Base, Stadium};
 use crate::domain::strategy::baserunning_strategy::plan_steal;
 use crate::domain::strategy::batting_strategy::{BattedBallIntent, BattingStrategySettings, SwingExecution};
+use crate::domain::strategy::pitching_strategy::pitchout::PitchoutPolicy;
 use crate::domain::strategy::pitching_strategy::{
     PitchCall, PitchEvaluationContext, catcher_preferences, pitcher_preferences,
     reconcile_pitch_call_proposals, scale_pitch_around_zero_two_edge, select_pitching_strategy,
@@ -1529,11 +1530,24 @@ impl GameState {
         }else{None};
 
         let catcher = self.current_catcher()?.catcher;
-        let offense = if self.is_top() {
-            &self.away_manager
+        let (offense, defense) = if self.is_top() {
+            (&self.away_manager, &self.home_manager)
         } else {
-            &self.home_manager
+            (&self.home_manager, &self.away_manager)
         };
+        let count = self.count_status()?;
+        let previous_call = self.inning_state.previous_pitch_call;
+        let pitchout_call = defense
+            .as_ref()
+            .map_or(PitchoutPolicy::default(), |manager| manager.pitchout_policy)
+            .call(
+                &self.inning_state.runners,
+                count,
+                previous_call,
+                pitcher,
+                batter.batting_side,
+                self.rng.as_mut(),
+            );
         let steal = plan_steal(
             &self.inning_state.runners,
             self.inning_state.out,
@@ -1545,51 +1559,54 @@ impl GameState {
             &catcher,
             self.rng.as_mut(),
         );
-        let count = self.count_status()?;
-        let previous_call = self.inning_state.previous_pitch_call;
+        let previous_call = previous_call.filter(|call| !call.target_zone.is_pitchout());
         let score_diff = if self.is_top() {
             i16::from(self.home_total_point) - i16::from(self.away_total_point)
         } else {
             i16::from(self.away_total_point) - i16::from(self.home_total_point)
         };
         let strategy = select_pitching_strategy(&self.inning_state, self.inning_seq, score_diff);
-        let mut pitcher_preferences =
-            pitcher_preferences(pitcher.pitcher_character, &batter, count, previous_call);
-        let mut catcher_preferences =
-            catcher_preferences(catcher.calling_style, &batter, count, previous_call);
-        scale_pitch_around_zero_two_edge(
-            strategy,
-            count,
-            [&mut pitcher_preferences, &mut catcher_preferences],
-        );
-        let context = PitchEvaluationContext::new(pitcher, &batter, strategy, previous_call)
-            .with_one_two_border_aims(self.pitch_border_1_2, count)
-            .with_third_base_risk(
-                self.inning_state.runners.has_runner_on(Base::Third),
-                self.third_base_pitch_risk_weight,
-                self.pitch_location_settings.error_std_dev(pitcher.control)
-                    * fatigue.location_error_scale(),
+        let pitch_call = if let Some(call) = pitchout_call {
+            call
+        } else {
+            let mut pitcher_preferences =
+                pitcher_preferences(pitcher.pitcher_character, &batter, count, previous_call);
+            let mut catcher_preferences =
+                catcher_preferences(catcher.calling_style, &batter, count, previous_call);
+            scale_pitch_around_zero_two_edge(
+                strategy,
+                count,
+                [&mut pitcher_preferences, &mut catcher_preferences],
             );
-        let pitcher_proposals = context.pitcher_proposals(&pitcher_preferences, 3, 2);
-        let catcher_proposals = context.catcher_proposals(&catcher_preferences, 4);
-        let decision = reconcile_pitch_call_proposals(
-            &pitcher_proposals,
-            &catcher_proposals,
-            &pitcher_preferences,
-            &catcher_preferences,
-            &context,
-            0.5,
-        )
-        .ok_or(GameError::NoPitchCall)?;
-        crate::domain::strategy::pitching_strategy::audit::record(
-            pitcher_id,
-            count,
-            &context,
-            [&pitcher_preferences, &catcher_preferences],
-            [&pitcher_proposals, &catcher_proposals],
-            decision,
-        );
-        let pitch_call = decision.pitch_call;
+            let context = PitchEvaluationContext::new(pitcher, &batter, strategy, previous_call)
+                .with_one_two_border_aims(self.pitch_border_1_2, count)
+                .with_third_base_risk(
+                    self.inning_state.runners.has_runner_on(Base::Third),
+                    self.third_base_pitch_risk_weight,
+                    self.pitch_location_settings.error_std_dev(pitcher.control)
+                        * fatigue.location_error_scale(),
+                );
+            let pitcher_proposals = context.pitcher_proposals(&pitcher_preferences, 3, 2);
+            let catcher_proposals = context.catcher_proposals(&catcher_preferences, 4);
+            let decision = reconcile_pitch_call_proposals(
+                &pitcher_proposals,
+                &catcher_proposals,
+                &pitcher_preferences,
+                &catcher_preferences,
+                &context,
+                0.5,
+            )
+            .ok_or(GameError::NoPitchCall)?;
+            crate::domain::strategy::pitching_strategy::audit::record(
+                pitcher_id,
+                count,
+                &context,
+                [&pitcher_preferences, &catcher_preferences],
+                [&pitcher_proposals, &catcher_proposals],
+                decision,
+            );
+            decision.pitch_call
+        };
 
         let hanging_pitch_effect = calculate_hanging_pitch_effect(self.rng.as_mut(), pitcher);
 
@@ -1780,20 +1797,22 @@ impl GameState {
                 decision_count_seq,
                 attempt,
                 pitcher,
-                pitched_ball.flight_time,
+                &pitched_ball,
             )?;
         }
 
         if let Some(record) = self.game_result.player_battings.iter_mut()
             .rev().find(|record| record.count_seq == decision_count_seq) {
-            crate::domain::strategy::pitching_strategy::audit::record_outcome(
-                count,
-                strategy,
-                pitch_call.margin,
-                pitched_ball.actual_location,
-                swing_decision.swung,
-                record,
-            );
+            if pitchout_call.is_none() {
+                crate::domain::strategy::pitching_strategy::audit::record_outcome(
+                    count,
+                    strategy,
+                    pitch_call.margin,
+                    pitched_ball.actual_location,
+                    swing_decision.swung,
+                    record,
+                );
+            }
             record.swing_decision = Some(swing_decision);
         }
 
@@ -3334,6 +3353,48 @@ mod tests {
     }
 
     #[test]
+    fn a_pitchout_can_be_called_without_an_offensive_steal_attempt() {
+        use crate::domain::random_provider::FixedRng;
+        use crate::domain::shared::batting_personnel::{Manager, ManagerBattingPolicy};
+        use crate::domain::strategy::baserunning_strategy::ManagerStealPolicy;
+
+        let mut game = game_state();
+        game.advance_half_inning().unwrap();
+        game.away_manager = Some(Manager {
+            id: 1,
+            name: "Hold runners".to_owned(),
+            batting_policy: ManagerBattingPolicy::default(),
+            lineup_strategy: Default::default(),
+            steal_policy: ManagerStealPolicy::Hold,
+            pitchout_policy: PitchoutPolicy::Off,
+        });
+        game.rng = Box::new(FixedRng::new(0.0));
+        game.inning_state.strike = 1;
+        let mut fast = runner(1001);
+        fast.skills.speed = 10.0;
+        game.inning_state.runners.runner_1st = Some(fast);
+        let mut pitcher = game.current_pitcher().unwrap();
+        for skill in &mut pitcher.pitcher.pitch_skills {
+            skill.velocity = 1.0;
+        }
+        let batter = game.active_batter_for_count().unwrap();
+        game.prepare_plate_appearance(batter.runner());
+        game.deliver_pitch(
+            pitcher.id,
+            &pitcher.pitcher,
+            batter,
+            PitchExecutionFatigue::default(),
+        )
+        .unwrap();
+
+        let pitch = &game.game_result.player_pitchings[0].ball;
+        assert!(pitch.aim_zone.is_pitchout());
+        assert!(pitch.actual_location.x.abs() > 1.0);
+        assert!(!game.game_result.player_runnings.iter()
+            .any(|play| play.event == RunningEvent::BaseSteal));
+    }
+
+    #[test]
     fn second_base_steal_shares_the_pitch_and_retains_an_unfinished_batter() {
         for (speed, safe) in [(11.0, true), (5.0, false)] {
             let mut game = game_state();
@@ -3360,7 +3421,7 @@ mod tests {
                     jump_offsets_seconds: [0.0; 2],
                 },
                 &pitcher,
-                pitch.flight_time,
+                &pitch,
             )
             .unwrap();
 
@@ -3418,7 +3479,7 @@ mod tests {
                     jump_offsets_seconds: [0.0; 2],
                 },
                 &pitcher,
-                pitch.flight_time,
+                &pitch,
             )
             .unwrap();
 

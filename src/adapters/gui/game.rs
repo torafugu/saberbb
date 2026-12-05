@@ -141,6 +141,9 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
                 h2 {"{outcome}"}
                 if let Some(p)=pitching {
                     p {"{p.ball.pitch_type:?} · {p.ball.speed*3.6:.1} km/h"}
+                    if p.ball.aim_zone.is_pitchout() {
+                        p {class:"muted", {tr("ウエスト")}}
+                    }
                     PitchZone {x:p.ball.actual_location.x,y:p.ball.actual_location.y}
                 }
                 if let Some(b)=batting {if b.ball.launch_speed>0.0 {p {class:"muted",{bilingual(format!("打球速度 {:.1} km/h / 打球角度 {:.1}°",b.ball.launch_speed*3.6,b.ball.launch_angle),format!("Exit velocity {:.1} km/h / Launch angle {:.1}°",b.ball.launch_speed*3.6,b.ball.launch_angle))}}}}

@@ -1,10 +1,11 @@
-use super::super::locale::{bilingual, tr};
+use super::super::locale::{bilingual, pitchout_policy_name, tr};
 use super::{RuleTable, Tactic, TacticTable};
 use crate::domain::resolver::fielding_physics::FielderRiskTolerance;
 use crate::domain::shared::game_state::{
     ALIGNMENT_BASE_DEPTH_M, ALIGNMENT_DEEP_DEPTH_M, ALIGNMENT_PULL_SHADE_DEG,
     CENTER_FIELD_DEPTH_DELTAS_M, INFIELD_SHIFT_ANGLE_DEG,
 };
+use crate::domain::strategy::pitching_strategy::pitchout::PitchoutPolicy;
 use dioxus::prelude::*;
 
 #[component]
@@ -58,6 +59,12 @@ pub(super) fn Defense() -> Element {
     ];
     let throws = vec![
         (
+            "ウエスト",
+            tr(
+                "打者から離れる側へ外します。狙いどおりなら捕手は早く送球に移れ、打者が見送ればボールになります。",
+            ),
+        ),
+        (
             "内野ゴロの送球と併殺",
             tr(
                 "塁状況と捕球位置に応じて送球先を決めます。2アウト未満で一塁に走者がいる場合は、送球・ベースカバーと走者の到達時間を比較して併殺やフォースアウトを狙います。",
@@ -81,6 +88,11 @@ pub(super) fn Defense() -> Element {
             column_labels: ["配置", "内容"],
             note: "通常試合では各ポジションの標準配置を使います。以下の配置は比較実験で試せます。",
             rows: formations,
+        }
+        TacticTable {
+            title: "監督の走塁警戒方針",
+            note: "捕手は走者の走速・リード・スタート反応とカウントから盗塁の気配を読みます。投手有利や五分のカウントでウエストを選びやすく、3ボールではウエストしません。",
+            rows: PitchoutPolicy::ALL.into_iter().map(pitchout_policy).collect::<Vec<_>>(),
         }
         TacticTable {
             title: "選手レベルの捕球判断",
@@ -120,4 +132,13 @@ fn catch_tactic(risk: FielderRiskTolerance) -> Tactic {
         .description
         .replace("{margin}", &format!("{:.3}", risk.required_margin_sec()));
     tactic
+}
+
+fn pitchout_policy(policy: PitchoutPolicy) -> Tactic {
+    let description = match policy {
+        PitchoutPolicy::Off => "盗塁警戒のために意図的に外す球を指示しません。",
+        PitchoutPolicy::Balanced => "走者とカウントが揃った場面でウエストを検討します。",
+        PitchoutPolicy::Aggressive => "同じ場面で、標準より高い確率でウエストを指示します。",
+    };
+    Tactic::new(policy, pitchout_policy_name(policy), description)
 }

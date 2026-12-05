@@ -434,6 +434,7 @@ mod tests {
                 batting_policy: Default::default(),
                 lineup_strategy,
                 steal_policy: Default::default(),
+                pitchout_policy: Default::default(),
             });
             assert_eq!(
                 starter(&team, position, &rested, None) == hitter,
