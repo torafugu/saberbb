@@ -18,7 +18,7 @@ use saberbb::{
         resolver::{
             batting_resolver::{
                 SCHEDULED_BAT_TRANSFER_SCALE, with_bat_control_correction_trial, with_bat_transfer_trial,
-                SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION,
+                SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION, SCHEDULED_TIMING_BAT_CONTROL_RETENTION,
                 with_bat_control_correction_axes_trial,
                 with_two_strike_bat_control_correction_trial,
             },
@@ -56,7 +56,7 @@ pub(super) const TWO_STRIKE_RETENTIONS: [f64; 3] = [1.0, 0.90, 0.80];
 const CORRECTION_AXES_ARMS: [(&str, f64, f64); 3] = [
     ("baseline", 1.0, 1.0),
     ("both_75", 0.75, 0.75),
-    ("spatial_75", SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION, 1.0),
+    ("spatial_75", 0.75, 1.0),
 ];
 
 #[derive(Clone, Copy)]
@@ -961,6 +961,7 @@ pub(super) fn run(
         "collision_power_retained_fraction": LIVE_COLLISION_POWER_RETAINED_FRACTION,
         "scheduled_bat_transfer_scale": SCHEDULED_BAT_TRANSFER_SCALE,
         "scheduled_default_upper_spatial_bat_control_retention": SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION,
+        "scheduled_default_upper_timing_bat_control_retention": SCHEDULED_TIMING_BAT_CONTROL_RETENTION,
         "scheduled_outfield_air_direction_extra_deg": SCHEDULED_OUTFIELD_AIR_DIRECTION_EXTRA_DEG,
         "definition": format!(
             "Reuse the same regular-season games, diagnostic seeds and saved pregame history. \

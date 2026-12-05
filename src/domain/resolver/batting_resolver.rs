@@ -27,8 +27,10 @@ pub const CONTACT_THICKNESS_LIMIT_M: f64 = 0.070;
 pub const CONTACT_TIMING_POSITION_SCALE: f64 = 0.75;
 /// Fraction of the bat-side exit-speed contribution used in scheduled games.
 pub const SCHEDULED_BAT_TRANSFER_SCALE: f64 = 0.98;
-/// Fraction of spatial pitch correction above 50% kept in normal games.
+/// Default fraction of spatial pitch correction above 50% kept in scheduled games.
 pub const SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION: f64 = 0.75;
+/// Default fraction of timing correction above 50% kept in scheduled games.
+pub const SCHEDULED_TIMING_BAT_CONTROL_RETENTION: f64 = 0.75;
 
 thread_local! {
     static CONTACT_GEOMETRY_SCALE: std::cell::Cell<f64> =
@@ -67,11 +69,14 @@ pub fn with_bat_control_correction_axes_trial<T>(
 }
 
 /// Use the normal game correction unless an explicit diagnostic has selected both axes.
-pub(crate) fn with_scheduled_bat_control_correction<T>(run: impl FnOnce() -> T) -> T {
+pub(crate) fn with_scheduled_bat_control_correction<T>(
+    [spatial_retention, timing_retention]: [f64; 2],
+    run: impl FnOnce() -> T,
+) -> T {
     if BAT_CONTROL_CORRECTION_RETENTION.get().is_some() {
         run()
     } else {
-        with_bat_control_correction_axes_trial(SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION, 1.0, run)
+        with_bat_control_correction_axes_trial(spatial_retention, timing_retention, run)
     }
 }
 

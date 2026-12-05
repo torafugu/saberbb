@@ -1,3 +1,6 @@
+use crate::domain::resolver::batting_resolver::{
+    SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION, SCHEDULED_TIMING_BAT_CONTROL_RETENTION,
+};
 use crate::proj_dirs;
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
@@ -128,6 +131,8 @@ pub struct SimulationConfig {
     pub swing_speed_cap_ms: f64,
     pub swing_execution: String,
     pub observe_pitch_timing: bool,
+    pub bat_control_upper_spatial_retention: f64,
+    pub bat_control_upper_timing_retention: f64,
     pub catcher_blocking: bool,
     pub pitch_border_1_2: bool,
     pub pitch_third_base_risk_weight: f64,
@@ -147,6 +152,8 @@ impl Default for SimulationConfig {
             swing_speed_cap_ms: 34.0,
             swing_execution: "mixture".into(),
             observe_pitch_timing: true,
+            bat_control_upper_spatial_retention: SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION,
+            bat_control_upper_timing_retention: SCHEDULED_TIMING_BAT_CONTROL_RETENTION,
             catcher_blocking: true,
             pitch_border_1_2: false,
             pitch_third_base_risk_weight: 0.0,
@@ -174,8 +181,23 @@ impl SimulationConfig {
         }
     }
 
+    pub(crate) fn bat_control_correction_retentions(&self) -> anyhow::Result<[f64; 2]> {
+        let spatial = self.bat_control_upper_spatial_retention;
+        let timing = self.bat_control_upper_timing_retention;
+        ensure!(
+            (0.0..=1.0).contains(&spatial),
+            "simulation.bat_control_upper_spatial_retention must be between 0 and 1"
+        );
+        ensure!(
+            (0.0..=1.0).contains(&timing),
+            "simulation.bat_control_upper_timing_retention must be between 0 and 1"
+        );
+        Ok([spatial, timing])
+    }
+
     fn validate(&self) -> anyhow::Result<()> {
         self.swing_execution_model()?;
+        self.bat_control_correction_retentions()?;
         ensure!(
             self.swing_speed_bonus_ms.is_finite() && self.swing_speed_bonus_ms >= 0.0,
             "simulation.swing_speed_bonus_ms must be finite and nonnegative"
@@ -256,9 +278,16 @@ mod tests {
 
     #[test]
     fn simulation_overrides_survive_serialization() {
-        let config = read("language = 'ja-JP'\n[simulation]\ncatcher_blocking = false\nobserve_pitch_timing = false\nswing_execution = 'gaussian'\npitch_control_cap = 1.5\nscheduled_game_seed = 42").unwrap();
+        let config = read("language = 'ja-JP'\n[simulation]\ncatcher_blocking = false\nobserve_pitch_timing = false\nbat_control_upper_spatial_retention = 0.5\nbat_control_upper_timing_retention = 1.0\nswing_execution = 'gaussian'\npitch_control_cap = 1.5\nscheduled_game_seed = 42").unwrap();
         assert!(!config.simulation.catcher_blocking);
         assert!(!config.simulation.observe_pitch_timing);
+        assert_eq!(
+            config
+                .simulation
+                .bat_control_correction_retentions()
+                .unwrap(),
+            [0.5, 1.0]
+        );
         assert_eq!(config.simulation.scheduled_game_seed, Some(42));
         assert_eq!(config.simulation.pitch_control_cap, Some(1.5));
         assert_eq!(
@@ -287,6 +316,10 @@ mod tests {
             "swing_speed_bonus_ms = inf",
             "swing_speed_cap_ms = 0.0",
             "swing_speed_cap_ms = nan",
+            "bat_control_upper_spatial_retention = -0.01",
+            "bat_control_upper_spatial_retention = nan",
+            "bat_control_upper_timing_retention = 1.01",
+            "bat_control_upper_timing_retention = inf",
             "pitch_third_base_risk_weight = 11.0",
             "pitch_location_error_floor = -0.1",
             "pitch_location_irreducible_error = 0.6",

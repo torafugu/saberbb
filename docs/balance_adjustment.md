@@ -842,10 +842,24 @@ to horizontal and vertical pitch-displacement correction. Player ability
 values, execution-noise scaling, and bat-angle calculations stay at their
 ordinary settings. Compare league BA, K/PA and HR/PA, and the selected hitter's
 BA, singles per PA, K/PA and HR. Each arm follows its own results within a game.
-Normal scheduled games use the spatial-only 75% correction setting. This
-command also reports batting-average bands and the highest batting averages
-among qualified hitters for each seed. Qualification uses 3.1 PA per
-simulated team game, rounded half up.
+Normal scheduled games retain 75% of the upper correction on both axes by
+default. To change either independently, set these keys in the application's
+`default-config.toml` under `[simulation]`:
+
+```toml
+[simulation]
+bat_control_upper_spatial_retention = 0.75
+bat_control_upper_timing_retention = 0.75
+```
+
+Both accept 0 through 1. For example, timing 1.0 leaves timing correction at
+full strength while spatial 0.75 reduces the upper spatial correction. The
+explicit comparison arms keep their listed settings regardless of the
+configured values.
+
+This command also reports batting-average bands and the highest batting
+averages among qualified hitters for each seed. Qualification uses 3.1 PA
+per simulated team game, rounded half up.
 
 Use comma-separated batter IDs to compare batting-average drivers for several
 hitters in the same runs:
