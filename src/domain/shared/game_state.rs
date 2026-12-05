@@ -161,6 +161,8 @@ thread_local! {
     static TRIAL_OUTFIELD_DEPTH_OFFSET_M: std::cell::Cell<i8> = const { std::cell::Cell::new(0) };
     static TRIAL_DEEP_BATTERS: std::cell::RefCell<Option<Arc<BTreeSet<i64>>>> =
         const { std::cell::RefCell::new(None) };
+    static TRIAL_MIDDLE_INFIELD_ANGLES: std::cell::Cell<[f64; 2]> =
+        const { std::cell::Cell::new([0.0; 2]) };
 }
 
 /// Set the radial depth offset for games created during a synchronous diagnostic run.
@@ -188,6 +190,23 @@ pub fn with_batter_outfield_depth_trial<T>(
     }
     let _restore = Restore(TRIAL_DEEP_BATTERS.replace(Some(deep_batters)));
     with_outfield_depth_trial(ALIGNMENT_BASE_DEPTH_M, run)
+}
+
+/// Select the middle-infield starting angles for diagnostic games created during `run`.
+pub fn with_middle_infield_shift_trial<T>(toward_second: bool, run: impl FnOnce() -> T) -> T {
+    struct Restore([f64; 2]);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TRIAL_MIDDLE_INFIELD_ANGLES.set(self.0);
+        }
+    }
+    let angles = if toward_second {
+        infield_position_audit::TOWARD_SECOND_BASE_OFFSETS_DEG
+    } else {
+        [0.0; 2]
+    };
+    let _restore = Restore(TRIAL_MIDDLE_INFIELD_ANGLES.replace(angles));
+    run()
 }
 
 #[derive(Clone, Copy, Default, Serialize)]
@@ -671,7 +690,7 @@ impl GameState {
             outfield_depth_offset_m: TRIAL_OUTFIELD_DEPTH_OFFSET_M.get(),
             outfield_deep_batters: TRIAL_DEEP_BATTERS.with_borrow(Clone::clone),
             center_field_angle_offset_deg: 0.0,
-            middle_infield_angle_offsets_deg: [0.0; 2],
+            middle_infield_angle_offsets_deg: TRIAL_MIDDLE_INFIELD_ANGLES.get(),
             pitch_location_settings: PitchLocationSettings::default(),
             pitch_border_1_2: false,
             third_base_pitch_risk_weight: 0.0,

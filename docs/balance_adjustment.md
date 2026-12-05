@@ -565,6 +565,25 @@ The spray bands split the launch angle at 15° to either side of center relative
 to batter handedness. `statuses` reports the matched denominator and any
 replay failures. The source database is read-only.
 
+### Full-game middle-infield positioning
+
+```sh
+export SABERBB_DB="/path/to/saberbb.db"
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 73,101,20261204 --infield-position-comparison --infield-position-comparison-batter-ids 521,627 > infield_position_comparison_2026.json
+```
+
+The full-game comparison plays the same regular-season schedule at 0° and 4°
+of middle-infield movement toward second base. Both defenses use the selected
+positions for every play and the outfield stays at +3 m in both arms. Each game
+starts with the same seed and saved pregame history. Its subsequent pitches
+follow its own outcomes, so home-run totals can differ across arms. The source
+database is read-only.
+
+Compare `league` for batting average, BABIP, singles and home runs per PA,
+`league_fielding.double_plays` for batting results scored as `DoublePlay`, and
+`tracked_batters` for the selected players. These metrics appear in the pooled
+and per-seed reports. The per-seed reports also include `qualified_batting`.
+
 To investigate a specific outlier, select the displayed PA and HR or supply
 `--batter-id ID`. Omit `--season` when matching the career batting screen.
 

@@ -32,9 +32,10 @@ use saberbb::{
             game::{BattingResult, GameResult},
             game_state::{
                 with_airborne_lift_audit, with_airborne_lift_line_drive_trace, with_fence_play_audit,
-                ALIGNMENT_BASE_DEPTH_M, ALIGNMENT_DEEP_DEPTH_M, with_batter_outfield_depth_trial,
-                with_infield_position_audit, with_outfield_alignment_audit, with_outfield_depth_audit,
-                with_outfield_depth_trial,
+                ALIGNMENT_BASE_DEPTH_M, ALIGNMENT_DEEP_DEPTH_M, INFIELD_SHIFT_ANGLE_DEG,
+                with_batter_outfield_depth_trial, with_infield_position_audit,
+                with_middle_infield_shift_trial, with_outfield_alignment_audit,
+                with_outfield_depth_audit, with_outfield_depth_trial,
             },
             game_stats::PlayerGameBatting,
         },
@@ -58,6 +59,7 @@ pub(super) enum Comparison {
     OutfieldAlignment,
     OutfieldDepthPolicy,
     InfieldPosition,
+    InfieldPositionSeason,
     PitchTimingNoiseFloor,
     BattedBallHitConversion,
 }
@@ -76,6 +78,9 @@ impl Comparison {
                 with_outfield_depth_trial(factor as i8, run)
             }
             Self::OutfieldDepthPolicy => with_outfield_depth_trial(ALIGNMENT_BASE_DEPTH_M, run),
+            Self::InfieldPositionSeason => with_outfield_depth_trial(ALIGNMENT_BASE_DEPTH_M, || {
+                with_middle_infield_shift_trial(factor > 0.0, run)
+            }),
             Self::PitchTimingNoiseFloor => {
                 with_pitch_timing_observation_noise_floor(factor / 1000.0, run)
             }
@@ -318,6 +323,15 @@ pub(super) fn run(
             "The live game plays at the usual infield angles. The infield position audit \
              replays its fair grounders at three alternate middle-infield alignments.",
         ),
+        Comparison::InfieldPositionSeason => (
+            None,
+            &[0.0, INFIELD_SHIFT_ANGLE_DEG],
+            "middle_infield_angle_toward_second_deg",
+            "Both arms keep the outfield depth at +3 m. The trial plays both teams with the \
+             shortstop and second baseman 4 degrees toward second base. Double plays count \
+             batting results scored as DoublePlay. Qualification is 3.1 PA per simulated \
+             team game, rounded half up. Diagnostic AB counts sacrifice-fly outs as at-bats.",
+        ),
         Comparison::BattedBallHitConversion => (
             None,
             &[DEFAULT_PITCH_TIMING_OBSERVATION_NOISE_FLOOR_MM],
@@ -361,6 +375,7 @@ pub(super) fn run(
             | Comparison::OutfieldAlignment
             | Comparison::OutfieldDepthPolicy
             | Comparison::InfieldPosition
+            | Comparison::InfieldPositionSeason
     )
     .then(|| {
         games
@@ -376,6 +391,7 @@ pub(super) fn run(
         Comparison::OutfieldAlignment => args.outfield_alignment_batter_ids.as_slice(),
         Comparison::OutfieldDepthPolicy => args.outfield_depth_policy_batter_ids.as_slice(),
         Comparison::InfieldPosition => args.infield_position_batter_ids.as_slice(),
+        Comparison::InfieldPositionSeason => args.infield_position_comparison_batter_ids.as_slice(),
         _ => &[],
     }
     .iter()
@@ -401,6 +417,7 @@ pub(super) fn run(
         )
     });
     let mut arms = Vec::new();
+    let is_infield_season = matches!(comparison, Comparison::InfieldPositionSeason);
     for &factor in factors {
         let deep_batters_for_arm = deep_batters.as_ref().filter(|_| factor == 1.0);
         let depth_policy = is_depth_policy.then_some(if deep_batters_for_arm.is_some() {
@@ -461,6 +478,7 @@ pub(super) fn run(
         let new_infield_audit = || matches!(comparison, Comparison::InfieldPosition)
             .then(|| infield_position::Audit::new(&tracked_ids));
         let mut pooled_infield = new_infield_audit();
+        let mut pooled_double_plays = 0_u64;
         let mut reports = Vec::new();
         for &seed in &args.seeds {
             let mut summary = Summary::default();
@@ -473,6 +491,7 @@ pub(super) fn run(
             let mut depth = new_depth_audit();
             let mut alignment = new_alignment_audit();
             let mut infield = new_infield_audit();
+            let mut double_plays = 0_u64;
             let mut teams = BTreeMap::new();
             let mut players = BTreeMap::new();
             for game in games {
@@ -552,6 +571,9 @@ pub(super) fn run(
                 }
                 for batting in &result.player_battings {
                     summary.league_launches.observe(batting);
+                    if is_infield_season && batting.result == BattingResult::DoublePlay {
+                        double_plays += 1;
+                    }
                     if let Some(audit) = &mut hit_conversion {
                         audit.observe(batting);
                     }
@@ -575,6 +597,10 @@ pub(super) fn run(
             }
             let mut report = summary.report(batter_id, Some(&tracked_required_pa));
             report["seed"] = json!(seed.to_string());
+            if is_infield_season {
+                report["league_fielding"]["double_plays"] = json!(double_plays);
+                pooled_double_plays += double_plays;
+            }
             if let Some(qualified) = qualified {
                 report["qualified_batting"] = qualified;
             }
@@ -651,6 +677,10 @@ pub(super) fn run(
             "pooled": pooled.report(batter_id, None),
             "reports": reports,
         });
+        if is_infield_season {
+            arm["outfield_depth_offset_m"] = json!(ALIGNMENT_BASE_DEPTH_M);
+            arm["pooled"]["league_fielding"]["double_plays"] = json!(pooled_double_plays);
+        }
         if depth_policy.is_some() {
             arm["outfield_depth_offset_m"] = json!(ALIGNMENT_BASE_DEPTH_M);
             arm["eligible_batter_depth_offset_m"] = json!(if deep_batters_for_arm.is_some() {
