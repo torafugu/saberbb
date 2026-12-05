@@ -33,17 +33,14 @@ $u<\sigma(\mathrm{score})$ ならSwing、それ以外はTake。ここで $u$ は
 
 ## 適応と実行誤差
 
-`adapt_to_pitch` は次の係数を水平・垂直・時間のずれに掛ける。
+水平・垂直のずれには `bat_control`、時間のずれには `swing_timing` を使う。通常試合では、各能力 $a$ の応答を補正率 $c=\sigma(a-0.5)$ に変換する。補正率50%を超えた部分には各軸の保持率 $r$（既定値0.75）を適用する。
 
 $$
-\mathrm{adaptation}
-= \operatorname{clamp}\!\left(
-\frac{1-\sigma(\mathrm{bat\_control})+\mathrm{total\_modifier}}{2},\;0.1,\;1.2
-\right)
+c' = c - (1-r)\max(c-0.5,0),\qquad
+\mathrm{adaptation} = \operatorname{clamp}\left(\frac{1-c'+\mathrm{total\_modifier}}{2},\;0.1,\;1.2\right)
 $$
 
-bat_controlが高いほど残留誤差は小さくなる。batting_eyeによるタイミング知覚誤差も $1-\sigma(\mathrm{batting\_eye})$ で減衰する。
-バット角度の基準は $\operatorname{clamp}(30-15\,\mathrm{location.y},10,60)$ 度。角度誤差と動的attack angleは引き続き計算するが、返却する `additional_x_m` / `additional_z_m` は現在0。角度誤差を並進誤差として二重加算しない。
+実行誤差でも `bat_control` が水平・垂直のばらつきとバット角度を、`swing_timing` が時刻のばらつきを担う。`batting_eye` は投球の到達時刻を知覚する段階に効く。バット角度の基準は $\operatorname{clamp}(30-15\,\mathrm{location.y},10,60)$ 度。
 
 ## 接触判定
 

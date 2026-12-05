@@ -177,6 +177,7 @@ impl<R: PlayerRepository> PlayerFactory<R> {
         let attack_angle = self.rng.normal(self.batter_info_probs.attack_angle);
         let bat_control = self.rng.normal(self.batter_info_probs.bat_control);
         let consistency = self.rng.normal(self.batter_info_probs.consistency);
+        let swing_timing = Some(BatterInfo::sample_swing_timing(self.rng.as_mut()));
 
         Ok(BatterInfo {
             batting_side: batting_side,
@@ -188,6 +189,7 @@ impl<R: PlayerRepository> PlayerFactory<R> {
             swing_power: swing_power,
             attack_angle: attack_angle,
             bat_control,
+            swing_timing,
             consistency,
         })
     }

@@ -1965,7 +1965,7 @@ impl GameState {
     ) -> Result<(SwingContactResult, Option<PairedSwing>), GameError> {
         let displacement = adapt_to_pitch_at_count(
             pitch_displacement,
-            batter.bat_control,
+            batter,
             batting_factor,
             self.inning_state.strike,
         );

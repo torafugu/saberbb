@@ -49,6 +49,7 @@ pub(crate) fn batter_info(batting_side: RL) -> BatterInfo {
         swing_power: 1.0,
         attack_angle: 28.0,
         bat_control: 0.8,
+        swing_timing: None,
         consistency: 0.03,
     }
 }

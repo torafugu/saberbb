@@ -18,7 +18,8 @@ Batting is generated and persisted for non-primary-pitcher players. Primary pitc
 | `swing_speed` | `f64` | `batter_info.swing_speed` | Bat speed used for timing impact, exit velocity, and collision spin. |
 | `swing_power` | `f64` | `batter_info.swing_power` | Power value used to scale swing contribution to exit velocity. |
 | `attack_angle` | `f64` | `batter_info.attack_angle` | Baseline attack angle in degrees. |
-| `bat_control` | `f64` | `batter_info.bat_control` | Contact-control skill used to adapt to pitch offset and reduce swing-angle error. |
+| `bat_control` | `f64` | `batter_info.bat_control` | Skill for spatial pitch adjustment, spatial execution noise, and bat-angle control. |
+| `swing_timing` | `Option<f64>` | `batter_info.swing_timing` | Skill for adjusting to pitch arrival and controlling timing execution noise. |
 | `consistency` | `f64` | `batter_info.consistency` | Batter-level consistency value. It is generated and persisted but is not currently used by batting resolution. |
 
 ## Batter Types
@@ -64,6 +65,7 @@ Batting is generated and persisted for non-primary-pitcher players. Primary pitc
 | `swing_power` | `normal_param`: `player/batter_info/swing_power` |
 | `attack_angle` | `normal_param`: `player/batter_info/attack_angle` |
 | `bat_control` | `normal_param`: `player/batter_info/bat_control` |
+| `swing_timing` | Drawn independently of spatial control. A missing value in an existing database uses a stable per-player draw from the same distribution. |
 | `consistency` | `normal_param`: `player/batter_info/consistency` |
 
 Generation happens only when the generated player's primary position is not `P`.

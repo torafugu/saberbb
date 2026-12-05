@@ -328,21 +328,35 @@ pub fn select_swing_execution(
     }
 }
 
+/// Apply the same ability to both axes for callers using the single-skill model.
 pub fn adapt_to_pitch(
     offset: &PitchDisplacement,
     bat_control: f64,
     batting_factor: &BattingFactor,
 ) -> PitchDisplacement {
-    adapt_to_pitch_at_count(offset, bat_control, batting_factor, 0)
+    adapt_to_pitch_with_skills(offset, [bat_control; 2], batting_factor, 0)
 }
 
 pub(crate) fn adapt_to_pitch_at_count(
     offset: &PitchDisplacement,
-    bat_control: f64,
+    batter: &BatterInfo,
     batting_factor: &BattingFactor,
     strikes: u8,
 ) -> PitchDisplacement {
-    let residual = uncorrected_fraction(bat_control, BAT_CONTROL_CORRECTION_MIDPOINT);
+    adapt_to_pitch_with_skills(
+        offset,
+        [batter.bat_control, batter.swing_timing()],
+        batting_factor,
+        strikes,
+    )
+}
+
+fn adapt_to_pitch_with_skills(
+    offset: &PitchDisplacement,
+    [spatial_skill, timing_skill]: [f64; 2],
+    batting_factor: &BattingFactor,
+    strikes: u8,
+) -> PitchDisplacement {
     // Correction above 50% is equivalent to a residual below 50%.
     let [spatial_retention, timing_retention] = (strikes == 2)
         .then(|| TWO_STRIKE_BAT_CONTROL_RETENTION.get())
@@ -350,17 +364,18 @@ pub(crate) fn adapt_to_pitch_at_count(
         .map(|retained| [retained; 2])
         .or_else(|| BAT_CONTROL_CORRECTION_RETENTION.get())
         .unwrap_or([1.0; 2]);
-    let modifier = |retention: f64| {
+    let modifier = |skill, retention: f64| {
+        let residual = uncorrected_fraction(skill, BAT_CONTROL_CORRECTION_MIDPOINT);
         let residual = residual + (0.5 - residual).max(0.0) * (1.0 - retention);
         ((residual + batting_factor.total_modifier) / 2.0).clamp(0.1, 1.2)
     };
-    let spatial_modifier = modifier(spatial_retention);
+    let spatial_modifier = modifier(spatial_skill, spatial_retention);
     // 1. Absorb spatial offset with contact skill (e.g. reduce 0.10m offset to 0.05m)
     let adapted_x = offset.horizontal_offset_m * spatial_modifier;
     let adapted_z = offset.vertical_offset_m * spatial_modifier;
 
-    // 2. Adjust timing offset with bat lag/steering (e.g. shrink 0.012s delay to 0.006s)
-    let adapted_timing = offset.timing_offset_sec * modifier(timing_retention);
+    // 2. Adjust the predicted arrival error with the batter's timing skill.
+    let adapted_timing = offset.timing_offset_sec * modifier(timing_skill, timing_retention);
 
     PitchDisplacement {
         crossfire_multiplier: offset.crossfire_multiplier,
@@ -456,8 +471,8 @@ pub fn with_swing_execution_model<T>(model: SwingExecutionModel, run: impl FnOnc
     run()
 }
 
-fn swing_execution_scale(bat_control: f64) -> f64 {
-    let residual = 1.0 - sigmoid(bat_control - BAT_CONTROL_CORRECTION_MIDPOINT);
+fn swing_execution_scale(ability: f64) -> f64 {
+    let residual = 1.0 - sigmoid(ability - BAT_CONTROL_CORRECTION_MIDPOINT);
     // Keep an execution floor even when the batter can correct most prediction errors.
     0.55_f64.hypot(1.25 * residual)
 }
@@ -482,7 +497,9 @@ impl SwingExecutionError {
     ) -> Self {
         let ratio =
             swing_execution_scale(trial.bat_control) / swing_execution_scale(original.bat_control);
-        self.additional_timing_sec = source.additional_timing_sec * ratio;
+        let timing_ratio =
+            swing_execution_scale(trial.swing_timing()) / swing_execution_scale(original.swing_timing());
+        self.additional_timing_sec = source.additional_timing_sec * timing_ratio;
         self.additional_x_m = source.additional_x_m * ratio;
         self.additional_z_m = source.additional_z_m * ratio;
         self
@@ -537,17 +554,20 @@ pub fn calculate_swing_execution_error(
     } else {
         1.0
     };
-    let mut scale = swing_execution_scale(batter.bat_control) * width;
+    let mut spatial_scale = swing_execution_scale(batter.bat_control) * width;
+    let mut timing_scale = swing_execution_scale(batter.swing_timing()) * width;
     let max_fast_scale = FAST_SWING_MAX_ERROR_SCALE.get();
     if max_fast_scale != 1.0 {
         let fraction = ((batter.swing_speed - FAST_SWING_ERROR_START_MS)
             / (FAST_SWING_ERROR_FULL_MS - FAST_SWING_ERROR_START_MS))
             .clamp(0.0, 1.0);
-        scale *= 1.0 + fraction * (max_fast_scale - 1.0);
+        let fast_scale = 1.0 + fraction * (max_fast_scale - 1.0);
+        spatial_scale *= fast_scale;
+        timing_scale *= fast_scale;
     }
-    error.additional_timing_sec = scale * rng.normal_std(0.002);
-    error.additional_x_m = scale * rng.normal_std(0.015);
-    error.additional_z_m = scale * rng.normal_std(0.020);
+    error.additional_timing_sec = timing_scale * rng.normal_std(0.002);
+    error.additional_x_m = spatial_scale * rng.normal_std(0.015);
+    error.additional_z_m = spatial_scale * rng.normal_std(0.020);
     error
 }
 
@@ -1897,6 +1917,11 @@ mod tests {
             zone_aptitude: 0.0,
             total_modifier: 0.5,
         };
+        let with_control = |bat_control| BatterInfo {
+            bat_control,
+            swing_timing: None,
+            ..batter(RL::Right)
+        };
         let adapted = |control| adapt_to_pitch(&offset, control, &factor);
         with_calibrated_batting(|| {
             let low = adapted(0.0);
@@ -1924,7 +1949,7 @@ mod tests {
             });
             assert_eq!(adapted(1.65), high);
 
-            let at_count = |control, strikes| adapt_to_pitch_at_count(&offset, control, &factor, strikes);
+            let at_count = |control, strikes| adapt_to_pitch_at_count(&offset, &with_control(control), &factor, strikes);
             with_two_strike_bat_control_correction_trial(0.90, || {
                 assert_eq!(at_count(1.65, 0), high);
                 assert_eq!(at_count(1.65, 1), high);
@@ -1941,6 +1966,65 @@ mod tests {
             });
             assert_eq!(at_count(1.65, 2), high);
         });
+    }
+
+    #[test]
+    fn timing_and_spatial_abilities_change_separate_execution_axes() {
+        use crate::domain::random_provider::RealRng;
+
+        let baseline = BatterInfo {
+            bat_control: 0.0,
+            swing_timing: Some(0.0),
+            ..batter(RL::Right)
+        };
+        let better_timing = BatterInfo {
+            swing_timing: Some(1.8),
+            ..baseline
+        };
+        let better_spatial = BatterInfo {
+            bat_control: 1.8,
+            ..baseline
+        };
+        let offset = PitchDisplacement {
+            horizontal_offset_m: 0.08,
+            vertical_offset_m: -0.05,
+            timing_offset_sec: 0.02,
+            ..Default::default()
+        };
+        let factor = BattingFactor {
+            distance_from_zone_edge: 0.0,
+            zone_similarity: 0.0,
+            pitch_similarity: 0.0,
+            zone_aptitude: 0.0,
+            total_modifier: 0.5,
+        };
+        let (ordinary, timing, spatial) = with_bat_control_correction_trial(0.75, || {
+            let adapt = |batter| adapt_to_pitch_at_count(&offset, batter, &factor, 0);
+            (adapt(&baseline), adapt(&better_timing), adapt(&better_spatial))
+        });
+        assert_eq!(timing.horizontal_offset_m, ordinary.horizontal_offset_m);
+        assert_eq!(timing.vertical_offset_m, ordinary.vertical_offset_m);
+        assert!(timing.timing_offset_sec.abs() < ordinary.timing_offset_sec.abs());
+        assert_eq!(spatial.timing_offset_sec, ordinary.timing_offset_sec);
+        assert!(spatial.horizontal_offset_m.abs() < ordinary.horizontal_offset_m.abs());
+        assert!(spatial.vertical_offset_m.abs() < ordinary.vertical_offset_m.abs());
+
+        let location = BallLocation { x: 0.4, y: -0.3 };
+        let simulate = |batter| {
+            with_swing_execution_model(SwingExecutionModel::Mixture, || {
+                calculate_swing_execution_error(&mut RealRng::from_seed(42), batter, &location)
+            })
+        };
+        let ordinary = simulate(&baseline);
+        let timing = simulate(&better_timing);
+        let spatial = simulate(&better_spatial);
+        assert_eq!(timing.additional_x_m, ordinary.additional_x_m);
+        assert_eq!(timing.additional_z_m, ordinary.additional_z_m);
+        assert_eq!(timing.actual_bat_angle_deg, ordinary.actual_bat_angle_deg);
+        assert!(timing.additional_timing_sec.abs() < ordinary.additional_timing_sec.abs());
+        assert_eq!(spatial.additional_timing_sec, ordinary.additional_timing_sec);
+        assert!(spatial.additional_x_m.abs() < ordinary.additional_x_m.abs());
+        assert!(spatial.additional_z_m.abs() < ordinary.additional_z_m.abs());
     }
 
     #[test]
@@ -2109,6 +2193,7 @@ mod tests {
             swing_power: 1.0,
             attack_angle: 28.0,
             bat_control: 0.8,
+            swing_timing: None,
             consistency: 0.03,
         }
     }

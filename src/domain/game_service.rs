@@ -707,6 +707,7 @@ mod tests {
             swing_power: 0.5,
             attack_angle: 10.0,
             bat_control: 1.0,
+            swing_timing: None,
             consistency: 0.03,
         });
 

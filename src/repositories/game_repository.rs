@@ -579,10 +579,7 @@ impl GamePlayerReader for SqlGameRepository {
     fn load_batter_info(&self, player_id: i64) -> Result<BatterInfo, AppError> {
         info!("load_batter_info() started for {}", player_id);
 
-        let query =
-            "SELECT batting_side, batter_type, zone_aptitude, hot_zone_scale, batting_eye, swing_speed, swing_power, attack_angle,
-                bat_control, consistency
-                FROM batter_info WHERE player_id = ?1";
+        let query = "SELECT * FROM batter_info WHERE player_id = ?1";
         self.db_client
             .query_row::<BatterInfo>(query, params![player_id])
     }

@@ -70,6 +70,7 @@ fn main() -> Result<()> {
             swing_power: 1.0,
             attack_angle: 10.0,
             bat_control,
+            swing_timing: None,
             consistency: 0.0,
         };
         for (name, model) in [

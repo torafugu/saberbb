@@ -479,9 +479,28 @@ pub struct BatterInfo {
     pub swing_power: f64,
     pub attack_angle: f64, // Ex. 28.0 deg
     pub bat_control: f64,
+    /// Ability to adjust swing timing and execute it precisely.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swing_timing: Option<f64>,
     pub consistency: f64, // Ex. 0.03
 }
 impl BatterInfo {
+    pub fn swing_timing(&self) -> f64 {
+        self.swing_timing.unwrap_or(self.bat_control)
+    }
+
+    pub(crate) fn sample_swing_timing(rng: &mut dyn RandomProvider) -> f64 {
+        rng.normal_random(0.0, 1.0, 0.05, 1.0, 0.0)
+    }
+
+    /// Give existing database players stable values without consuming game RNG.
+    pub(crate) fn initial_swing_timing(player_id: i64) -> f64 {
+        use crate::domain::random_provider::RealRng;
+
+        let mut rng = RealRng::from_seed((player_id as u64) ^ 0x7e43_d50b_16af_392c);
+        Self::sample_swing_timing(&mut rng)
+    }
+
     pub fn sample_plate_approach(
         &self,
         rng: &mut dyn RandomProvider,
