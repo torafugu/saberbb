@@ -1,5 +1,5 @@
 use super::{
-    Args, Counts, GameSchedule, accumulate, batted_ball_hit_conversion, bip_audit::is_bip,
+    Args, Counts, GameSchedule, accumulate, batted_ball_hit_conversion, bip_audit::is_bip, center_liner_fielding,
     derived_seed, flight_carry_diagnostics, infield_position, lift_line_drive_transitions, outfield_alignment, outfield_depth_sweep,
     paired_airborne_lift, single_profile,
     upper_angle_batted_ball,
@@ -490,6 +490,7 @@ pub(super) fn run(
             .then(|| infield_position::Audit::new(&tracked_ids));
         let mut pooled_infield = new_infield_audit();
         let mut pooled_single_profile = new_single_profile();
+        let mut pooled_center_liners = args.center_liner_fielding.then(center_liner_fielding::Audit::default);
         let mut pooled_double_plays = 0_u64;
         let mut reports = Vec::new();
         for &seed in &args.seeds {
@@ -504,6 +505,7 @@ pub(super) fn run(
             let mut alignment = new_alignment_audit();
             let mut infield = new_infield_audit();
             let mut single_profile = new_single_profile();
+            let mut center_liners = args.center_liner_fielding.then(center_liner_fielding::Audit::default);
             let mut double_plays = 0_u64;
             let mut teams = BTreeMap::new();
             let mut players = BTreeMap::new();
@@ -581,6 +583,9 @@ pub(super) fn run(
                 }
                 if let Some(audit) = &mut upper_angle {
                     audit.observe(game, &result);
+                }
+                if let Some(audit) = &mut center_liners {
+                    audit.observe(seed, game, &result);
                 }
                 for batting in &result.player_battings {
                     summary.league_launches.observe(batting);
@@ -680,6 +685,12 @@ pub(super) fn run(
                     pooled_audit.merge(audit);
                 }
             }
+            if let Some(audit) = center_liners {
+                report["center_liner_fielding"] = audit.report(&tracked_ids, false);
+                if let Some(pooled_audit) = &mut pooled_center_liners {
+                    pooled_audit.merge(audit);
+                }
+            }
             reports.push(report);
             pooled.merge(summary);
             eprintln!(
@@ -751,6 +762,9 @@ pub(super) fn run(
         }
         if let Some(audit) = pooled_single_profile {
             arm["pooled"]["single_profile"] = audit.report(true);
+        }
+        if let Some(audit) = pooled_center_liners {
+            arm["pooled"]["center_liner_fielding"] = audit.report(&tracked_ids, true);
         }
         arms.push(arm);
     }

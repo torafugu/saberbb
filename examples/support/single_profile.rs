@@ -14,6 +14,7 @@ use std::{
 };
 
 const SPEED_EDGES_MS: &[f64] = &[25.0, 35.0, 40.0, 45.0, 50.0];
+pub(super) const HARD_LINER_SPEED_MS: std::ops::Range<f64> = 45.0..50.0;
 const UNKNOWN: &str = "unknown";
 
 type Cell = (&'static str, &'static str);
@@ -91,6 +92,37 @@ impl Profile {
             *self.by_speed_cell.entry(key).or_default() += counts;
         }
     }
+}
+
+fn launch_cell(batting: &PlayerGameBatting) -> Cell {
+    let ball = &batting.ball;
+    let kind = if ball.launch_speed.is_finite()
+        && ball.launch_speed > 0.0
+        && ball.launch_angle.is_finite()
+        && ball.spin_rate.is_finite()
+        && ball.spin_angle.is_finite()
+    {
+        match ball.trajectory() {
+            TrajectoryType::Grounder => "grounder",
+            TrajectoryType::Liner => "liner",
+            TrajectoryType::Fly => "fly",
+            TrajectoryType::PopUp => "popup",
+            TrajectoryType::NA => UNKNOWN,
+        }
+    } else {
+        UNKNOWN
+    };
+    let direction = batting
+        .hla_handedness_sign
+        .filter(|&h| (h == 1.0 || h == -1.0) && batting.hla_model_version == Some(2))
+        .map_or(UNKNOWN, |h| side(-h * batting.final_hla_deg));
+    (kind, direction)
+}
+
+pub(super) fn is_center_hard_liner(batting: &PlayerGameBatting) -> bool {
+    is_bip(batting.result)
+        && HARD_LINER_SPEED_MS.contains(&batting.ball.launch_speed)
+        && launch_cell(batting) == ("liner", "middle")
 }
 
 fn known((kind, direction): Cell) -> bool {
@@ -208,25 +240,7 @@ impl Audit {
         }
         let ball = &batting.ball;
         let has_speed = ball.launch_speed.is_finite() && ball.launch_speed > 0.0;
-        let kind = if has_speed
-            && ball.launch_angle.is_finite()
-            && ball.spin_rate.is_finite()
-            && ball.spin_angle.is_finite()
-        {
-            match ball.trajectory() {
-                TrajectoryType::Grounder => "grounder",
-                TrajectoryType::Liner => "liner",
-                TrajectoryType::Fly => "fly",
-                TrajectoryType::PopUp => "popup",
-                TrajectoryType::NA => UNKNOWN,
-            }
-        } else {
-            UNKNOWN
-        };
-        let direction = batting
-            .hla_handedness_sign
-            .filter(|&h| (h == 1.0 || h == -1.0) && batting.hla_model_version == Some(2))
-            .map_or(UNKNOWN, |h| side(-h * batting.final_hla_deg));
+        let cell = launch_cell(batting);
         let speed = if has_speed {
             band(ball.launch_speed, SPEED_EDGES_MS)
         } else {
@@ -243,9 +257,9 @@ impl Audit {
                 single && batting.fielder_position.is_some_and(|p| p.is_outfielder()),
             ),
         };
-        self.league.observe((kind, direction), &speed, result);
+        self.league.observe(cell, &speed, result);
         if let Some(profile) = self.batters.get_mut(&batting.batter_id) {
-            profile.observe((kind, direction), &speed, result);
+            profile.observe(cell, &speed, result);
         }
     }
 
