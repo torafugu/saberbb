@@ -68,6 +68,11 @@ pub use airborne_lift_audit::{
 mod lift_line_drive_trace;
 pub use lift_line_drive_trace::{LineDriveArm, LineDriveTrace};
 mod outfield_depth_audit;
+mod infield_position_audit;
+pub use infield_position_audit::{
+    GrounderOutcome, INFIELD_SHIFT_ANGLE_DEG, INFIELD_SHIFT_ARMS, InfieldPositionPlay,
+    with_infield_position_audit,
+};
 pub use outfield_depth_audit::{
     ALIGNMENT_BASE_DEPTH_M, ALIGNMENT_DEEP_DEPTH_M, ALIGNMENT_PULL_SHADE_DEG,
     OUTFIELD_ALIGNMENT_ARMS, OUTFIELD_DEPTH_OFFSETS_M, OutfieldAlignmentPlay,
@@ -602,6 +607,8 @@ pub struct GameState {
     outfield_depth_offset_m: i8,
     outfield_deep_batters: Option<Arc<BTreeSet<i64>>>,
     center_field_angle_offset_deg: f64,
+    // Diagnostic offsets from the usual starting angles, in shortstop / second-base order.
+    middle_infield_angle_offsets_deg: [f64; 2],
     pub(crate) pitch_location_settings: PitchLocationSettings,
     pub(crate) pitch_border_1_2: bool,
     pub(crate) third_base_pitch_risk_weight: f64,
@@ -664,6 +671,7 @@ impl GameState {
             outfield_depth_offset_m: TRIAL_OUTFIELD_DEPTH_OFFSET_M.get(),
             outfield_deep_batters: TRIAL_DEEP_BATTERS.with_borrow(Clone::clone),
             center_field_angle_offset_deg: 0.0,
+            middle_infield_angle_offsets_deg: [0.0; 2],
             pitch_location_settings: PitchLocationSettings::default(),
             pitch_border_1_2: false,
             third_base_pitch_risk_weight: 0.0,
@@ -872,6 +880,15 @@ impl GameState {
                 fielder.polar_position = PolarPosition::new(
                     fielder.distance() + f64::from(depth_offset_m),
                     angle,
+                );
+            }
+        }
+        if self.middle_infield_angle_offsets_deg != [0.0; 2] {
+            for fielder in fielders.iter_mut().filter(|f| f.position.is_middle_infielder()) {
+                let index = usize::from(fielder.position == Position::SB);
+                fielder.polar_position = PolarPosition::new(
+                    fielder.distance(),
+                    fielder.angle() + self.middle_infield_angle_offsets_deg[index],
                 );
             }
         }
@@ -2073,6 +2090,14 @@ impl GameState {
             swing_contact,
             flight,
         );
+        let infield_play = infield_position_audit::prepare(
+            self,
+            pitcher_id,
+            batter_id,
+            batter.batting_side,
+            swing_contact,
+            flight,
+        );
         let count_seq = self.count_seq;
         self.commit_swing(
             pitcher_id,
@@ -2091,6 +2116,9 @@ impl GameState {
             play.record(self, count_seq);
         }
         if let Some(play) = alignment_play {
+            play.record(self, count_seq);
+        }
+        if let Some(play) = infield_play {
             play.record(self, count_seq);
         }
         Ok(())

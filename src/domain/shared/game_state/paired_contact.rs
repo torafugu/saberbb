@@ -72,7 +72,7 @@ pub struct Play {
 }
 
 impl Play {
-    fn from_result(game: &GameResult, count_seq: u16, flight: Flight) -> Self {
+    pub(super) fn from_result(game: &GameResult, count_seq: u16, flight: Flight) -> Self {
         let batting_result = game
             .player_battings
             .last()
@@ -255,6 +255,7 @@ impl GameState {
             outfield_depth_offset_m: self.current_outfield_depth_offset_m(),
             outfield_deep_batters: None,
             center_field_angle_offset_deg: self.center_field_angle_offset_deg,
+            middle_infield_angle_offsets_deg: self.middle_infield_angle_offsets_deg,
             away_manager: live.away_manager.clone(),
             home_manager: live.home_manager.clone(),
             batter_characters: live.batter_characters.clone(),

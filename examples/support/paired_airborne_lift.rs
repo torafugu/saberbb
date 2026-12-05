@@ -61,18 +61,18 @@ impl Outcomes {
 }
 
 #[derive(Default, Serialize)]
-struct Change {
+pub(super) struct Change {
     gained: u64,
     lost: u64,
 }
 
 impl Change {
-    fn observe(&mut self, before: bool, after: bool) {
+    pub(super) fn observe(&mut self, before: bool, after: bool) {
         self.gained += u64::from(!before && after);
         self.lost += u64::from(before && !after);
     }
 
-    fn merge(&mut self, other: Self) {
+    pub(super) fn merge(&mut self, other: Self) {
         self.gained += other.gained;
         self.lost += other.lost;
     }

@@ -540,6 +540,31 @@ average, BABIP, doubles and home runs per PA. `tracked_batters` includes the
 requested hitters. Each seed's `qualified_batting` records the qualifying
 batting leaders and the number at or above .400.
 
+### Paired middle-infield positioning on grounders
+
+```sh
+export SABERBB_DB="/path/to/saberbb.db"
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 73,101,20261204 --infield-position-audit --infield-position-batter-ids 521,627 > infield_position_2026.json
+```
+
+The ordinary game uses +3 m outfield depth and standard infield positioning.
+The audit replays each fair in-play grounder with the same launch, runners and
+starting RNG. The shortstop and second baseman each move by 4° at their normal
+distance from home, either toward second base, toward their respective foul
+lines, or toward the batter's pull side. Pull-side positioning uses batting
+handedness. The shifted replays are isolated from subsequent pitches.
+
+Read `pooled.infield_position.league.overall` and `by_spray`, with corresponding
+profiles for tracked batters. Each trial reports gains and losses against the
+same verified grounders. `infield_pickups` counts non-fly recoveries within 50 m
+by infielders, `outfield_singles` counts singles retrieved by outfielders, and
+`batter_outs_at_first` includes outs on the batter on either leg of a play.
+`outfield_single_conversions` follows the same baseline outfield singles
+through the infield pickup and first-base out stages.
+The spray bands split the launch angle at 15° to either side of center relative
+to batter handedness. `statuses` reports the matched denominator and any
+replay failures. The source database is read-only.
+
 To investigate a specific outlier, select the displayed PA and HR or supply
 `--batter-id ID`. Omit `--season` when matching the career batting screen.
 
