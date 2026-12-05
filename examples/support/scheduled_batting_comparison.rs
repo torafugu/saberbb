@@ -18,6 +18,7 @@ use saberbb::{
         resolver::{
             batting_resolver::{
                 SCHEDULED_BAT_TRANSFER_SCALE, with_bat_control_correction_trial, with_bat_transfer_trial,
+                with_bat_control_correction_axes_trial,
                 with_two_strike_bat_control_correction_trial,
             },
             fielding_physics::CatchType,
@@ -51,10 +52,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub(super) const TWO_STRIKE_RETENTIONS: [f64; 3] = [1.0, 0.90, 0.80];
+const CORRECTION_AXES_ARMS: [(&str, f64, f64); 3] = [
+    ("baseline", 1.0, 1.0),
+    ("both_75", 0.75, 0.75),
+    ("spatial_75", 0.75, 1.0),
+];
 
 #[derive(Clone, Copy)]
 pub(super) enum Comparison {
     BatControlCorrection,
+    BatControlCorrectionAxes,
     TwoStrikeBatControlCorrection,
     BatTransfer,
     OutfieldAirDirection,
@@ -74,6 +81,10 @@ impl Comparison {
         match self {
             Self::BattedBallHitConversion => run(),
             Self::BatControlCorrection => with_bat_control_correction_trial(factor, run),
+            Self::BatControlCorrectionAxes => {
+                let (_, spatial, timing) = CORRECTION_AXES_ARMS[factor as usize];
+                with_bat_control_correction_axes_trial(spatial, timing, run)
+            }
             Self::TwoStrikeBatControlCorrection => {
                 with_two_strike_bat_control_correction_trial(factor, run)
             }
@@ -270,6 +281,12 @@ pub(super) fn run(
             "retained_fraction_above_half_correction",
             "Each arm scales only the part of the adapt_to_pitch correction above 50%.",
         ),
+        Comparison::BatControlCorrectionAxes => (
+            args.bat_control_correction_batter_id,
+            &[0.0, 1.0, 2.0],
+            "bat_control_correction_arm",
+            "Compare 100% retention, 75% retention on position and timing, and 75% retention on position only. Retention applies only to the part of the adapt_to_pitch correction above 50%. Hitter attributes, swing execution noise, and batting angle calculations use the ordinary model.",
+        ),
         Comparison::TwoStrikeBatControlCorrection => (
             args.bat_control_correction_batter_id,
             &TWO_STRIKE_RETENTIONS,
@@ -448,6 +465,8 @@ pub(super) fn run(
     let new_center_policy = || policy_batters.as_ref()
         .map(|batters| center_field_depth::PolicyAudit::new(batters));
     for &factor in factors {
+        let correction_axes = matches!(comparison, Comparison::BatControlCorrectionAxes)
+            .then(|| CORRECTION_AXES_ARMS[factor as usize]);
         let deep_batters_for_arm = deep_batters.as_ref().filter(|_| factor == 1.0);
         let depth_policy = is_depth_policy.then_some(if deep_batters_for_arm.is_some() {
             "batter_specific"
@@ -460,6 +479,8 @@ pub(super) fn run(
             } else {
                 format!("outfield direction extra angle {factor} deg")
             }
+        } else if let Some((arm, _, _)) = correction_axes {
+            format!("{factor_key}={arm}")
         } else if let Some(policy) = depth_policy {
             format!("{factor_key}={policy}")
         } else {
@@ -757,7 +778,9 @@ pub(super) fn run(
                 games.len()
             );
         }
-        let value = if let Some(policy) = depth_policy {
+        let value = if let Some((arm, _, _)) = correction_axes {
+            json!(arm)
+        } else if let Some(policy) = depth_policy {
             json!(policy)
         } else if matches!(comparison, Comparison::OutfieldAirDirection) {
             json!(factor > 0.0)
@@ -769,6 +792,10 @@ pub(super) fn run(
             "pooled": pooled.report(batter_id, None),
             "reports": reports,
         });
+        if let Some((_, spatial, timing)) = correction_axes {
+            arm["retained_spatial_fraction_above_half_correction"] = json!(spatial);
+            arm["retained_timing_fraction_above_half_correction"] = json!(timing);
+        }
         if is_infield_season {
             arm["outfield_depth_offset_m"] = json!(ALIGNMENT_BASE_DEPTH_M);
             arm["pooled"]["league_fielding"]["double_plays"] = json!(pooled_double_plays);

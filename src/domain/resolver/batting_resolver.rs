@@ -31,8 +31,8 @@ pub const SCHEDULED_BAT_TRANSFER_SCALE: f64 = 0.98;
 thread_local! {
     static CONTACT_GEOMETRY_SCALE: std::cell::Cell<f64> =
         const { std::cell::Cell::new(CONTACT_TIMING_POSITION_SCALE) };
-    static BAT_CONTROL_CORRECTION_RETENTION: std::cell::Cell<f64> =
-        const { std::cell::Cell::new(1.0) };
+    static BAT_CONTROL_CORRECTION_RETENTION: std::cell::Cell<[f64; 2]> =
+        const { std::cell::Cell::new([1.0; 2]) };
     static TWO_STRIKE_BAT_CONTROL_RETENTION: std::cell::Cell<Option<f64>> =
         const { std::cell::Cell::new(None) };
     static BAT_TRANSFER_SCALE: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
@@ -43,14 +43,24 @@ pub fn with_bat_control_correction_trial<T>(
     retained_fraction: f64,
     run: impl FnOnce() -> T,
 ) -> T {
-    assert!((0.0..=1.0).contains(&retained_fraction));
-    struct Restore(f64);
+    with_bat_control_correction_axes_trial(retained_fraction, retained_fraction, run)
+}
+
+/// Retain separate fractions of the correction above 50% for position and timing.
+pub fn with_bat_control_correction_axes_trial<T>(
+    spatial_retention: f64,
+    timing_retention: f64,
+    run: impl FnOnce() -> T,
+) -> T {
+    let retentions = [spatial_retention, timing_retention];
+    assert!(retentions.iter().all(|r| (0.0..=1.0).contains(r)));
+    struct Restore([f64; 2]);
     impl Drop for Restore {
         fn drop(&mut self) {
             BAT_CONTROL_CORRECTION_RETENTION.set(self.0);
         }
     }
-    let _restore = Restore(BAT_CONTROL_CORRECTION_RETENTION.replace(retained_fraction));
+    let _restore = Restore(BAT_CONTROL_CORRECTION_RETENTION.replace(retentions));
     run()
 }
 
@@ -318,18 +328,22 @@ pub(crate) fn adapt_to_pitch_at_count(
 ) -> PitchDisplacement {
     let residual = uncorrected_fraction(bat_control, BAT_CONTROL_CORRECTION_MIDPOINT);
     // Correction above 50% is equivalent to a residual below 50%.
-    let retained = (strikes == 2)
+    let [spatial_retention, timing_retention] = (strikes == 2)
         .then(|| TWO_STRIKE_BAT_CONTROL_RETENTION.get())
         .flatten()
+        .map(|retained| [retained; 2])
         .unwrap_or_else(|| BAT_CONTROL_CORRECTION_RETENTION.get());
-    let residual = residual + (0.5 - residual).max(0.0) * (1.0 - retained);
-    let total_modifier = ((residual + batting_factor.total_modifier) / 2.0).clamp(0.1, 1.2);
+    let modifier = |retention: f64| {
+        let residual = residual + (0.5 - residual).max(0.0) * (1.0 - retention);
+        ((residual + batting_factor.total_modifier) / 2.0).clamp(0.1, 1.2)
+    };
+    let spatial_modifier = modifier(spatial_retention);
     // 1. Absorb spatial offset with contact skill (e.g. reduce 0.10m offset to 0.05m)
-    let adapted_x = offset.horizontal_offset_m * total_modifier;
-    let adapted_z = offset.vertical_offset_m * total_modifier;
+    let adapted_x = offset.horizontal_offset_m * spatial_modifier;
+    let adapted_z = offset.vertical_offset_m * spatial_modifier;
 
     // 2. Adjust timing offset with bat lag/steering (e.g. shrink 0.012s delay to 0.006s)
-    let adapted_timing = offset.timing_offset_sec * total_modifier;
+    let adapted_timing = offset.timing_offset_sec * modifier(timing_retention);
 
     PitchDisplacement {
         crossfire_multiplier: offset.crossfire_multiplier,
@@ -1880,6 +1894,16 @@ mod tests {
                 assert!((trial.horizontal_offset_m - expected).abs() < 1e-12);
                 assert!((trial.vertical_offset_m + 0.5 * expected).abs() < 1e-12);
                 assert!((trial.timing_offset_sec - 0.02 * expected).abs() < 1e-12);
+            });
+            assert_eq!(adapted(1.65), high);
+            let both = with_bat_control_correction_trial(0.75, || adapted(1.65));
+            with_bat_control_correction_axes_trial(0.75, 1.0, || {
+                assert_eq!(adapted(0.0), low);
+                assert_eq!(adapted(0.5), midpoint);
+                let trial = adapted(1.65);
+                assert_eq!(trial.horizontal_offset_m, both.horizontal_offset_m);
+                assert_eq!(trial.vertical_offset_m, both.vertical_offset_m);
+                assert_eq!(trial.timing_offset_sec, high.timing_offset_sec);
             });
             assert_eq!(adapted(1.65), high);
 

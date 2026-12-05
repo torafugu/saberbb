@@ -829,6 +829,20 @@ appearance, and home runs per plate appearance. For the selected hitter, also
 compare fair launches at EV ≥45 m/s and fair launches at EV ≥40 m/s with
 VLA in [30°, 40°). Use `--seeds 7,42,20261108` for three replications.
 
+To check 75% on independent seeds and isolate position correction in full games:
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 137,241,20261205 --bat-control-correction-comparison --bat-control-correction-axes --bat-control-correction-batter-id 521 > bat_control_correction_axes_holdout_2026.json
+```
+
+The three arms are `baseline` (position and timing 100%), `both_75`
+(both 75%), and `spatial_75` (position 75%, timing 100%). Percentages apply
+to the part of pitch-displacement correction above 50%. Position here refers
+to horizontal and vertical pitch-displacement correction. Player ability
+values, execution-noise scaling, and bat-angle calculations stay at their
+ordinary settings. Compare league BA, K/PA and HR/PA, and the selected hitter's
+BA, singles per PA, K/PA and HR. Each arm follows its own results within a game.
+
 For the narrower two-strike trial, start by replaying the same swings in
 scheduled games, using their original pitches, swing decisions, intents, and
 starting RNG states:
