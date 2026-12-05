@@ -65,6 +65,8 @@ mod lift_line_drive_transitions;
 mod outfield_depth_sweep;
 #[path = "support/outfield_alignment.rs"]
 mod outfield_alignment;
+#[path = "support/infield_position.rs"]
+mod infield_position;
 #[path = "support/paired_airborne_lift.rs"]
 mod paired_airborne_lift;
 #[path = "support/flight_carry_diagnostics.rs"]
@@ -112,7 +114,8 @@ mod vertical_contact_replay;
 #[command(group(clap::ArgGroup::new("scheduled_pitch_timing_and_fielding_mode")
     .args([
         "pitch_timing_noise_floor_comparison", "batted_ball_hit_conversion_batter_ids",
-        "outfield_depth_comparison", "outfield_alignment_audit", "outfield_depth_policy_comparison"
+        "outfield_depth_comparison", "outfield_alignment_audit", "outfield_depth_policy_comparison",
+        "infield_position_audit"
     ])
     .conflicts_with_all([
         "paired_bat_control", "paired_attack_angle", "paired_batting_eye_timing",
@@ -411,6 +414,12 @@ struct Args {
     /// Include scouting and batting results for these batters in the full-game policy comparison.
     #[arg(long, value_delimiter = ',', requires = "outfield_depth_policy_comparison")]
     outfield_depth_policy_batter_ids: Vec<i64>,
+    /// Replay the same fair grounders at alternate middle-infield starting angles.
+    #[arg(long, conflicts_with = "balance_contact_audit_mode")]
+    infield_position_audit: bool,
+    /// Include individual grounder replays for these batters in the infield position audit.
+    #[arg(long, value_delimiter = ',', requires = "infield_position_audit")]
+    infield_position_batter_ids: Vec<i64>,
     /// Trace fair launches at vertical angles from 20 to below 35 degrees through fielding and running.
     #[arg(long, requires = "batted_ball_hit_conversion_batter_ids")]
     upper_angle_batted_ball_diagnostics: bool,
@@ -1248,6 +1257,7 @@ fn schedules(
             || args.outfield_depth_comparison
             || args.outfield_alignment_audit
             || args.outfield_depth_policy_comparison
+            || args.infield_position_audit
             || !args.batted_ball_hit_conversion_batter_ids.is_empty()
             || args.bat_control_correction_comparison
             || args.bat_transfer_comparison
@@ -1441,6 +1451,8 @@ fn run(args: Args) -> Result<()> {
         Some(scheduled_batting_comparison::Comparison::OutfieldAlignment)
     } else if args.outfield_depth_policy_comparison {
         Some(scheduled_batting_comparison::Comparison::OutfieldDepthPolicy)
+    } else if args.infield_position_audit {
+        Some(scheduled_batting_comparison::Comparison::InfieldPosition)
     } else if args.outfield_depth_comparison {
         Some(scheduled_batting_comparison::Comparison::OutfieldDepth)
     } else if !args.batted_ball_hit_conversion_batter_ids.is_empty() {
@@ -2155,6 +2167,18 @@ mod tests {
         let args = Args::try_parse_from(base.into_iter().chain([audit]).chain(batters)).unwrap();
         assert_eq!(args.outfield_alignment_batter_ids, [627, 521]);
         assert!(Args::try_parse_from(base.into_iter().chain([audit, "--outfield-depth-comparison"])).is_err());
+    }
+
+    #[test]
+    fn infield_position_audit_is_a_standalone_scheduled_mode() {
+        let base = ["check", "--season", "2026"];
+        let audit = "--infield-position-audit";
+        let batters = ["--infield-position-batter-ids", "627,521"];
+        assert!(Args::try_parse_from(base.into_iter().chain(batters)).is_err());
+        assert!(Args::try_parse_from(base.into_iter().chain([audit])).is_ok());
+        let args = Args::try_parse_from(base.into_iter().chain([audit]).chain(batters)).unwrap();
+        assert_eq!(args.infield_position_batter_ids, [627, 521]);
+        assert!(Args::try_parse_from(base.into_iter().chain([audit, "--outfield-alignment-audit"])).is_err());
     }
 
     #[test]
