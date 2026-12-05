@@ -239,6 +239,51 @@ impl FieldingCounts {
     }
 }
 
+/// Exact decomposition of H/AB versus the same arm's league without this hitter.
+fn batting_average_drivers(batter: &Counts, league: &Counts) -> Value {
+    let batter_bip = batter.ab - batter.strikeouts - batter.hr;
+    let league_bip = league.ab - league.strikeouts - league.hr;
+    let rest_bip = league_bip - batter_bip;
+    if batter_bip == 0 || rest_bip == 0 {
+        return Value::Null;
+    }
+    let rest_ab = (league.ab - batter.ab) as f64;
+    let batter_ab = batter.ab as f64;
+    let k = batter.strikeouts as f64 / batter_ab;
+    let rest_k = (league.strikeouts - batter.strikeouts) as f64 / rest_ab;
+    let hr = batter.hr as f64 / batter_ab;
+    let rest_hr = (league.hr - batter.hr) as f64 / rest_ab;
+    let bip = batter_bip as f64 / batter_ab;
+    let rest_bip_rate = rest_bip as f64 / rest_ab;
+    let hit_on_bip = [batter.single, batter.double, batter.triple]
+        .map(|hits| hits as f64 / batter_bip as f64);
+    let rest_hit_on_bip = [league.single - batter.single, league.double - batter.double, league.triple - batter.triple]
+        .map(|hits| hits as f64 / rest_bip as f64);
+    let babip = hit_on_bip.iter().sum::<f64>();
+    let rest_babip = rest_hit_on_bip.iter().sum::<f64>();
+    // Symmetric product decomposition of BA = HR/AB + (1 - K/AB - HR/AB) * BABIP.
+    let mean_babip = (babip + rest_babip) / 2.0;
+    let mean_bip_rate = (bip + rest_bip_rate) / 2.0;
+    let strikeout_effect = (rest_k - k) * mean_babip;
+    let home_run_effect = (hr - rest_hr) * (1.0 - mean_babip);
+    let conversion = std::array::from_fn::<_, 3, _>(|i| {
+        (hit_on_bip[i] - rest_hit_on_bip[i]) * mean_bip_rate
+    });
+    json!({
+        "batter": { "ba": hr + bip * babip, "k_per_ab": k, "hr_per_ab": hr, "bip_per_ab": bip, "babip": babip },
+        "rest_of_league": { "ba": rest_hr + rest_bip_rate * rest_babip, "k_per_ab": rest_k, "hr_per_ab": rest_hr, "bip_per_ab": rest_bip_rate, "babip": rest_babip },
+        "ba_difference": (hr + bip * babip) - (rest_hr + rest_bip_rate * rest_babip),
+        "ba_effects": {
+            "strikeouts": strikeout_effect,
+            "home_runs": home_run_effect,
+            "hit_conversion": conversion.iter().sum::<f64>(),
+            "hit_conversion_by_result": {
+                "single": conversion[0], "double": conversion[1], "triple": conversion[2],
+            },
+        },
+    })
+}
+
 #[derive(Default)]
 struct Summary {
     league: Counts,
@@ -250,6 +295,12 @@ struct Summary {
 }
 
 impl Summary {
+    fn report_batting_average_drivers(&self) -> Value {
+        json!(self.tracked_batters.iter().map(|(&id, counts)| {
+            json!({"batter_id": id, "decomposition": batting_average_drivers(counts, &self.league)})
+        }).collect::<Vec<_>>())
+    }
+
     fn report(&self, batter_id: Option<i64>, required_pa: Option<&BTreeMap<i64, u64>>) -> Value {
         let mut league = self.league.json();
         league["doubles_per_pa"] = json!((self.league.pa > 0)
@@ -453,6 +504,7 @@ pub(super) fn run(
             .collect::<BTreeMap<_, _>>()
     });
     let tracked_ids: BTreeSet<_> = match comparison {
+        Comparison::BatControlCorrectionAxes => args.bat_control_correction_batter_ids.as_slice(),
         Comparison::BattedBallHitConversion => args.batted_ball_hit_conversion_batter_ids.as_slice(),
         Comparison::PitchTimingNoiseFloor => args.pitch_timing_noise_floor_batter_ids.as_slice(),
         Comparison::OutfieldDepth => args.outfield_depth_batter_ids.as_slice(),
@@ -466,6 +518,7 @@ pub(super) fn run(
     .iter()
     .copied()
     .collect();
+    let report_ba_drivers = matches!(comparison, Comparison::BatControlCorrectionAxes) && !tracked_ids.is_empty();
     for id in &tracked_ids {
         ensure!(
             roster.as_ref().is_some_and(|roster| roster.contains_key(id)),
@@ -715,6 +768,9 @@ pub(super) fn run(
             }
             let mut report = summary.report(batter_id, Some(&tracked_required_pa));
             report["seed"] = json!(seed.to_string());
+            if report_ba_drivers {
+                report["batting_average_drivers"] = summary.report_batting_average_drivers();
+            }
             if is_infield_season {
                 report["league_fielding"]["double_plays"] = json!(double_plays);
                 pooled_double_plays += double_plays;
@@ -825,6 +881,9 @@ pub(super) fn run(
             arm["retained_spatial_fraction_above_half_correction"] = json!(spatial);
             arm["retained_timing_fraction_above_half_correction"] = json!(timing);
         }
+        if report_ba_drivers {
+            arm["pooled"]["batting_average_drivers"] = pooled.report_batting_average_drivers();
+        }
         if is_infield_season {
             arm["outfield_depth_offset_m"] = json!(ALIGNMENT_BASE_DEPTH_M);
             arm["pooled"]["league_fielding"]["double_plays"] = json!(pooled_double_plays);
@@ -915,4 +974,37 @@ pub(super) fn run(
         report["outfield_scouting"] = scouting.report(&tracked_ids);
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batting_average_drivers_reconcile_with_the_league_excluding_the_batter() {
+        let batter = Counts {
+            ab: 100, strikeouts: 10, hr: 10, single: 25, double: 6, triple: 1,
+            ..Counts::default()
+        };
+        let league = Counts {
+            ab: 200, strikeouts: 40, hr: 15, single: 41, double: 9, triple: 1,
+            ..Counts::default()
+        };
+        let report = batting_average_drivers(&batter, &league);
+        let near = |actual: f64, expected: f64| assert!((actual - expected).abs() < 1e-12);
+        let number = |value: &Value| value.as_f64().unwrap();
+        near(number(&report["batter"]["ba"]), 0.42);
+        near(number(&report["rest_of_league"]["ba"]), 0.24);
+        let effects = &report["ba_effects"];
+        near(
+            number(&effects["strikeouts"]) + number(&effects["home_runs"])
+                + number(&effects["hit_conversion"]),
+            0.18,
+        );
+        near(
+            effects["hit_conversion_by_result"].as_object().unwrap().values().map(number).sum(),
+            number(&effects["hit_conversion"]),
+        );
+        assert!(batting_average_drivers(&Counts::default(), &league).is_null());
+    }
 }

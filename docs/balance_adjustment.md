@@ -847,6 +847,22 @@ command also reports batting-average bands and the highest batting averages
 among qualified hitters for each seed. Qualification uses 3.1 PA per
 simulated team game, rounded half up.
 
+Use comma-separated batter IDs to compare batting-average drivers for several
+hitters in the same runs:
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 137,241,20261205 --bat-control-correction-comparison --bat-control-correction-axes --bat-control-correction-batter-ids 521,627,621,584 > bat_control_batting_average_drivers_2026.json
+```
+
+`batting_average_drivers` compares each batter with the rest of the league
+in that arm, per seed and pooled. H/AB equals HR/AB plus BIP/AB times BABIP,
+with BIP defined as AB minus strikeouts and home runs. The report splits the
+batting-average gap into strikeouts, home runs, and non-home-run hit conversion.
+The conversion contribution is also split by singles, doubles, and triples.
+The product terms are allocated symmetrically using the two sides' mean
+BABIP and BIP/AB. The decomposition is descriptive. It is null when either
+side has zero balls in play.
+
 For the narrower two-strike trial, start by replaying the same swings in
 scheduled games, using their original pitches, swing decisions, intents, and
 starting RNG states:
