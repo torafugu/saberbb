@@ -255,6 +255,7 @@ impl GameState {
             outfield_depth_offset_m: self.current_outfield_depth_offset_m(),
             outfield_deep_batters: None,
             center_field_angle_offset_deg: self.center_field_angle_offset_deg,
+            center_field_depth_offset_m: self.center_field_depth_offset_m,
             middle_infield_angle_offsets_deg: self.middle_infield_angle_offsets_deg,
             away_manager: live.away_manager.clone(),
             home_manager: live.home_manager.clone(),

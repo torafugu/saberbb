@@ -71,6 +71,8 @@ mod infield_position;
 mod single_profile;
 #[path = "support/center_liner_fielding.rs"]
 mod center_liner_fielding;
+#[path = "support/center_field_depth.rs"]
+mod center_field_depth;
 #[path = "support/paired_airborne_lift.rs"]
 mod paired_airborne_lift;
 #[path = "support/flight_carry_diagnostics.rs"]
@@ -436,6 +438,9 @@ struct Args {
     /// Compare singles and outs on 45–50 m/s center-direction liners in the singles profile.
     #[arg(long, requires = "single_profile_batter_ids")]
     center_liner_fielding: bool,
+    /// Replay the singles-profile contacts with just the center fielder 3 m and 6 m shallower.
+    #[arg(long, requires = "single_profile_batter_ids")]
+    center_field_depth_sweep: bool,
     /// Trace fair launches at vertical angles from 20 to below 35 degrees through fielding and running.
     #[arg(long, requires = "batted_ball_hit_conversion_batter_ids")]
     upper_angle_batted_ball_diagnostics: bool,
@@ -2201,6 +2206,10 @@ mod tests {
         assert!(Args::try_parse_from(base.into_iter().chain([fielding])).is_err());
         let args = Args::try_parse_from(base.into_iter().chain(profile).chain([fielding])).unwrap();
         assert!(args.center_liner_fielding);
+        let sweep = "--center-field-depth-sweep";
+        assert!(Args::try_parse_from(base.into_iter().chain([sweep])).is_err());
+        let args = Args::try_parse_from(base.into_iter().chain(profile).chain([sweep])).unwrap();
+        assert!(args.center_field_depth_sweep);
         assert!(Args::try_parse_from(base.into_iter().chain(profile).chain(["--infield-position-comparison"])).is_err());
     }
 
