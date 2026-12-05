@@ -32,8 +32,8 @@ use saberbb::{
             game::{BattingResult, GameResult},
             game_state::{
                 with_airborne_lift_audit, with_airborne_lift_line_drive_trace, with_fence_play_audit,
-                ALIGNMENT_BASE_DEPTH_M, with_outfield_alignment_audit, with_outfield_depth_audit,
-                with_outfield_depth_trial,
+                ALIGNMENT_BASE_DEPTH_M, ALIGNMENT_DEEP_DEPTH_M, with_batter_outfield_depth_trial,
+                with_outfield_alignment_audit, with_outfield_depth_audit, with_outfield_depth_trial,
             },
             game_stats::PlayerGameBatting,
         },
@@ -43,6 +43,7 @@ use saberbb::{
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 pub(super) const TWO_STRIKE_RETENTIONS: [f64; 3] = [1.0, 0.90, 0.80];
 
@@ -54,6 +55,7 @@ pub(super) enum Comparison {
     OutfieldAirDirection,
     OutfieldDepth,
     OutfieldAlignment,
+    OutfieldDepthPolicy,
     PitchTimingNoiseFloor,
     BattedBallHitConversion,
 }
@@ -69,6 +71,7 @@ impl Comparison {
             Self::BatTransfer => with_bat_transfer_trial(factor, run),
             Self::OutfieldAirDirection => with_outfield_air_direction_expansion(factor, run),
             Self::OutfieldDepth | Self::OutfieldAlignment => with_outfield_depth_trial(factor as i8, run),
+            Self::OutfieldDepthPolicy => with_outfield_depth_trial(ALIGNMENT_BASE_DEPTH_M, run),
             Self::PitchTimingNoiseFloor => {
                 with_pitch_timing_observation_noise_floor(factor / 1000.0, run)
             }
@@ -295,6 +298,15 @@ pub(super) fn run(
             "The scheduled game uses the fixed baseline depth. Depth-only, pull-side-only and \
              combined alignments replay the same contacts using a separately scouted batter profile.",
         ),
+        Comparison::OutfieldDepthPolicy => (
+            None,
+            &[0.0, 1.0],
+            "outfield_depth_policy",
+            "The fixed arm uses +3 m against every batter. The batter-specific arm uses +6 m \
+             against hitters flagged by the separate scouting seed, and +3 m otherwise. \
+             Qualification is 3.1 PA per simulated team game, rounded half up. Diagnostic AB \
+             counts sacrifice-fly outs as at-bats.",
+        ),
         Comparison::BattedBallHitConversion => (
             None,
             &[DEFAULT_PITCH_TIMING_OBSERVATION_NOISE_FLOOR_MM],
@@ -336,6 +348,7 @@ pub(super) fn run(
             | Comparison::BattedBallHitConversion
             | Comparison::OutfieldDepth
             | Comparison::OutfieldAlignment
+            | Comparison::OutfieldDepthPolicy
     )
     .then(|| {
         games
@@ -349,6 +362,7 @@ pub(super) fn run(
         Comparison::PitchTimingNoiseFloor => args.pitch_timing_noise_floor_batter_ids.as_slice(),
         Comparison::OutfieldDepth => args.outfield_depth_batter_ids.as_slice(),
         Comparison::OutfieldAlignment => args.outfield_alignment_batter_ids.as_slice(),
+        Comparison::OutfieldDepthPolicy => args.outfield_depth_policy_batter_ids.as_slice(),
         _ => &[],
     }
     .iter()
@@ -360,19 +374,35 @@ pub(super) fn run(
             "batter {id} is missing from the selected regular-season rosters"
         );
     }
-    let scouting = if matches!(comparison, Comparison::OutfieldAlignment) {
+    let is_depth_policy = matches!(comparison, Comparison::OutfieldDepthPolicy);
+    let scouting = if is_depth_policy || matches!(comparison, Comparison::OutfieldAlignment) {
         Some(outfield_alignment::Scouting::run(args, games, repo, &simulation, power_median)?)
     } else {
         None
     };
+    let deep_batters = scouting.as_ref().filter(|_| is_depth_policy).map(|scouting| {
+        Arc::new(
+            scouting.alignments.iter()
+                .filter_map(|(&id, alignment)| alignment.deeper.then_some(id))
+                .collect::<BTreeSet<_>>(),
+        )
+    });
     let mut arms = Vec::new();
     for &factor in factors {
+        let deep_batters_for_arm = deep_batters.as_ref().filter(|_| factor == 1.0);
+        let depth_policy = is_depth_policy.then_some(if deep_batters_for_arm.is_some() {
+            "batter_specific"
+        } else {
+            "fixed"
+        });
         let label = if matches!(comparison, Comparison::OutfieldAirDirection) {
             if factor.is_infinite() {
                 "outfield direction unrestricted".to_owned()
             } else {
                 format!("outfield direction extra angle {factor} deg")
             }
+        } else if let Some(policy) = depth_policy {
+            format!("{factor_key}={policy}")
         } else {
             format!("{factor_key}={factor}")
         };
@@ -410,7 +440,10 @@ pub(super) fn run(
                 .then(|| outfield_depth_sweep::Audit::new(&tracked_ids))
         };
         let mut pooled_depth = new_depth_audit();
-        let new_alignment_audit = || scouting.as_ref().map(|_| outfield_alignment::Audit::new(&tracked_ids));
+        let new_alignment_audit = || {
+            matches!(comparison, Comparison::OutfieldAlignment)
+                .then(|| outfield_alignment::Audit::new(&tracked_ids))
+        };
         let mut pooled_alignment = new_alignment_audit();
         let mut reports = Vec::new();
         for &seed in &args.seeds {
@@ -427,7 +460,7 @@ pub(super) fn run(
             let mut players = BTreeMap::new();
             for game in games {
                 let simulate = || {
-                    comparison.simulate(factor, || {
+                    let play_game = || {
                         simulation.simulate(
                             repo,
                             game.clone(),
@@ -436,7 +469,12 @@ pub(super) fn run(
                             Some(args.max_pitches),
                             false,
                         )
-                    })
+                    };
+                    if let Some(deep_batters) = deep_batters_for_arm {
+                        with_batter_outfield_depth_trial(Arc::clone(deep_batters), play_game)
+                    } else {
+                        comparison.simulate(factor, play_game)
+                    }
                 };
                 let alignment_audit = alignment.as_mut();
                 let simulate_with_alignment = || {
@@ -573,7 +611,9 @@ pub(super) fn run(
                 games.len()
             );
         }
-        let value = if matches!(comparison, Comparison::OutfieldAirDirection) {
+        let value = if let Some(policy) = depth_policy {
+            json!(policy)
+        } else if matches!(comparison, Comparison::OutfieldAirDirection) {
             json!(factor > 0.0)
         } else {
             json!(factor)
@@ -583,6 +623,14 @@ pub(super) fn run(
             "pooled": pooled.report(batter_id, None),
             "reports": reports,
         });
+        if depth_policy.is_some() {
+            arm["outfield_depth_offset_m"] = json!(ALIGNMENT_BASE_DEPTH_M);
+            arm["eligible_batter_depth_offset_m"] = json!(if deep_batters_for_arm.is_some() {
+                ALIGNMENT_DEEP_DEPTH_M
+            } else {
+                ALIGNMENT_BASE_DEPTH_M
+            });
+        }
         if matches!(comparison, Comparison::OutfieldAirDirection)
             && (args.outfield_air_direction_sweep || args.outfield_air_direction_small_angle_sweep)
         {
@@ -620,7 +668,7 @@ pub(super) fn run(
         }
         arms.push(arm);
     }
-    Ok(json!({
+    let mut report = json!({
         "season": args.season,
         "games_per_seed": games.len(),
         "inputs_sha256": input_hash,
@@ -637,5 +685,9 @@ pub(super) fn run(
              Launch angle bounds are inclusive below and exclusive above."
         ),
         "arms": arms,
-    }))
+    });
+    if let Some(scouting) = scouting.filter(|_| is_depth_policy) {
+        report["outfield_scouting"] = scouting.report(&tracked_ids);
+    }
+    Ok(report)
 }
