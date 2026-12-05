@@ -6,7 +6,11 @@ use super::{
 };
 use crate::domain::{
     resolver::batting_resolver::SwingContactResult,
-    shared::{ball::BattedBall, game_stats::PlayerGameBattingMetrics, player::RL},
+    shared::{
+        ball::{BattedBall, OutboundResult},
+        game_stats::PlayerGameBattingMetrics,
+        player::RL,
+    },
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -18,6 +22,8 @@ pub const ALIGNMENT_BASE_DEPTH_M: i8 = 3;
 pub const ALIGNMENT_DEEP_DEPTH_M: i8 = 6;
 pub const ALIGNMENT_PULL_SHADE_DEG: f64 = 4.0;
 pub const OUTFIELD_ALIGNMENT_ARMS: [&str; 3] = ["depth_only", "pull_side_only", "combined"];
+/// Center fielder depth relative to the live alignment. Negative values move toward home.
+pub const CENTER_FIELD_DEPTH_DELTAS_M: [i8; 2] = [-3, -6];
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct OutfieldBatterAlignment {
@@ -43,6 +49,15 @@ pub struct OutfieldAlignmentPlay {
     pub alternatives: [Replay; OUTFIELD_ALIGNMENT_ARMS.len()],
 }
 
+pub struct CenterFieldDepthPlay {
+    pub count_seq: u16,
+    pub batter_id: i64,
+    pub ball: BattedBall,
+    pub control: Replay,
+    pub observed: Replay,
+    pub alternatives: [Replay; CENTER_FIELD_DEPTH_DELTAS_M.len()],
+}
+
 struct AlignmentCapture {
     by_batter: Rc<BTreeMap<i64, OutfieldBatterAlignment>>,
     plays: Vec<OutfieldAlignmentPlay>,
@@ -51,6 +66,23 @@ struct AlignmentCapture {
 thread_local! {
     static PLAYS: RefCell<Option<Vec<OutfieldDepthPlay>>> = const { RefCell::new(None) };
     static ALIGNMENT: RefCell<Option<AlignmentCapture>> = const { RefCell::new(None) };
+    static CENTER_DEPTH: RefCell<Option<Vec<CenterFieldDepthPlay>>> = const { RefCell::new(None) };
+}
+
+/// Compare center fielder depth on realized contacts without advancing the live game.
+pub fn with_center_field_depth_audit<T>(run: impl FnOnce() -> T) -> (T, Vec<CenterFieldDepthPlay>) {
+    struct Restore(Option<Vec<CenterFieldDepthPlay>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CENTER_DEPTH.replace(self.0.take());
+        }
+    }
+    let _restore = Restore(CENTER_DEPTH.replace(Some(Vec::new())));
+    let result = run();
+    let plays = CENTER_DEPTH
+        .take()
+        .expect("center field depth audit is active");
+    (result, plays)
 }
 
 /// Collect paired depth replays during a synchronous game simulation.
@@ -96,17 +128,64 @@ fn replay_outfield(
     batting_side: RL,
     contact: &SwingContactResult,
     launch: Launch,
-    depth_m: i8,
-    center_angle_offset_deg: f64,
+    adjust: impl FnOnce(&mut GameState),
 ) -> Replay {
     let rng = state.rng.fork().ok_or("unforkable_rng")?;
     let mut replay = state.swing_replay_state(rng);
-    replay.outfield_depth_offset_m = depth_m;
-    replay.center_field_angle_offset_deg = center_angle_offset_deg;
+    adjust(&mut replay);
     let play = replay
         .resolve_replayed_swing(pitcher_id, batter_id, batting_side, contact, Some(launch))
         .map_err(|_| "play_replay_error")?;
     LiftOutcome::from_replay(&play)
+}
+
+pub(super) fn prepare_center_field_depth(
+    state: &GameState,
+    pitcher_id: i64,
+    batter_id: i64,
+    batting_side: RL,
+    contact: &SwingContactResult,
+    launch: Option<Launch>,
+) -> Option<CenterFieldDepthPlay> {
+    if !CENTER_DEPTH.with_borrow(Option::is_some) {
+        return None;
+    }
+    let launch = launch?;
+    if launch.0.outbound_result == OutboundResult::Foul {
+        return None;
+    }
+    let replay = |delta_m| {
+        replay_outfield(
+            state,
+            pitcher_id,
+            batter_id,
+            batting_side,
+            contact,
+            launch,
+            |replay| {
+                replay.center_field_depth_offset_m += delta_m;
+            },
+        )
+    };
+    Some(CenterFieldDepthPlay {
+        count_seq: state.count_seq,
+        batter_id,
+        ball: launch.0,
+        control: replay(0),
+        observed: Err("missing_live_batting_result"),
+        alternatives: CENTER_FIELD_DEPTH_DELTAS_M.map(replay),
+    })
+}
+
+impl CenterFieldDepthPlay {
+    pub(super) fn record(mut self, state: &GameState) {
+        self.observed = LiftOutcome::from_live(state, self.count_seq);
+        CENTER_DEPTH.with_borrow_mut(|slot| {
+            slot.as_mut()
+                .expect("center field depth audit is active")
+                .push(self);
+        });
+    }
 }
 
 pub(super) fn prepare(
@@ -129,8 +208,10 @@ pub(super) fn prepare(
             batting_side,
             contact,
             launch,
-            depth_m,
-            0.0,
+            |replay| {
+                replay.outfield_depth_offset_m = depth_m;
+                replay.center_field_angle_offset_deg = 0.0;
+            },
         )
     };
     Some(OutfieldDepthPlay {
@@ -167,8 +248,10 @@ pub(super) fn prepare_alignment(
             batting_side,
             contact,
             launch,
-            depth_m,
-            angle_deg,
+            |replay| {
+                replay.outfield_depth_offset_m = depth_m;
+                replay.center_field_angle_offset_deg = angle_deg;
+            },
         )
     };
     let control = replay(base_depth_m, base_angle_deg);

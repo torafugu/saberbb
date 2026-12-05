@@ -75,9 +75,9 @@ pub use infield_position_audit::{
 };
 pub use outfield_depth_audit::{
     ALIGNMENT_BASE_DEPTH_M, ALIGNMENT_DEEP_DEPTH_M, ALIGNMENT_PULL_SHADE_DEG,
-    OUTFIELD_ALIGNMENT_ARMS, OUTFIELD_DEPTH_OFFSETS_M, OutfieldAlignmentPlay,
-    OutfieldBatterAlignment, OutfieldDepthPlay, with_outfield_alignment_audit,
-    with_outfield_depth_audit,
+    CENTER_FIELD_DEPTH_DELTAS_M, CenterFieldDepthPlay, OUTFIELD_ALIGNMENT_ARMS,
+    OUTFIELD_DEPTH_OFFSETS_M, OutfieldAlignmentPlay, OutfieldBatterAlignment, OutfieldDepthPlay,
+    with_center_field_depth_audit, with_outfield_alignment_audit, with_outfield_depth_audit,
 };
 mod fence_play_audit;
 pub use fence_play_audit::{
@@ -626,6 +626,7 @@ pub struct GameState {
     outfield_depth_offset_m: i8,
     outfield_deep_batters: Option<Arc<BTreeSet<i64>>>,
     center_field_angle_offset_deg: f64,
+    center_field_depth_offset_m: i8,
     // Diagnostic offsets from the usual starting angles, in shortstop / second-base order.
     middle_infield_angle_offsets_deg: [f64; 2],
     pub(crate) pitch_location_settings: PitchLocationSettings,
@@ -690,6 +691,7 @@ impl GameState {
             outfield_depth_offset_m: TRIAL_OUTFIELD_DEPTH_OFFSET_M.get(),
             outfield_deep_batters: TRIAL_DEEP_BATTERS.with_borrow(Clone::clone),
             center_field_angle_offset_deg: 0.0,
+            center_field_depth_offset_m: 0,
             middle_infield_angle_offsets_deg: TRIAL_MIDDLE_INFIELD_ANGLES.get(),
             pitch_location_settings: PitchLocationSettings::default(),
             pitch_border_1_2: false,
@@ -889,15 +891,21 @@ impl GameState {
             self.away_lineup.fielders()
         };
         let depth_offset_m = self.current_outfield_depth_offset_m();
-        if depth_offset_m != 0 || self.center_field_angle_offset_deg != 0.0 {
+        if depth_offset_m != 0
+            || self.center_field_angle_offset_deg != 0.0
+            || self.center_field_depth_offset_m != 0
+        {
             for fielder in fielders.iter_mut().filter(|f| f.position.is_outfielder()) {
-                let angle = if fielder.position == Position::CF {
-                    fielder.angle() + self.center_field_angle_offset_deg
+                let (extra_depth_m, angle) = if fielder.position == Position::CF {
+                    (
+                        self.center_field_depth_offset_m,
+                        fielder.angle() + self.center_field_angle_offset_deg,
+                    )
                 } else {
-                    fielder.angle()
+                    (0, fielder.angle())
                 };
                 fielder.polar_position = PolarPosition::new(
-                    fielder.distance() + f64::from(depth_offset_m),
+                    fielder.distance() + f64::from(depth_offset_m) + f64::from(extra_depth_m),
                     angle,
                 );
             }
@@ -2109,6 +2117,14 @@ impl GameState {
             swing_contact,
             flight,
         );
+        let center_depth_play = outfield_depth_audit::prepare_center_field_depth(
+            self,
+            pitcher_id,
+            batter_id,
+            batter.batting_side,
+            swing_contact,
+            flight,
+        );
         let infield_play = infield_position_audit::prepare(
             self,
             pitcher_id,
@@ -2136,6 +2152,9 @@ impl GameState {
         }
         if let Some(play) = alignment_play {
             play.record(self, count_seq);
+        }
+        if let Some(play) = center_depth_play {
+            play.record(self);
         }
         if let Some(play) = infield_play {
             play.record(self, count_seq);
@@ -3612,6 +3631,32 @@ mod tests {
                 assert_eq!(trial.current_fielders(), expected);
             }
             assert_eq!(game_state().current_fielders(), baseline.current_fielders());
+        }
+    }
+
+    #[test]
+    fn center_field_depth_trials_move_only_center_field_in_both_halves() {
+        let mut game = with_outfield_depth_trial(ALIGNMENT_BASE_DEPTH_M, || {
+            with_middle_infield_shift_trial(true, game_state)
+        });
+        for half in [TB::Top, TB::Bottom] {
+            game.inning_tb = half;
+            let baseline = game.current_fielders();
+            for delta in CENTER_FIELD_DEPTH_DELTAS_M {
+                let mut trial = game.swing_replay_state(game.rng.fork().unwrap());
+                trial.center_field_depth_offset_m = delta;
+                let mut expected = baseline.clone();
+                let center = expected
+                    .iter_mut()
+                    .find(|f| f.position == Position::CF)
+                    .unwrap();
+                center.polar_position = PolarPosition::new(
+                    center.distance() + f64::from(delta),
+                    center.angle(),
+                );
+                assert_eq!(trial.current_fielders(), expected);
+            }
+            assert_eq!(game.current_fielders(), baseline);
         }
     }
 

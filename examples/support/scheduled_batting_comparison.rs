@@ -1,5 +1,6 @@
 use super::{
-    Args, Counts, GameSchedule, accumulate, batted_ball_hit_conversion, bip_audit::is_bip, center_liner_fielding,
+    Args, Counts, GameSchedule, accumulate, batted_ball_hit_conversion, bip_audit::is_bip,
+    center_field_depth, center_liner_fielding,
     derived_seed, flight_carry_diagnostics, infield_position, lift_line_drive_transitions, outfield_alignment, outfield_depth_sweep,
     paired_airborne_lift, single_profile,
     upper_angle_batted_ball,
@@ -34,6 +35,7 @@ use saberbb::{
                 with_airborne_lift_audit, with_airborne_lift_line_drive_trace, with_fence_play_audit,
                 ALIGNMENT_BASE_DEPTH_M, ALIGNMENT_DEEP_DEPTH_M, INFIELD_SHIFT_ANGLE_DEG,
                 with_batter_outfield_depth_trial, with_infield_position_audit,
+                with_center_field_depth_audit,
                 with_middle_infield_shift_trial, with_outfield_alignment_audit,
                 with_outfield_depth_audit, with_outfield_depth_trial,
             },
@@ -491,6 +493,11 @@ pub(super) fn run(
         let mut pooled_infield = new_infield_audit();
         let mut pooled_single_profile = new_single_profile();
         let mut pooled_center_liners = args.center_liner_fielding.then(center_liner_fielding::Audit::default);
+        let new_center_depth = || {
+            args.center_field_depth_sweep
+                .then(|| center_field_depth::Audit::new(&tracked_ids))
+        };
+        let mut pooled_center_depth = new_center_depth();
         let mut pooled_double_plays = 0_u64;
         let mut reports = Vec::new();
         for &seed in &args.seeds {
@@ -506,6 +513,7 @@ pub(super) fn run(
             let mut infield = new_infield_audit();
             let mut single_profile = new_single_profile();
             let mut center_liners = args.center_liner_fielding.then(center_liner_fielding::Audit::default);
+            let mut center_depth = new_center_depth();
             let mut double_plays = 0_u64;
             let mut teams = BTreeMap::new();
             let mut players = BTreeMap::new();
@@ -558,11 +566,19 @@ pub(super) fn run(
                         (simulate_and_capture_fence(), Vec::new())
                     }
                 };
-                let (((result, fence_plays), lift_plays), depth_plays) = if depth.is_some() {
-                    with_outfield_depth_audit(simulate_and_capture_lift)
-                } else {
-                    (simulate_and_capture_lift(), Vec::new())
+                let simulate_with_depth_audit = || {
+                    if depth.is_some() {
+                        with_outfield_depth_audit(simulate_and_capture_lift)
+                    } else {
+                        (simulate_and_capture_lift(), Vec::new())
+                    }
                 };
+                let (simulation_result, center_depth_plays) = if center_depth.is_some() {
+                    with_center_field_depth_audit(simulate_with_depth_audit)
+                } else {
+                    (simulate_with_depth_audit(), Vec::new())
+                };
+                let (((result, fence_plays), lift_plays), depth_plays) = simulation_result;
                 if let Some(audit) = &mut depth {
                     audit.observe(&depth_plays);
                 }
@@ -573,6 +589,9 @@ pub(super) fn run(
                     audit.observe(seed, game.id, game.stadium.id, lift_plays);
                 }
                 let result = result.with_context(|| format!("{label}, seed {seed}, game {}", game.id))?;
+                if let Some(audit) = &mut center_depth {
+                    audit.observe(&center_depth_plays, &result);
+                }
                 if let Some(audit) = &mut fence {
                     audit.observe(seed, game, &result, fence_plays)?;
                 }
@@ -691,6 +710,12 @@ pub(super) fn run(
                     pooled_audit.merge(audit);
                 }
             }
+            if let Some(audit) = center_depth {
+                report["center_field_depth_sweep"] = audit.report();
+                if let Some(pooled_audit) = &mut pooled_center_depth {
+                    pooled_audit.merge(audit);
+                }
+            }
             reports.push(report);
             pooled.merge(summary);
             eprintln!(
@@ -765,6 +790,9 @@ pub(super) fn run(
         }
         if let Some(audit) = pooled_center_liners {
             arm["pooled"]["center_liner_fielding"] = audit.report(&tracked_ids, true);
+        }
+        if let Some(audit) = pooled_center_depth {
+            arm["pooled"]["center_field_depth_sweep"] = audit.report();
         }
         arms.push(arm);
     }

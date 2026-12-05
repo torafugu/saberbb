@@ -629,6 +629,23 @@ summary distinguishes the time and height checks from the ordinary lane and
 distance filters. A viable sample is a diagnostic estimate. The separately
 recorded interception shows what the game actually selected.
 
+### Center fielder depth sweep
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 73,101,20261204 --single-profile-batter-ids 521 --center-field-depth-sweep > center_field_depth_sweep_2026.json
+```
+
+Use the same `SABERBB_DB` and seeds as the singles profile. The `-3` and `-6`
+trials move only the center fielder 3 m or 6 m toward home from the +3 m
+baseline. Both trials reuse the live launch, pre-fielding state, and initial
+fielding random state. Check `statuses` for replay coverage. The
+`batting_result_transitions` matrix reports the observed result followed by
+the trial result, including unchanged plays. Read `center_hard_liners` for the
+45–50 m/s center-direction liner cell and `overall` for the full cohort,
+including deeper outs that turn into extra-base hits. The depth bands use
+projected first ground or wall impact. Both pooled and per-seed reports
+include league and selected batter totals.
+
 To investigate a specific outlier, select the displayed PA and HR or supply
 `--batter-id ID`. Omit `--season` when matching the career batting screen.
 
