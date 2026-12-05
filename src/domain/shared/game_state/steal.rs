@@ -127,17 +127,7 @@ impl GameState {
             count.out = self.inning_state.out;
             count.point += runs;
         }
-        if self.inning_state.out == MAX_OUT
-            && let Some(batter) = self.inning_state.active_batter.as_ref()
-        {
-            let lineup = if self.inning_tb == TB::Top {
-                &mut self.away_lineup
-            } else {
-                &mut self.home_lineup
-            };
-            lineup.current_index = usize::from(batter.index.saturating_sub(1));
-            self.finish_plate_appearance();
-        }
+        self.finish_plate_appearance_after_runner_out();
         Ok(())
     }
 }

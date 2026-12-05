@@ -248,6 +248,14 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
     } else {
         "errors.count_seq IS NOT NULL"
     };
+    let pickoff_pitcher = if super::fielding_scoring::has_column(conn, "player_game_fielding", "play_type")?
+        && super::fielding_scoring::has_column(conn, "player_game_fielding", "catch_fielder_id")?
+    {
+        "(SELECT f.catch_fielder_id FROM player_game_fielding f
+          WHERE f.game_id=?1 AND f.count_seq=k.seq AND f.play_type='Pickoff' LIMIT 1)"
+    } else {
+        "NULL"
+    };
     let mut plays = conn.prepare_cached(&format!(
         "WITH counts AS MATERIALIZED (
             SELECT seq,inning_seq,inning_tb,point,out FROM count WHERE game_id=?1
@@ -267,7 +275,7 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
          SELECT c.inning_seq,c.inning_tb,COALESCE(c.point,0),b.batter_id,b.result,
                 r.event,r.runner_1st_id,r.runner_2nd_id,r.runner_3rd_id,r.target_runner_id,r.ruling,
                 first.target_runner_id,first.ruling,p.actual_location_x,p.actual_location_y,
-                COALESCE(p.pitcher_id,b.pitcher_id),c.out,
+                COALESCE(p.pitcher_id,b.pitcher_id,{pickoff_pitcher}),c.out,
                 {legacy_error}, {blocked}, {passed},
                 COALESCE(errors.runs, 0), {tag_up_snapshot}, {prevented_double_play}, k.seq
          FROM pitch k
@@ -425,7 +433,13 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
                 }));
                 bases = recorded_bases;
             }
-            (_, "Retouch") => bases = recorded_bases,
+            (_, "Retouch" | "Pickoff") => bases = recorded_bases,
+            (_, "PickoffError") => {
+                let runners = before.into_iter().flatten().collect::<Vec<_>>();
+                pitching.record_tainted(&runners);
+                scorers.extend(before[2]);
+                bases = recorded_bases;
+            }
             (_, "Balk") => {
                 scorers.extend(before[2]);
                 bases = recorded_bases;

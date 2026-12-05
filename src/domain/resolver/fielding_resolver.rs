@@ -386,6 +386,7 @@ impl ThrowLeg {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, EnumString, AsRefStr)]
 pub enum PlayType {
     Balk,
+    Pickoff,
     ForcePlay,
     RetouchPlay,
     TouchPlay,
@@ -397,6 +398,7 @@ impl std::fmt::Display for PlayType {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             PlayType::Balk => write!(f, "{}", t!("balk")),
+            PlayType::Pickoff => write!(f, "{}", t!("pickoff")),
             PlayType::ForcePlay => write!(f, "{}", t!("force_play")),
             PlayType::RetouchPlay => write!(f, "{}", t!("retouch")),
             PlayType::TouchPlay => write!(f, "{}", t!("touch_play")),
@@ -1083,6 +1085,7 @@ mod tests {
             runner_1st: runner_1st_speed.map(runner),
             runner_2nd: runner_2nd_speed.map(runner),
             runner_3rd: runner_3rd_speed.map(runner),
+            ..Default::default()
         }
     }
 

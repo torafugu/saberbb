@@ -341,6 +341,12 @@ catcher begin the throw sooner, while a taken pitchout outside the zone counts
 as a ball. The desktop Defense tactics tab lists the policies, and pitch-by-pitch
 replay marks pitchouts.
 
+A larger lead makes a pickoff throw more likely. A runner who gets back safely
+shortens their lead for the next three pitches. An errant throw lets the runners
+advance one base and is charged as a throwing error. Pickoff throws are logged
+separately from pitches to the batter, and each adds 0.25 pitch equivalents to
+the pitcher's workload for the game and subsequent recovery.
+
 
 ## Desktop GUI and management TUI
 

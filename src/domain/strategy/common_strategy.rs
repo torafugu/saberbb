@@ -205,6 +205,7 @@ mod tests {
             runner_1st,
             runner_2nd,
             runner_3rd,
+            ..Default::default()
         }
     }
 

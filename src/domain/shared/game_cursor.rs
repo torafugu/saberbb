@@ -735,7 +735,11 @@ impl GameCursor {
             let mut previous_outs = 0;
             for count in &inning.counts {
                 let outs = count.out.min(3);
-                pitch_results.insert(count.seq, (outs.saturating_sub(previous_outs), count.point));
+                let defense = match inning.tb {
+                    TB::Top => self.game.home_team.id,
+                    TB::Bottom => self.game.away_team.id,
+                };
+                pitch_results.insert(count.seq, (outs.saturating_sub(previous_outs), count.point, defense));
                 previous_outs = outs;
             }
         }
@@ -749,7 +753,7 @@ impl GameCursor {
             .collect::<Vec<_>>();
 
         let mut stats = HashMap::<i64, PitcherAccumulator>::new();
-        for entry in pitcher_entries {
+        for entry in &pitcher_entries {
             stats
                 .entry(entry.player.id)
                 .and_modify(|stat| {
@@ -780,7 +784,22 @@ impl GameCursor {
             };
 
             stat.pitch_count += 1;
-            if let Some(&(outs, points)) = pitch_results.get(&pitching.count_seq) {
+            if let Some(&(outs, points, _)) = pitch_results.get(&pitching.count_seq) {
+                stat.outs += u16::from(outs);
+                stat.runs_allowed += u16::from(points);
+            }
+        }
+
+        for play in self.game.player_runnings.iter()
+            .filter(|play| play.event.is_pickoff() && play.count_seq <= self.count_seq)
+        {
+            let Some(&(outs, points, defense)) = pitch_results.get(&play.count_seq) else {
+                continue;
+            };
+            let pitcher = pitcher_entries.iter().find(|entry| {
+                entry.is_position(defense, Position::P, play.count_seq)
+            });
+            if let Some(stat) = pitcher.and_then(|entry| stats.get_mut(&entry.player.id)) {
                 stat.outs += u16::from(outs);
                 stat.runs_allowed += u16::from(points);
             }
@@ -814,7 +833,7 @@ impl GameCursor {
                 }
                 BattingResult::Walk => stat.walks += 1,
                 result if result.is_balk() => {
-                    if let Some(&(_, points)) = pitch_results.get(&batting.count_seq) {
+                    if let Some(&(_, points, _)) = pitch_results.get(&batting.count_seq) {
                         stat.runs_allowed += u16::from(points);
                     }
                 }

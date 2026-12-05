@@ -53,6 +53,7 @@ use strum_macros::{AsRefStr, EnumString};
 use tracing::info;
 
 mod balk;
+mod pickoff;
 mod steal;
 mod contact_first_ev_audit;
 pub use contact_first_ev_audit::{
@@ -958,6 +959,20 @@ impl GameState {
         self.inning_state.runners.batter_runner = None;
     }
 
+    fn finish_plate_appearance_after_runner_out(&mut self) {
+        if self.inning_state.out == MAX_OUT
+            && let Some(batter) = self.inning_state.active_batter.as_ref()
+        {
+            let lineup = if self.inning_tb == TB::Top {
+                &mut self.away_lineup
+            } else {
+                &mut self.home_lineup
+            };
+            lineup.current_index = usize::from(batter.index.saturating_sub(1));
+            self.finish_plate_appearance();
+        }
+    }
+
     fn resolve_foul(
         &mut self,
         pitcher_id: i64,
@@ -1497,7 +1512,8 @@ impl GameState {
         self.prepare_plate_appearance(active_batter.runner());
         self.inning_state.active_pitcher = Some(active_pitcher);
 
-        match balk::sample(&pitcher, &self.inning_state.runners, self.rng.as_mut()) {
+        let pitches_before = self.game_result.player_pitchings.len();
+        let result = match balk::sample(&pitcher, &self.inning_state.runners, self.rng.as_mut()) {
             Some(balk::Balk::InterruptedDelivery) => {
                 self.record_balk(pitcher_id, active_batter.id, balk::Balk::InterruptedDelivery);
                 Ok(())
@@ -1507,8 +1523,18 @@ impl GameState {
                     game.deliver_pitch(pitcher_id, &pitcher, active_batter, fatigue)
                 })
             }
-            None => self.deliver_pitch(pitcher_id, &pitcher, active_batter, fatigue),
+            None => {
+                if self.try_pickoff(pitcher_id, &pitcher)? {
+                    return Ok(());
+                }
+                self.deliver_pitch(pitcher_id, &pitcher, active_batter, fatigue)
+            }
+        };
+        self.inning_state.pickoffs_since_pitch = 0;
+        if self.game_result.player_pitchings.len() > pitches_before {
+            self.inning_state.runners.relax_pickoff_pressure();
         }
+        result
     }
 
     fn deliver_pitch(
@@ -2618,6 +2644,7 @@ pub struct InningState {
     pub active_batter: Option<ActiveBatter>,
     pub active_pitcher: Option<ActivePitcher>,
     pub previous_pitch_call: Option<PitchCall>,
+    pickoffs_since_pitch: u8,
 }
 impl InningState {
     pub fn new() -> InningState {
@@ -2629,6 +2656,7 @@ impl InningState {
             active_batter: None,
             active_pitcher: None,
             previous_pitch_call: None,
+            pickoffs_since_pitch: 0,
         }
     }
 
