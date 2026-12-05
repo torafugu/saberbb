@@ -466,6 +466,9 @@ struct Args {
     /// Include this batter's batting and launches in the league-wide comparison.
     #[arg(long, requires = "bat_control_correction_comparison")]
     bat_control_correction_batter_id: Option<i64>,
+    /// Include batting-average drivers for these batters in the correction-axes comparison.
+    #[arg(long, value_delimiter = ',', requires = "bat_control_correction_axes", conflicts_with = "bat_control_correction_batter_id")]
+    bat_control_correction_batter_ids: Vec<i64>,
     /// Restrict the full-game comparison to two-strike correction at 100%, 90%, and 80%.
     #[arg(long, requires = "bat_control_correction_comparison")]
     bat_control_correction_two_strike: bool,
