@@ -1,5 +1,5 @@
 use super::super::locale::{bilingual, lineup_strategy_name, tr};
-use super::{Tactic, TacticTable};
+use super::{RuleTable, Tactic, TacticTable};
 use crate::domain::shared::{pitcher_fatigue::PitcherFatigue, player::Position};
 use crate::domain::strategy::{
     pitching_usage::{MAX_ROTATION_SIZE, RELIEF_FATIGUE_THRESHOLD},
@@ -92,9 +92,10 @@ pub(super) fn PlayerUsage() -> Element {
         ),
     ];
     rsx! {
-        UsageRules { title: "投手の起用基準", rows: pitching }
-        UsageRules {
+        RuleTable { title: "投手の起用基準", column_labels: ["場面", "起用の基準"], rows: pitching }
+        RuleTable {
             title: "打者・野手の起用基準",
+            column_labels: ["場面", "起用の基準"],
             note: "野手の疲労度は過去の試合からの残存負荷と、当日の守備・走塁・打撃の負荷の合計です。",
             rows: batting,
         }
@@ -103,42 +104,6 @@ pub(super) fn PlayerUsage() -> Element {
             note: "数値は守備能力の重みです。打撃能力には残りの重みを使い、疲労と直近成績を別に加味します。",
             weight_labels: Some(["1B / 3B / LF / RF", "2B / SS / CF", "C"]),
             rows: ManagerLineupStrategy::ALL.into_iter().map(lineup_strategy).collect::<Vec<_>>(),
-        }
-    }
-}
-
-#[component]
-fn UsageRules(
-    title: &'static str,
-    rows: Vec<(&'static str, String)>,
-    #[props(optional)] note: Option<&'static str>,
-) -> Element {
-    rsx! {
-        section { class: "panel",
-            div { class: "tactics-heading",
-                h2 { {tr(title)} }
-                if let Some(note) = note {
-                    p { {tr(note)} }
-                }
-            }
-            div { class: "table-scroll",
-                table { class: "tactics-table", aria_label: tr(title),
-                    thead {
-                        tr {
-                            th { scope: "col", {tr("場面")} }
-                            th { scope: "col", {tr("起用の基準")} }
-                        }
-                    }
-                    tbody {
-                        for (label, description) in &rows {
-                            tr { key: "{label}",
-                                th { scope: "row", {tr(label)} }
-                                td { "{description}" }
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 }

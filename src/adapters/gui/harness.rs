@@ -349,12 +349,30 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
             && !pitching.contains("Manager batting policies"),
         "The pitching tab must show team strategies and both battery roles"
     );
-    let tab_positions = ["tactics-pitching", "tactics-baserunning", "tactics-player-usage"]
-        .map(|id| pitching.find(&format!("id=\"{id}\"")));
+    let tab_positions = [
+        "tactics-pitching",
+        "tactics-defense",
+        "tactics-baserunning",
+        "tactics-player-usage",
+    ]
+    .map(|id| pitching.find(&format!("id=\"{id}\"")));
     anyhow::ensure!(
-        matches!(tab_positions, [Some(pitching), Some(running), Some(usage)]
-            if pitching < running && running < usage),
-        "Baserunning must appear between Pitching and Player usage"
+        matches!(tab_positions, [Some(pitching), Some(defense), Some(running), Some(usage)]
+            if pitching < defense && defense < running && running < usage),
+        "Defense must appear between Pitching and Baserunning"
+    );
+    h.click("tactics-defense").await?;
+    let defense = h.html();
+    anyhow::ensure!(
+        defense.contains(">Defense</button>")
+            && defense.contains("Manager-level defensive positioning")
+            && defense.contains("available in diagnostic comparisons")
+            && defense.contains("Player-level catch decisions")
+            && defense.contains("<code>Conservative</code>")
+            && defense.contains("0.075 seconds")
+            && defense.contains("Player-level throw decisions")
+            && !defense.contains("Manager-level pitching strategies"),
+        "Defense must show the positioning trials, catch thresholds and throw rules in English"
     );
     h.click("tactics-baserunning").await?;
     anyhow::ensure!(
@@ -389,6 +407,17 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
         "Japanese pitching tactics must be available after a language switch"
     );
     h.save(output, "tactics-pitching-japanese")?;
+    h.click("tactics-defense").await?;
+    let defense = h.html();
+    anyhow::ensure!(
+        defense.contains(">守備</button>")
+            && defense.contains("監督レベルの守備配置")
+            && defense.contains("選手レベルの捕球判断")
+            && defense.contains("選手レベルの送球判断")
+            && defense.contains("0.075秒")
+            && !defense.contains("Manager-level defensive positioning"),
+        "Defense must show its Japanese label and rules after a language switch"
+    );
     h.click("tactics-baserunning").await?;
     anyhow::ensure!(
         h.html().contains(">走塁<") && h.html().contains("監督の二盗方針"),
@@ -407,7 +436,8 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     h.click("tactics-batting").await?;
     anyhow::ensure!(
         h.html().contains("選手レベルの打撃傾向")
-            && !h.html().contains("監督レベルの投球方針"),
+            && !h.html().contains("監督レベルの投球方針")
+            && !h.html().contains("監督レベルの守備配置"),
         "Switching back must restore the batting catalog"
     );
     h.click("nav-6").await?;
