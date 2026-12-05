@@ -367,6 +367,8 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
         defense.contains(">Defense</button>")
             && defense.contains("Manager-level defensive positioning")
             && defense.contains("available in diagnostic comparisons")
+            && defense.contains("Manager runner awareness policies")
+            && defense.contains("No pitchouts")
             && defense.contains("Player-level catch decisions")
             && defense.contains("<code>Conservative</code>")
             && defense.contains("0.075 seconds")
@@ -413,6 +415,8 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(
         defense.contains(">守備</button>")
             && defense.contains("監督レベルの守備配置")
+            && defense.contains("監督の走塁警戒方針")
+            && defense.contains("ウエストなし")
             && defense.contains("選手レベルの捕球判断")
             && defense.contains("選手レベルの送球判断")
             && defense.contains("0.075秒")

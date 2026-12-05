@@ -4,5 +4,6 @@ CREATE TABLE manager (
     name TEXT NOT NULL,
     batting_policy TEXT NOT NULL,
     lineup_strategy TEXT,
-    steal_policy TEXT
+    steal_policy TEXT,
+    pitchout_policy TEXT
 );

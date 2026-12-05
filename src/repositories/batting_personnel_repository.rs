@@ -1,6 +1,7 @@
 //! Persistence for player personality and independently identified managers.
 use crate::domain::shared::batting_personnel::{BatterCharacter, Manager, ManagerBattingPolicy};
 use crate::domain::strategy::baserunning_strategy::ManagerStealPolicy;
+use crate::domain::strategy::pitching_strategy::pitchout::PitchoutPolicy;
 use crate::domain::strategy::position_player_usage::ManagerLineupStrategy;
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -21,32 +22,31 @@ pub fn save_character(conn:&Connection,player_id:i64,character:BatterCharacter)-
     let known:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM player_info WHERE id=?1)",[player_id],|r|r.get(0))?;ensure!(known,"unknown player ID");
     conn.execute("INSERT INTO player_batting_character(player_id,character_json) VALUES(?1,?2) ON CONFLICT(player_id) DO UPDATE SET character_json=excluded.character_json",params![player_id,serde_json::to_string(&character)?])?;Ok(())
 }
-fn has_lineup_strategy(conn: &Connection) -> rusqlite::Result<bool> {
+fn has_manager_column(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('manager') WHERE name='lineup_strategy')",
-        [],
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('manager') WHERE name=?1)",
+        [name],
         |row| row.get(0),
     )
 }
 
 pub(super) fn ensure_lineup_strategy(conn: &Connection) -> rusqlite::Result<()> {
-    if !has_lineup_strategy(conn)? {
+    if !has_manager_column(conn, "lineup_strategy")? {
         conn.execute_batch("ALTER TABLE manager ADD COLUMN lineup_strategy TEXT")?;
     }
     Ok(())
 }
 
-fn has_steal_policy(conn: &Connection) -> rusqlite::Result<bool> {
-    conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('manager') WHERE name='steal_policy')",
-        [],
-        |row| row.get(0),
-    )
+fn ensure_steal_policy(conn: &Connection) -> rusqlite::Result<()> {
+    if !has_manager_column(conn, "steal_policy")? {
+        conn.execute_batch("ALTER TABLE manager ADD COLUMN steal_policy TEXT")?;
+    }
+    Ok(())
 }
 
-fn ensure_steal_policy(conn: &Connection) -> rusqlite::Result<()> {
-    if !has_steal_policy(conn)? {
-        conn.execute_batch("ALTER TABLE manager ADD COLUMN steal_policy TEXT")?;
+fn ensure_pitchout_policy(conn: &Connection) -> rusqlite::Result<()> {
+    if !has_manager_column(conn, "pitchout_policy")? {
+        conn.execute_batch("ALTER TABLE manager ADD COLUMN pitchout_policy TEXT")?;
     }
     Ok(())
 }
@@ -71,18 +71,23 @@ pub fn load_team_manager(conn: &Connection, team_id: u16) -> Result<Option<Manag
     let Some(id) = assigned else {
         return Ok(None);
     };
-    let strategy_column = if has_lineup_strategy(conn)? {
+    let strategy_column = if has_manager_column(conn, "lineup_strategy")? {
         "lineup_strategy"
     } else {
         "NULL"
     };
-    let steal_column = if has_steal_policy(conn)? { "steal_policy" } else { "NULL" };
-    let (name, policy, strategy, steal): (String, String, Option<String>, Option<String>) =
+    let steal_column = if has_manager_column(conn, "steal_policy")? { "steal_policy" } else { "NULL" };
+    let pitchout_column = if has_manager_column(conn, "pitchout_policy")? { "pitchout_policy" } else { "NULL" };
+    let (name, policy, strategy, steal, pitchout): (String, String, Option<String>, Option<String>, Option<String>) =
         conn.query_row(
-            &format!("SELECT name,batting_policy,{strategy_column},{steal_column} FROM manager WHERE id=?1"),
+            &format!("SELECT name,batting_policy,{strategy_column},{steal_column},{pitchout_column} FROM manager WHERE id=?1"),
             [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         )?;
+    let pitchout_policy = pitchout
+        .map(|raw| serde_json::from_value(serde_json::Value::String(raw)))
+        .transpose()?
+        .unwrap_or_default();
     let steal_policy = steal
         .map(|raw| serde_json::from_value(serde_json::Value::String(raw)))
         .transpose()?
@@ -99,6 +104,7 @@ pub fn load_team_manager(conn: &Connection, team_id: u16) -> Result<Option<Manag
         batting_policy: serde_json::from_value(serde_json::Value::String(policy))?,
         lineup_strategy,
         steal_policy,
+        pitchout_policy,
     };
     manager.validate().map_err(anyhow::Error::msg)?;
     Ok(Some(manager))
@@ -112,6 +118,7 @@ pub fn save_manager(conn: &mut Connection, manager: &Manager, team_id: Option<u1
         team_id,
         Some(manager.lineup_strategy),
         Some(manager.steal_policy),
+        Some(manager.pitchout_policy),
     )
 }
 
@@ -123,6 +130,7 @@ pub fn save_manager_settings(
     team_id: Option<u16>,
     lineup_strategy: Option<ManagerLineupStrategy>,
     steal_policy: Option<ManagerStealPolicy>,
+    pitchout_policy: Option<PitchoutPolicy>,
 ) -> Result<()> {
     Manager {
         id,
@@ -130,29 +138,34 @@ pub fn save_manager_settings(
         batting_policy,
         lineup_strategy: lineup_strategy.unwrap_or_default(),
         steal_policy: steal_policy.unwrap_or_default(),
+        pitchout_policy: pitchout_policy.unwrap_or_default(),
     }
     .validate()
     .map_err(anyhow::Error::msg)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     ensure_lineup_strategy(&tx)?;
     ensure_steal_policy(&tx)?;
+    ensure_pitchout_policy(&tx)?;
     if let Some(team)=team_id {
         let known:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM team WHERE id=?1)",[team],|r|r.get(0))?;ensure!(known,"unknown team ID");
     }
     let policy = serde_json::to_value(batting_policy)?;
     let strategy = lineup_strategy.map(serde_json::to_value).transpose()?;
     let steal = steal_policy.map(serde_json::to_value).transpose()?;
+    let pitchout = pitchout_policy.map(serde_json::to_value).transpose()?;
     tx.execute(
-        "INSERT INTO manager(id,name,batting_policy,lineup_strategy,steal_policy) VALUES(?1,?2,?3,?4,?5)
+        "INSERT INTO manager(id,name,batting_policy,lineup_strategy,steal_policy,pitchout_policy) VALUES(?1,?2,?3,?4,?5,?6)
          ON CONFLICT(id) DO UPDATE SET name=excluded.name,batting_policy=excluded.batting_policy,
             lineup_strategy=COALESCE(excluded.lineup_strategy,manager.lineup_strategy),
-            steal_policy=COALESCE(excluded.steal_policy,manager.steal_policy)",
+            steal_policy=COALESCE(excluded.steal_policy,manager.steal_policy),
+            pitchout_policy=COALESCE(excluded.pitchout_policy,manager.pitchout_policy)",
         params![
             id,
             name,
             policy.as_str(),
             strategy.as_ref().and_then(serde_json::Value::as_str),
             steal.as_ref().and_then(serde_json::Value::as_str),
+            pitchout.as_ref().and_then(serde_json::Value::as_str),
         ],
     )?;
     if let Some(team) = team_id {
@@ -168,6 +181,7 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     ensure_lineup_strategy(&tx)?;
     ensure_steal_policy(&tx)?;
+    ensure_pitchout_policy(&tx)?;
     tx.commit()?;
     Ok(())
 }
@@ -213,6 +227,7 @@ mod tests {
             None,
             Some(ManagerLineupStrategy::ConditionFirst),
             Some(ManagerStealPolicy::Aggressive),
+            Some(PitchoutPolicy::Off),
         )
         .unwrap();
         save_manager_settings(
@@ -220,6 +235,7 @@ mod tests {
             2,
             "Updated",
             ManagerBattingPolicy::SeekLineDrive,
+            None,
             None,
             None,
             None,
@@ -233,6 +249,7 @@ mod tests {
         assert_eq!(manager.batting_policy, ManagerBattingPolicy::SeekLineDrive);
         assert_eq!(manager.name, "Updated");
         assert_eq!(manager.steal_policy, ManagerStealPolicy::Aggressive);
+        assert_eq!(manager.pitchout_policy, PitchoutPolicy::Off);
     }
 
     #[test]
@@ -249,6 +266,7 @@ mod tests {
             batting_policy: ManagerBattingPolicy::Situational,
             lineup_strategy: ManagerLineupStrategy::DefenseFirst,
             steal_policy: Default::default(),
+            pitchout_policy: Default::default(),
         };
         save_manager(&mut conn, &manager, Some(1)).unwrap();
         migrate(&conn).unwrap();

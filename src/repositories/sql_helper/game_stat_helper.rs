@@ -696,6 +696,8 @@ impl FromSql for TargetZone {
             "LowOutside" => Ok(TargetZone::LowOutside),
             "HighInside" => Ok(TargetZone::HighInside),
             "HighOutside" => Ok(TargetZone::HighOutside),
+            "PitchoutLeft" => Ok(TargetZone::PitchoutLeft),
+            "PitchoutRight" => Ok(TargetZone::PitchoutRight),
             _ => {
                 eprintln!("{} {}", "Parse error at ", gt);
                 Err(rusqlite::types::FromSqlError::InvalidType)

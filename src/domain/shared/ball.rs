@@ -224,7 +224,8 @@ impl BallLocation {
     }
 
     pub fn target_zone(&self) -> Option<TargetZone> {
-        TargetZone::iter().find(|target_zone| target_zone.zone().is_in_zone(*self))
+        TargetZone::iter()
+            .find(|zone| !zone.is_pitchout() && zone.zone().is_in_zone(*self))
     }
 
     // Physical ball distance from the strike zone center (degree of deviation)

@@ -2,6 +2,15 @@ use dioxus::prelude::*;
 use crate::I18nManager;
 use crate::domain::strategy::position_player_usage::ManagerLineupStrategy;
 use crate::domain::strategy::baserunning_strategy::ManagerStealPolicy;
+use crate::domain::strategy::pitching_strategy::pitchout::PitchoutPolicy;
+
+pub(super) fn pitchout_policy_name(policy: PitchoutPolicy) -> &'static str {
+    match policy {
+        PitchoutPolicy::Off => "ウエストなし",
+        PitchoutPolicy::Balanced => "標準",
+        PitchoutPolicy::Aggressive => "積極",
+    }
+}
 
 pub(super) fn steal_policy_name(policy: ManagerStealPolicy) -> &'static str {
     match policy {
@@ -47,6 +56,15 @@ pub fn translate(source:&str,language:Language)->String {
         "走塁" => "Baserunning",
         "守備" => "Defense",
         "配置" => "Alignment",
+        "走塁警戒" => "Runner awareness",
+        "監督の走塁警戒方針" => "Manager runner awareness policies",
+        "捕手は走者の走速・リード・スタート反応とカウントから盗塁の気配を読みます。投手有利や五分のカウントでウエストを選びやすく、3ボールではウエストしません。" => "The catcher reads the count and the runner’s speed, lead, and reaction. Pitchouts are more likely in pitcher-friendly or even counts and are skipped with three balls.",
+        "ウエストなし" => "No pitchouts",
+        "盗塁警戒のために意図的に外す球を指示しません。" => "Does not call an intentional pitchout to guard against steals.",
+        "走者とカウントが揃った場面でウエストを検討します。" => "Considers a pitchout when the runner and count present a credible steal threat.",
+        "同じ場面で、標準より高い確率でウエストを指示します。" => "Calls pitchouts more often than the balanced policy in the same situation.",
+        "ウエスト" => "Pitchout",
+        "打者から離れる側へ外します。狙いどおりなら捕手は早く送球に移れ、打者が見送ればボールになります。" => "Aims outside, away from the batter. An accurate pitch lets the catcher start the throw sooner on a steal. A taken pitchout outside the zone counts as a ball.",
         "監督レベルの守備配置" => "Manager-level defensive positioning",
         "通常試合では各ポジションの標準配置を使います。以下の配置は比較実験で試せます。" => "Regular games use the standard starting positions. The alignments below are available in diagnostic comparisons.",
         "二遊間を二塁寄りに" => "Middle infield toward second",

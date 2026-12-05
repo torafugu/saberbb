@@ -2,6 +2,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use saberbb::domain::shared::batting_personnel::{BatterCharacter, ManagerBattingPolicy};
 use saberbb::domain::strategy::baserunning_strategy::ManagerStealPolicy;
+use saberbb::domain::strategy::pitching_strategy::pitchout::PitchoutPolicy;
 use saberbb::domain::strategy::position_player_usage::ManagerLineupStrategy;
 use saberbb::repositories::{db::SqlDb,batting_personnel_repository as repository};
 #[derive(Parser)]
@@ -26,6 +27,8 @@ enum Command {
         lineup_strategy: Option<ManagerLineupStrategy>,
         #[arg(long, value_enum)]
         steal_policy: Option<ManagerStealPolicy>,
+        #[arg(long, value_enum)]
+        pitchout_policy: Option<PitchoutPolicy>,
     },
 }
 fn main()->Result<()> {
@@ -43,6 +46,7 @@ fn main()->Result<()> {
             team_id,
             lineup_strategy,
             steal_policy,
+            pitchout_policy,
         } => {
             let batting_policy: ManagerBattingPolicy =
                 serde_json::from_value(serde_json::Value::String(policy))?;
@@ -54,6 +58,7 @@ fn main()->Result<()> {
                 team_id,
                 lineup_strategy,
                 steal_policy,
+                pitchout_policy,
             )?;
         }
     }
@@ -106,6 +111,8 @@ mod tests {
                 "condition_first",
                 "--steal-policy",
                 "aggressive",
+                "--pitchout-policy",
+                "balanced",
             ])
             .is_ok()
         );

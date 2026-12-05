@@ -1669,6 +1669,7 @@ mod tests {
             batting_policy: ManagerBattingPolicy::Situational,
             lineup_strategy: ManagerLineupStrategy::ConditionFirst,
             steal_policy: Default::default(),
+            pitchout_policy: Default::default(),
         };
         personnel::save_manager(&mut connection, &manager, Some(1)).unwrap();
         drop(connection);

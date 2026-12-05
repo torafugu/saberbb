@@ -94,6 +94,7 @@ fn create_and_assign(
         batting_policy: policy,
         lineup_strategy,
         steal_policy: Default::default(),
+        pitchout_policy: Default::default(),
     };
     manager.validate().map_err(anyhow::Error::msg)?;
     tx.execute(
@@ -158,6 +159,7 @@ mod tests {
             batting_policy: ManagerBattingPolicy::Situational,
             lineup_strategy: ManagerLineupStrategy::DefenseFirst,
             steal_policy: Default::default(),
+            pitchout_policy: Default::default(),
         };
         save_manager(&mut conn, &existing, Some(2)).unwrap();
         let free = Manager {
@@ -166,6 +168,7 @@ mod tests {
             batting_policy: ManagerBattingPolicy::SeekLineDrive,
             lineup_strategy: ManagerLineupStrategy::Balanced,
             steal_policy: Default::default(),
+            pitchout_policy: Default::default(),
         };
         save_manager(&mut conn, &free, None).unwrap();
         let mut service = ManagerService { repo: MemoryRepo { conn } };

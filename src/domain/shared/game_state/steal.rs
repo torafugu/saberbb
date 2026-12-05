@@ -2,8 +2,9 @@ use super::{BattingResult, GameError, GameState, MAX_OUT, Ruling, TB};
 use crate::domain::resolver::fielding_resolver::{
     evaluate_base_stealing, steal_pitch_arrival_time,
 };
-use crate::domain::shared::{player::PitcherInfo, stadium::Base};
+use crate::domain::shared::{ball::PitchedBall, player::PitcherInfo, stadium::Base};
 use crate::domain::strategy::baserunning_strategy::StealAttempt;
+use crate::domain::strategy::pitching_strategy::pitchout::pitchout_prep_time;
 
 impl GameState {
     pub(super) fn resolve_steal(
@@ -11,7 +12,7 @@ impl GameState {
         pitch_seq: u16,
         attempt: StealAttempt,
         pitcher: &PitcherInfo,
-        pitch_flight_time: f64,
+        pitch: &PitchedBall,
     ) -> Result<(), GameError> {
         let live_pitch = self
             .game_result
@@ -28,12 +29,14 @@ impl GameState {
             return Ok(());
         }
 
-        let catcher = self.current_catcher()?;
+        let mut catcher = self.current_catcher()?;
+        catcher.catcher.fielder_info.prep_time =
+            pitchout_prep_time(pitch, catcher.catcher.fielder_info.prep_time);
         let defense = evaluate_base_stealing(
             attempt.defended_base,
             pitcher,
             &catcher.catcher,
-            pitch_flight_time,
+            pitch.flight_time,
             self.rng.as_mut(),
         );
         let runners = &mut self.inning_state.runners;
@@ -47,7 +50,7 @@ impl GameState {
             let Some(target) = target else { continue };
             // The third-base runner reads the catcher's transfer before breaking.
             let delay = if target == Base::Home {
-                steal_pitch_arrival_time(pitcher, pitch_flight_time)
+                steal_pitch_arrival_time(pitcher, pitch.flight_time)
             } else {
                 0.0
             };
@@ -191,10 +194,57 @@ mod tests {
                 jump_offsets_seconds: offsets,
             },
             &pitcher,
-            pitch.flight_time,
+            &pitch,
         )
         .unwrap();
         game
+    }
+
+    #[test]
+    fn an_accurate_pitchout_can_turn_a_close_steal_into_an_out() {
+        use crate::domain::resolver::fielding_resolver::steal_defense_time;
+        use crate::domain::strategy::pitching_strategy::TargetZone;
+
+        for (zone, ruling) in [
+            (TargetZone::HighOutside, Ruling::Safe),
+            (TargetZone::PitchoutRight, Ruling::Out),
+        ] {
+            let mut game = game_state();
+            game.advance_half_inning().unwrap();
+            let batter = game.active_batter_for_count().unwrap();
+            game.prepare_plate_appearance(batter.runner());
+            game.inning_state.runners.runner_1st = Some(active_runner(1001));
+            let pitcher = game.current_pitcher().unwrap().pitcher;
+            let catcher = game.current_catcher().unwrap().catcher;
+            let mut pitch = create_pitch(game.rng.as_mut(), &pitcher, None, 40.833).unwrap();
+            pitch.flight_time = 0.4;
+            pitch.aim_zone = zone;
+            pitch.aim_location = BallLocation { x: 1.57, y: 0.35 };
+            pitch.actual_location = pitch.aim_location;
+            let defense_time =
+                steal_defense_time(Base::Second, &pitcher, &catcher, pitch.flight_time);
+            let runner_time = game
+                .inning_state
+                .runners
+                .steal_base_runner_time_against(Base::First, Base::Second, pitcher.throw_side)
+                .unwrap();
+            let seq = game.count_seq;
+            game.resolve_take(101, batter.id, &pitch, RL::Right, &catcher);
+            game.resolve_steal(
+                seq,
+                StealAttempt {
+                    kind: StealKind::Second,
+                    defended_base: Base::Second,
+                    jump_offsets_seconds: [defense_time - runner_time - 0.075, 0.0],
+                },
+                &pitcher,
+                &pitch,
+            )
+            .unwrap();
+
+            assert_eq!(game.inning.counts[0].ball, 1);
+            assert_eq!(game.game_result.player_runnings[0].ruling, ruling);
+        }
     }
 
     #[test]

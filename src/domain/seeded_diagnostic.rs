@@ -291,6 +291,7 @@ mod tests {
             batting_policy: ManagerBattingPolicy::Situational,
             lineup_strategy: Default::default(),
             steal_policy: Default::default(),
+            pitchout_policy: Default::default(),
         });
         schedule.home_team.manager = Some(Manager {
             id: 92,
@@ -298,6 +299,7 @@ mod tests {
             batting_policy: ManagerBattingPolicy::PutBallInPlay,
             lineup_strategy: Default::default(),
             steal_policy: Default::default(),
+            pitchout_policy: Default::default(),
         });
         let case = run.begin(&schedule).unwrap();
         let result = simulate_case(&case).unwrap();
