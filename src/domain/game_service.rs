@@ -74,11 +74,13 @@ pub struct ScheduledGameSimulation {
     execution_model: SwingExecutionModel,
     pitch_location_settings: PitchLocationSettings,
     edge_scale: PitchAroundZeroTwoEdgeScale,
+    bat_control_correction_retentions: [f64; 2],
 }
 
 impl ScheduledGameSimulation {
     pub fn new(settings: SimulationConfig) -> Result<Self> {
         let execution_model = settings.swing_execution_model()?;
+        let bat_control_correction_retentions = settings.bat_control_correction_retentions()?;
         let pitch_location_error_floor = settings.pitch_location_error_floor;
         let pitch_location_irreducible_error = settings.pitch_location_irreducible_error;
         let control_cap = settings.pitch_control_cap;
@@ -97,6 +99,7 @@ impl ScheduledGameSimulation {
             execution_model,
             pitch_location_settings,
             edge_scale,
+            bat_control_correction_retentions,
         })
     }
 
@@ -154,6 +157,7 @@ impl ScheduledGameSimulation {
                 settings.pitch_third_base_risk_weight,
                 settings.catcher_blocking,
                 settings.observe_pitch_timing,
+                self.bat_control_correction_retentions,
             )
         };
         with_collision_power_trial(
@@ -349,6 +353,7 @@ pub fn simulate_game_with_pregame(
         0.0,
         false,
         settings.observe_pitch_timing,
+        settings.bat_control_correction_retentions()?,
     )
 }
 
@@ -368,6 +373,7 @@ fn simulate_staffed_game(
     third_base_pitch_risk_weight: f64,
     catcher_blocking: bool,
     observe_pitch_timing: bool,
+    bat_control_correction_retentions: [f64; 2],
 ) -> Result<GameResult> {
     let weights = PitcherAttributeWeights::default();
     let staff = |team| {
@@ -430,7 +436,9 @@ fn simulate_staffed_game(
             )
         })
     };
-    with_scheduled_bat_control_correction(|| with_calibrated_batting(run))
+    with_scheduled_bat_control_correction(bat_control_correction_retentions, || {
+        with_calibrated_batting(run)
+    })
 }
 
 fn play_game(
@@ -1007,10 +1015,8 @@ mod tests {
     }
 
     #[test]
-    fn scheduled_games_use_the_spatial_correction_cap_and_honor_explicit_trials() {
-        use crate::domain::resolver::batting_resolver::{
-            SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION, with_bat_control_correction_axes_trial,
-        };
+    fn scheduled_games_configure_spatial_and_timing_correction_independently() {
+        use crate::domain::resolver::batting_resolver::with_bat_control_correction_axes_trial;
 
         let mut schedule = schedule(1);
         for team in [&mut schedule.away_team, &mut schedule.home_team] {
@@ -1022,7 +1028,7 @@ mod tests {
         }
         let repo = RecordingRepo::new(vec![schedule.clone()]);
         let simulation = ScheduledGameSimulation::new(SimulationConfig::default()).unwrap();
-        let run = || {
+        let run = |simulation: &ScheduledGameSimulation| {
             let result = simulation
                 .simulate(
                     &repo,
@@ -1035,11 +1041,21 @@ mod tests {
                 .unwrap();
             serde_json::to_value(result).unwrap()
         };
-        let live = run();
-        let expected =
-            with_bat_control_correction_axes_trial(SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION, 1.0, run);
-        assert_eq!(live, expected);
-        assert_ne!(live, with_bat_control_correction_axes_trial(1.0, 1.0, run));
+        let live = run(&simulation);
+        let replay = |spatial, timing| {
+            with_bat_control_correction_axes_trial(spatial, timing, || run(&simulation))
+        };
+        assert_eq!(live, replay(0.75, 0.75));
+        for (spatial, timing) in [(0.75, 1.0), (1.0, 0.75), (1.0, 1.0)] {
+            let custom = ScheduledGameSimulation::new(SimulationConfig {
+                bat_control_upper_spatial_retention: spatial,
+                bat_control_upper_timing_retention: timing,
+                ..SimulationConfig::default()
+            })
+            .unwrap();
+            assert_eq!(run(&custom), replay(spatial, timing));
+            assert_ne!(run(&custom), live);
+        }
     }
 
     #[test]
