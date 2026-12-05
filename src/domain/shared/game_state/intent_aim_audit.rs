@@ -85,7 +85,7 @@ enum Trial {
     },
     ContactFirstSpeed(f64),
     LengthLoss(f64),
-    BatControl(f64),
+    BatControl(BatControlAxesTrial),
     PitchTiming(Option<PitchTimingTrial>),
     TwoStrikeBatControlCorrection(f64),
     AttackAngle(f64),
@@ -93,6 +93,12 @@ enum Trial {
     TimingGeometry(PitchBatTimingTrial),
     DownwardTimingHeight(Option<f64>),
     PredictedContactCorrection(bool),
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct BatControlAxesTrial {
+    pub spatial_delta: f64,
+    pub timing_delta: f64,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -118,6 +124,7 @@ struct ReplayInputs {
     use_path_mismatch: bool,
     vertical_bat_control_delta: f64,
     bat_control_delta: f64,
+    bat_control_timing_delta: f64,
     timing_offset_override_sec: Option<f64>,
     two_strike_bat_control_retention: Option<f64>,
     downward_timing_height_scale: f64,
@@ -134,6 +141,7 @@ impl Trial {
             use_path_mismatch: false,
             vertical_bat_control_delta: 0.0,
             bat_control_delta: 0.0,
+            bat_control_timing_delta: 0.0,
             timing_offset_override_sec: None,
             two_strike_bat_control_retention: None,
             downward_timing_height_scale: 1.0,
@@ -152,7 +160,10 @@ impl Trial {
             }
             Self::ContactFirstSpeed(_) => {}
             Self::LengthLoss(loss) => inputs.length_loss = Some(loss),
-            Self::BatControl(delta) => inputs.bat_control_delta = delta,
+            Self::BatControl(trial) => {
+                inputs.bat_control_delta = trial.spatial_delta;
+                inputs.bat_control_timing_delta = trial.timing_delta;
+            }
             Self::PitchTiming(_) => {}
             Self::TwoStrikeBatControlCorrection(retained) => {
                 inputs.two_strike_bat_control_retention = Some(retained);
@@ -372,10 +383,21 @@ pub fn with_bat_control_audit<T>(
     run: impl FnOnce() -> T,
 ) -> (T, Vec<IntentAimSwing>) {
     with_trials(
-        deltas.iter().copied().map(Trial::BatControl).collect(),
+        deltas.iter().map(|&delta| Trial::BatControl(BatControlAxesTrial {
+            spatial_delta: delta,
+            timing_delta: delta,
+        })).collect(),
         false,
         run,
     )
+}
+
+/// Replay spatial and timing execution with independently varied bat control.
+pub fn with_bat_control_axes_audit<T>(
+    trials: &[BatControlAxesTrial],
+    run: impl FnOnce() -> T,
+) -> (T, Vec<IntentAimSwing>) {
+    with_trials(trials.iter().copied().map(Trial::BatControl).collect(), false, run)
 }
 
 /// Replay the same swings with alternate pitch timing estimates.
@@ -664,6 +686,20 @@ impl GameState {
                             .with_rescaled_offsets(*swing_error, batter, &trial_batter),
                     )
                 };
+                if inputs.bat_control_timing_delta != inputs.bat_control_delta {
+                    let timing_batter = BatterInfo {
+                        bat_control: batter.bat_control + inputs.bat_control_timing_delta,
+                        ..trial_batter
+                    };
+                    displacement.timing_offset_sec =
+                        adapt(raw_displacement, timing_batter.bat_control).timing_offset_sec;
+                    error.additional_timing_sec = if inputs.bat_control_timing_delta == 0.0 {
+                        swing_error.additional_timing_sec
+                    } else {
+                        error.with_rescaled_offsets(*swing_error, batter, &timing_batter)
+                            .additional_timing_sec
+                    };
+                }
                 if let Some(retained) = inputs.two_strike_bat_control_retention {
                     displacement = with_two_strike_bat_control_correction_trial(retained, || {
                         adapt(raw_displacement, batter.bat_control)

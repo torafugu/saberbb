@@ -797,6 +797,21 @@ balls in play classified as liners with absolute launch direction below 15°.
 Compare counts per swing and the fraction of the hard center liners scored
 as singles. The replay uses the original swing decision and intent.
 
+To separate timing from spatial execution, use the same scheduled swings
+with the following four arms. Reduce neither axis, timing only, spatial
+execution only, or both by one bat-control point.
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 36 --seeds 73,101,20261204 --paired-bat-control --paired-bat-control-live --paired-bat-control-axes --paired-bat-control-batter-id 521 > bat_control_axes_521_2026.json
+```
+
+Each arm reports its `spatial_delta` and `timing_delta` under
+`bat_control_axes`. Timing changes both the time correction and the existing
+execution noise in time. Spatial execution changes position correction,
+position noise and bat angle. Pitch prediction and swing intent are shared.
+The contact model still maps early or late arrival onto different contact
+points on the bat. Use `contact_outcomes` and `whiffs` to compare the arms.
+
 Compare the upper part of the bat-control correction over a regular season:
 
 ```sh

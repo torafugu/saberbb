@@ -363,6 +363,9 @@ struct Args {
     /// Compare the upper correction on the same two-strike swings at 100%, 90%, and 80%.
     #[arg(long, requires = "paired_bat_control_live")]
     paired_bat_control_two_strike: bool,
+    /// Isolate spatial and timing execution in four same-swing bat-control comparisons.
+    #[arg(long, requires = "paired_bat_control_live", conflicts_with = "paired_bat_control_two_strike")]
+    paired_bat_control_axes: bool,
     /// Replay scheduled swings with roster-median batting eye only in pitch timing.
     #[arg(long, conflicts_with_all = [
         "paired_bat_control", "paired_attack_angle", "batting_balance_comparison",
@@ -2347,6 +2350,15 @@ mod tests {
             Args::try_parse_from(base.into_iter().chain(flags).chain(["--legacy-flight-drag"]))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn bat_control_axes_require_live_replay_and_conflict_with_two_strike() {
+        let args = ["check", "--season", "2026", "--paired-bat-control", "--paired-bat-control-axes"];
+        assert!(Args::try_parse_from(args).is_err());
+        let live = args.into_iter().chain(["--paired-bat-control-live"]);
+        assert!(Args::try_parse_from(live.clone()).unwrap().paired_bat_control_axes);
+        assert!(Args::try_parse_from(live.chain(["--paired-bat-control-two-strike"])).is_err());
     }
 
     #[test]

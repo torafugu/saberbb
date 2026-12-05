@@ -87,6 +87,7 @@ pub use fence_play_audit::{
 };
 mod intent_aim_audit;
 pub use intent_aim_audit::{
+    BatControlAxesTrial, with_bat_control_axes_audit,
     BattingEyeTimingReplay, IntentAimOffsets, IntentAimPlay, IntentAimSwing, LineDriveAttackTimingTrial,
     PitchBatTimingTrial, PitchTimingTrial, TwoStrikePitch, with_attack_angle_audit, with_bat_control_audit,
     with_contact_approach_audit, with_contact_first_speed_audit, with_contact_length_audit,

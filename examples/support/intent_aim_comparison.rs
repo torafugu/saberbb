@@ -22,7 +22,7 @@ use saberbb::domain::{
         game_state::{
             DoubleFenceObservation, IntentAimOffsets, IntentAimPlay, IntentAimSwing,
             LineDriveAttackTimingTrial, PitchBatTimingTrial, PitchTimingTrial, SwingReplay, with_attack_angle_audit,
-            with_bat_control_audit, with_contact_approach_audit,
+            BatControlAxesTrial, with_bat_control_audit, with_bat_control_axes_audit, with_contact_approach_audit,
             with_contact_first_speed_audit,
             with_contact_length_audit, with_downward_timing_height_audit, with_intent_aim_audit,
             with_intent_aim_trial, with_line_drive_attack_timing_audit,
@@ -900,6 +900,19 @@ pub(super) fn run_bat_control(
             |fractions, run| with_two_strike_bat_control_correction_audit(fractions, run),
             simulate,
         )?
+    } else if args.paired_bat_control_axes {
+        let trials = [(0.0, 0.0), (0.0, -1.0), (-1.0, 0.0), (-1.0, -1.0)]
+            .map(|(spatial_delta, timing_delta)| BatControlAxesTrial { spatial_delta, timing_delta });
+        run_paired_attribute(
+            args,
+            games,
+            args.paired_bat_control_batter_id,
+            &trials,
+            "bat_control_axes",
+            false,
+            |trials, run| with_bat_control_axes_audit(trials, run),
+            simulate,
+        )?
     } else {
         run_paired_attribute(
             args,
@@ -1220,6 +1233,8 @@ where
     ensure!(pooled[0][0].swings > 0, "no live swings for {trial_key}");
     let definition = if args.paired_bat_control_two_strike {
         "Replay the same two-strike swings, pitches, intent and starting RNG state. Each arm changes only the part of pitch-displacement correction above 50%. The live baseline determines later pitches."
+    } else if args.paired_bat_control_axes {
+        "Replay the same swings with bat control reduced by one point for timing only, for spatial execution only, or for both. Timing changes displacement correction and execution noise in time. Spatial execution changes horizontal and vertical correction, execution noise, and bat angle. The pitch prediction, swing decision, intent, and continuing game follow the live baseline. Contact geometry is recomputed, so timing can still change where the ball meets the bat."
     } else if args.line_drive_attack_timing {
         "Replay only LineDrive changes in a 2x2 comparison: existing angle or +5 degrees, and vertical timing displacement off or on. The displacement uses the signed adapted timing error and the local paths of the incoming pitch and bat at the trial angle. ContactFirst and the continuing game use the live baseline. Contact quality is the adjusted collision label, including foul contacts. The power window counts fair contacts with EV >=40 m/s and VLA [20,50), including home runs. Gains and losses compare individual swings against the zero-delta, timing-off arm. Baseline hard-low destinations follow that arm's fair swings with EV >=45 m/s and VLA [5,15)."
     } else if attack_angle {
