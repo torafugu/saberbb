@@ -131,7 +131,7 @@ pub(crate) fn plan_steal(
         let targets = kind.targets();
         let timing = |target| {
             let run = runners
-                .steal_base_runner_time(steal_origin(target)?, target)
+                .steal_base_runner_time_against(steal_origin(target)?, target, pitcher.throw_side)
                 .ok()?;
             let delay = if target == Base::Home {
                 steal_pitch_arrival_time(pitcher, flight_time)
@@ -317,6 +317,40 @@ mod tests {
         runners.runner_2nd = None;
         runners.runner_1st.as_mut().unwrap().skills.speed = 5.0;
         assert!(plan(&runners, ManagerStealPolicy::Aggressive).is_none());
+    }
+
+    #[test]
+    fn the_shorter_lead_reduces_second_base_attempts_against_a_lefty() {
+        use crate::domain::shared::player::RL;
+        use crate::domain::test_support::catcher_info;
+        let mut runner = active_runner(11);
+        runner.skills.speed = 8.5;
+        let runners = RunnersOnBase {
+            runner_1st: Some(runner),
+            ..Default::default()
+        };
+        let right = pitcher_info();
+        let left = PitcherInfo {
+            throw_side: RL::Left,
+            ..right.clone()
+        };
+        let catcher = catcher_info();
+        let starts = |pitcher| {
+            (0..1000)
+                .filter(|&n| {
+                    plan_steal(
+                        &runners,
+                        1,
+                        ManagerStealPolicy::Balanced,
+                        pitcher,
+                        &catcher,
+                        &mut FixedRng::new((f64::from(n) + 0.5) / 1000.0),
+                    )
+                    .is_some()
+                })
+                .count()
+        };
+        assert!(starts(&right) > starts(&left));
     }
 
     #[test]

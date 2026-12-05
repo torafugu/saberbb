@@ -26,6 +26,9 @@ pub const ACCELERATION_LAG_AFTER_FIRST_BASE: f64 = 0.2;
 pub const ACCELERATION_LAG_FROM_FIRST_TO_SECOND_BASE: f64 = 0.7;
 pub const ACCELERATION_LAG_FROM_FIRST_TO_THIRD_BASE: f64 = 0.9;
 
+// A left-handed pitcher faces the runner on first from the set position.
+const LEFT_HANDED_PITCHER_LEAD_REDUCTION_M: f64 = 0.5;
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Deserialize, Serialize, EnumString, AsRefStr)]
 pub enum RunningEvent {
     Balk,
@@ -372,8 +375,29 @@ impl RunnersOnBase {
     }
 
     pub fn steal_base_runner_time(&self, from_base: Base, to_base: Base) -> Result<f64, GameError> {
+        self.steal_base_runner_time_against(from_base, to_base, RL::Right)
+    }
+
+    pub(crate) fn steal_base_runner_time_against(
+        &self,
+        from_base: Base,
+        to_base: Base,
+        pitcher_hand: RL,
+    ) -> Result<f64, GameError> {
         let runner = self.runner_on(from_base)?;
-        Ok(self.total_runner_time(from_base, to_base)? + runner.skills.start_reaction)
+        let ordinary = self.total_runner_time(from_base, to_base)? + runner.skills.start_reaction;
+        if from_base == Base::First
+            && to_base == Base::Second
+            && pitcher_hand == RL::Left
+            && runner.skills.lead_distance > 0.0
+        {
+            let lost_lead = runner
+                .skills
+                .lead_distance
+                .min(LEFT_HANDED_PITCHER_LEAD_REDUCTION_M);
+            return Ok(ordinary + lost_lead / runner.skills.speed);
+        }
+        Ok(ordinary)
     }
 
     pub fn total_runner_time(&self, from_base: Base, to_base: Base) -> Result<f64, GameError> {
@@ -1185,7 +1209,12 @@ impl RunnersOnBase {
         if !matches!(target, Base::Second | Base::Third) || self.has_runner_on(target) {
             return Err(GameError::StealTargetBase);
         }
-        let result = self.steal_result(target, Some(defense.defense_time), jump_offset_seconds)?;
+        let result = self.steal_result(
+            target,
+            Some(defense.defense_time),
+            jump_offset_seconds,
+            RL::Right,
+        )?;
         self.apply_steal_results(std::slice::from_ref(&result));
         Ok(result)
     }
@@ -1195,10 +1224,12 @@ impl RunnersOnBase {
         target: Base,
         defense_time: Option<f64>,
         jump_offset_seconds: f64,
+        pitcher_hand: RL,
     ) -> Result<StealRunnerAdvanceResult, GameError> {
         let origin = steal_origin(target).ok_or(GameError::StealTargetBase)?;
         let runner = self.runner_on(origin)?;
-        let runner_time = self.steal_base_runner_time(origin, target)? + jump_offset_seconds;
+        let runner_time = self.steal_base_runner_time_against(origin, target, pitcher_hand)?
+            + jump_offset_seconds;
         let (ruling, time_difference) = defense_time
             .map(|time| judge(time, runner_time))
             .unwrap_or((Ruling::Safe, 0.0));
@@ -1846,6 +1877,41 @@ mod tests {
             ),
             Err(GameError::DoublePlayTargetBase)
         ));
+    }
+
+    #[test]
+    fn left_handed_pitcher_shortens_only_the_lead_from_first() {
+        let runner = runner_with_lead(8.0, 4.0);
+        let runners = RunnersOnBase {
+            runner_1st: Some(runner),
+            runner_2nd: Some(runner),
+            runner_3rd: Some(runner),
+            ..Default::default()
+        };
+        let time = |from, to, hand| {
+            runners.steal_base_runner_time_against(from, to, hand).unwrap()
+        };
+        let right = time(Base::First, Base::Second, RL::Right);
+        let left = time(Base::First, Base::Second, RL::Left);
+        assert!((left - right - 0.5 / 8.0).abs() < EPSILON);
+        let tag_time = Some((left + right) / 2.0);
+        for (hand, ruling) in [(RL::Right, Ruling::Safe), (RL::Left, Ruling::Out)] {
+            let result = runners.steal_result(Base::Second, tag_time, 0.0, hand).unwrap();
+            assert_eq!(result.ruling, ruling);
+        }
+        for (from, to) in [(Base::Second, Base::Third), (Base::Third, Base::Home)] {
+            assert_eq!(time(from, to, RL::Right), time(from, to, RL::Left));
+        }
+        // The saved lead is intact, and a short lead can only be reduced to zero.
+        assert_eq!(runners.runner_1st.unwrap().skills.lead_distance, 4.0);
+        let short = RunnersOnBase {
+            runner_1st: Some(runner_with_lead(8.0, 0.25)),
+            ..Default::default()
+        };
+        let short_time = |hand| {
+            short.steal_base_runner_time_against(Base::First, Base::Second, hand).unwrap()
+        };
+        assert!((short_time(RL::Left) - short_time(RL::Right) - 0.25 / 8.0).abs() < EPSILON);
     }
 
     #[test]
