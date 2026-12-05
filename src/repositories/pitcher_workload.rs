@@ -1,40 +1,104 @@
 //! Game appearances are the persistent workload history. Rest is applied when reading it.
-use crate::domain::shared::{game::GameSchedule, pitcher_fatigue::PitcherFatigue};
+use crate::domain::shared::{
+    game::GameSchedule,
+    pitcher_fatigue::{PICKOFF_PITCH_EQUIVALENTS, PitcherFatigue},
+};
 use chrono::NaiveDate;
 use rusqlite::{Connection, Result, params};
 use std::collections::BTreeMap;
 
+const WORKLOAD_SCHEMA: &str = include_str!("../../migrations/ddl/game_pitcher_workload_table.sql");
+
+fn has_pickoffs(conn: &Connection) -> Result<bool> {
+    super::fielding_scoring::has_column(conn, "game_pitcher_workload", "pickoffs")
+}
+
+fn ensure_schema(conn: &Connection) -> Result<()> {
+    conn.execute_batch(WORKLOAD_SCHEMA)?;
+    if has_pickoffs(conn)? {
+        return Ok(());
+    }
+    // Older tables require at least one pitch; a pickoff-only appearance
+    // is possible. Preserve every existing workload when relaxing that check.
+    let result = conn.execute_batch(concat!(
+        "SAVEPOINT pitcher_workload_schema;
+         ALTER TABLE game_pitcher_workload RENAME TO game_pitcher_workload_old;
+         DROP INDEX IF EXISTS game_pitcher_workload_player;",
+        include_str!("../../migrations/ddl/game_pitcher_workload_table.sql"),
+        "INSERT INTO game_pitcher_workload(game_id,player_id,pitches,reference_pitches)
+         SELECT game_id,player_id,pitches,reference_pitches FROM game_pitcher_workload_old;
+         DROP TABLE game_pitcher_workload_old;
+         RELEASE pitcher_workload_schema;",
+    ));
+    if result.is_err() {
+        let _ = conn
+            .execute_batch("ROLLBACK TO pitcher_workload_schema; RELEASE pitcher_workload_schema;");
+    }
+    result
+}
+
 pub(super) fn record_game(conn: &Connection, game: u32) -> Result<()> {
-    conn.execute_batch(include_str!(
-        "../../migrations/ddl/game_pitcher_workload_table.sql"
+    ensure_schema(conn)?;
+    let pickoffs =
+        if super::fielding_scoring::has_column(conn, "player_game_fielding", "play_type")?
+            && super::fielding_scoring::has_column(
+                conn,
+                "player_game_fielding",
+                "catch_fielder_id",
+            )?
+        {
+            "UNION ALL
+         SELECT catch_fielder_id,0,COUNT(*) FROM player_game_fielding
+         WHERE game_id=?1 AND play_type='Pickoff' GROUP BY catch_fielder_id"
+        } else {
+            ""
+        };
+    let mut appearances = conn.prepare_cached(&format!(
+        "WITH throws(player_id,pitches,pickoffs) AS (
+             SELECT pitcher_id,COUNT(*),0 FROM player_game_pitching
+             WHERE game_id=?1 GROUP BY pitcher_id
+             {pickoffs}
+         )
+         SELECT t.player_id,SUM(t.pitches),SUM(t.pickoffs),COALESCE(s.stamina,0.0)
+         FROM throws t LEFT JOIN pitcher_info s ON s.player_id=t.player_id
+         GROUP BY t.player_id",
     ))?;
-    let mut appearances = conn.prepare_cached(
-        "SELECT p.pitcher_id,COUNT(*),COALESCE(s.stamina,0.0)
-         FROM player_game_pitching p LEFT JOIN pitcher_info s ON s.player_id=p.pitcher_id
-         WHERE p.game_id=?1 GROUP BY p.pitcher_id",
-    )?;
     let appearances = appearances.query_map([game], |row| {
         Ok((
             row.get::<_, i64>(0)?,
             row.get::<_, u32>(1)?,
-            row.get::<_, f64>(2)?,
+            row.get::<_, u32>(2)?,
+            row.get::<_, f64>(3)?,
         ))
     })?;
     conn.execute("DELETE FROM game_pitcher_workload WHERE game_id=?1", [game])?;
     let mut insert = conn.prepare_cached(
-        "INSERT INTO game_pitcher_workload(game_id,player_id,pitches,reference_pitches)
-         VALUES (?1,?2,?3,?4)",
+        "INSERT INTO game_pitcher_workload(game_id,player_id,pitches,pickoffs,reference_pitches)
+         VALUES (?1,?2,?3,?4,?5)",
     )?;
     for appearance in appearances {
-        let (player, pitches, stamina) = appearance?;
+        let (player, pitches, pickoffs, stamina) = appearance?;
         insert.execute(params![
             game,
             player,
             pitches,
+            pickoffs,
             PitcherFatigue::reference_pitches(stamina)
         ])?;
     }
     Ok(())
+}
+
+fn pickoff_columns(conn: &Connection) -> Result<(&'static str, &'static str)> {
+    Ok(if has_pickoffs(conn)? {
+        ("w.pickoffs", "p.pickoffs")
+    } else {
+        ("0", "0")
+    })
+}
+
+fn pitch_equivalents(pitches: u32, pickoffs: u32) -> f64 {
+    f64::from(pitches) + f64::from(pickoffs) * PICKOFF_PITCH_EQUIVALENTS
 }
 
 pub(super) fn load_game(conn: &Connection, game: u32) -> Result<BTreeMap<i64, PitcherFatigue>> {
@@ -44,9 +108,10 @@ pub(super) fn load_game(conn: &Connection, game: u32) -> Result<BTreeMap<i64, Pi
     }
 
     // Sum residual loads by appearance so each can use its saved stamina.
-    let mut query = conn.prepare_cached(
+    let (current_pickoffs, earlier_pickoffs) = pickoff_columns(conn)?;
+    let mut query = conn.prepare_cached(&format!(
         "SELECT w.player_id,w.pitches,w.reference_pitches,g.actual_date,
-                p.pitches,earlier.actual_date,p.reference_pitches
+                p.pitches,earlier.actual_date,p.reference_pitches,{current_pickoffs},{earlier_pickoffs}
          FROM game_pitcher_workload w JOIN game g ON g.id=w.game_id
          LEFT JOIN game_pitcher_workload p ON p.player_id=w.player_id
          LEFT JOIN game earlier ON earlier.id=p.game_id
@@ -54,18 +119,19 @@ pub(super) fn load_game(conn: &Connection, game: u32) -> Result<BTreeMap<i64, Pi
             < (g.actual_date,COALESCE(g.seq,0),g.id)
          WHERE w.game_id=?1
          ORDER BY w.player_id,earlier.actual_date,COALESCE(earlier.seq,0),earlier.id",
-    )?;
+    ))?;
     let mut rows = query.query([game])?;
     while let Some(row) = rows.next()? {
         let (player, pitches, reference_pitches) = (row.get(0)?, row.get(1)?, row.get(2)?);
         let state = fatigue.entry(player).or_insert(PitcherFatigue {
             entering_load: 0.0,
             pitches,
+            pickoffs: row.get(7)?,
             reference_pitches,
         });
         if let Some(previous_date) = row.get::<_, Option<NaiveDate>>(5)? {
             let current_date: NaiveDate = row.get(3)?;
-            let earlier_pitches = row.get(4)?;
+            let earlier_pitches = pitch_equivalents(row.get(4)?, row.get(8)?);
             state.entering_load += PitcherFatigue::remaining_load(
                 earlier_pitches,
                 (current_date - previous_date).num_days(),
@@ -86,14 +152,15 @@ pub(super) fn load_before_game(
     if !table_exists(conn)? {
         return Ok(loads);
     }
-    let mut query = conn.prepare_cached(
-        "SELECT w.player_id,w.pitches,g.actual_date,w.reference_pitches,COALESCE(s.stamina,0.0)
+    let (pickoffs, _) = pickoff_columns(conn)?;
+    let mut query = conn.prepare_cached(&format!(
+        "SELECT w.player_id,w.pitches,g.actual_date,w.reference_pitches,COALESCE(s.stamina,0.0),{pickoffs}
          FROM player_info p JOIN game_pitcher_workload w ON w.player_id=p.id
          JOIN game g ON g.id=w.game_id
          LEFT JOIN pitcher_info s ON s.player_id=w.player_id
          WHERE p.team_id IN (?1,?2) AND (g.actual_date,COALESCE(g.seq,0),g.id)<(?3,?4,?5)
          ORDER BY w.player_id,g.actual_date,COALESCE(g.seq,0),g.id",
-    )?;
+    ))?;
     let mut rows = query.query(params![
         game.away_team.id,
         game.home_team.id,
@@ -106,8 +173,12 @@ pub(super) fn load_before_game(
         let date: NaiveDate = row.get(2)?;
         let days = (game.planned_date - date).num_days();
         let current_reference = PitcherFatigue::reference_pitches(row.get(4)?);
-        *loads.entry(player).or_default() +=
-            PitcherFatigue::remaining_load(row.get(1)?, days, row.get(3)?, current_reference);
+        *loads.entry(player).or_default() += PitcherFatigue::remaining_load(
+            pitch_equivalents(row.get(1)?, row.get(5)?),
+            days,
+            row.get(3)?,
+            current_reference,
+        );
     }
     Ok(loads)
 }
@@ -131,6 +202,34 @@ fn table_exists(conn: &Connection) -> Result<bool> {
 mod tests {
     use super::*;
     use crate::domain::shared::{game::GameType, stadium::Stadium, team::Team};
+
+    #[test]
+    fn pickoff_only_workload_migrates_legacy_rows_and_carries_over() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE game(id INTEGER PRIMARY KEY,seq INTEGER,actual_date TEXT);
+             INSERT INTO game VALUES(1,1,'2026-04-01'),(2,1,'2026-04-02'),(3,1,'2026-04-03');
+             CREATE TABLE player_game_pitching(game_id INTEGER,pitcher_id INTEGER);
+             CREATE TABLE player_game_fielding(game_id INTEGER,catch_fielder_id INTEGER,play_type TEXT);
+             INSERT INTO player_game_fielding VALUES(2,7,'Pickoff'),(2,7,'Pickoff'),(2,7,'TouchPlay');
+             CREATE TABLE pitcher_info(player_id INTEGER PRIMARY KEY,stamina REAL);
+             INSERT INTO pitcher_info VALUES(7,0.0);
+             CREATE TABLE game_pitcher_workload(game_id INTEGER,player_id INTEGER,
+                 pitches INTEGER CHECK(pitches > 0),reference_pitches REAL,PRIMARY KEY(game_id,player_id));
+             INSERT INTO game_pitcher_workload VALUES(1,7,10,100.0);
+             INSERT INTO player_game_pitching VALUES(3,7);",
+        ).unwrap();
+        assert_eq!(load_game(&conn, 1).unwrap()[&7].pitches, 10);
+        record_game(&conn, 2).unwrap();
+        record_game(&conn, 2).unwrap();
+        let workload = load_game(&conn, 2).unwrap()[&7];
+        assert_eq!(workload.pitches, 0);
+        assert_eq!(workload.pickoffs, 2);
+        assert_eq!(workload.entering_load, 5.0);
+        assert_eq!(workload.leaving_ratio(), 0.055);
+        record_game(&conn, 3).unwrap();
+        assert_eq!(load_game(&conn, 3).unwrap()[&7].entering_load, 2.75);
+    }
 
     #[test]
     fn workload_uses_committed_pitches_and_game_dates() {

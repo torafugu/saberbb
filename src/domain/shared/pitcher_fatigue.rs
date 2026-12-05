@@ -1,12 +1,15 @@
 use serde::{Deserialize, Serialize};
 
 const BASE_REFERENCE_PITCHES: f64 = 100.0;
+pub(crate) const PICKOFF_PITCH_EQUIVALENTS: f64 = 0.25;
 
 /// Accumulated workload, measured in pitch equivalents.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PitcherFatigue {
     pub entering_load: f64,
     pub pitches: u32,
+    #[serde(default)]
+    pub pickoffs: u32,
     pub reference_pitches: f64,
 }
 
@@ -17,7 +20,7 @@ impl PitcherFatigue {
     }
 
     pub(crate) fn remaining_load(
-        pitches: u32,
+        pitch_equivalents: f64,
         days_elapsed: i64,
         appearance_reference: f64,
         current_reference: f64,
@@ -26,7 +29,7 @@ impl PitcherFatigue {
         // recorded at the appearance controls both its cost and decay rate.
         let recovery_rate = appearance_reference / BASE_REFERENCE_PITCHES;
         let remaining_fraction = (-(days_elapsed as f64) * recovery_rate).exp2();
-        let pitch_equivalents = f64::from(pitches) * (current_reference / appearance_reference);
+        let pitch_equivalents = pitch_equivalents * (current_reference / appearance_reference);
         pitch_equivalents * remaining_fraction
     }
 
@@ -36,7 +39,10 @@ impl PitcherFatigue {
 
     pub fn leaving_ratio(&self) -> f64 {
         // One pitch consumes 1 / reference_pitches of a fresh pitcher's capacity.
-        (self.entering_load + f64::from(self.pitches)) / self.reference_pitches
+        (self.entering_load
+            + f64::from(self.pitches)
+            + f64::from(self.pickoffs) * PICKOFF_PITCH_EQUIVALENTS)
+            / self.reference_pitches
     }
 }
 
@@ -75,6 +81,7 @@ mod tests {
                 PitcherFatigue {
                     entering_load,
                     pitches,
+                    pickoffs: 0,
                     reference_pitches,
                 }
                 .leaving_ratio(),

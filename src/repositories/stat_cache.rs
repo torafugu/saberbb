@@ -167,6 +167,62 @@ mod tests {
         assert_eq!(conn.query_row("SELECT ab FROM batting_stat_totals WHERE player_id=1",[],|r|r.get::<_,i64>(0)).unwrap(),2);
     }
     #[test]
+    fn pickoffs_score_outs_and_errors_without_a_plate_appearance_or_stolen_base() {
+        let conn = fixture();
+        conn.execute_batch(
+            "ALTER TABLE player_game_running ADD COLUMN runs_scored INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE player_game_fielding ADD COLUMN seq INTEGER;
+             ALTER TABLE player_game_fielding ADD COLUMN catch_fielder_id INTEGER;
+             ALTER TABLE player_game_fielding ADD COLUMN catch_fielder_position TEXT;
+             ALTER TABLE player_game_fielding ADD COLUMN final_fielder_position TEXT;
+             ALTER TABLE player_game_fielding ADD COLUMN cutoff_fielder_position TEXT;
+             ALTER TABLE player_game_fielding ADD COLUMN play_type TEXT;
+             DELETE FROM count WHERE game_id=1;
+             DELETE FROM player_game_batting WHERE game_id=1;
+             DELETE FROM player_game_pitching WHERE game_id=1;
+             INSERT INTO count VALUES
+                 (1,1,1,'Top',0,0),(1,2,1,'Top',1,0),(1,3,1,'Top',0,0),(1,4,1,'Top',0,1);
+             INSERT INTO player_game_batting VALUES (1,1,11,10,'Triple'),(1,3,12,20,'Walk');
+             INSERT INTO player_game_pitching(game_id,count_seq,pitcher_id) VALUES (1,1,10),(1,3,20);
+             INSERT INTO player_info VALUES (10,2),(20,2),(30,2);
+             INSERT INTO player_game_entry VALUES
+                 (1,10,'P',1,1),(1,20,'P',2,4),(1,30,'FB',1,4);
+             INSERT INTO player_game_fielding
+                 (game_id,count_seq,seq,catch_fielder_id,catch_fielder_position,final_fielder_position,play_type)
+             VALUES (1,2,1,20,'P','FB','Pickoff'),(1,4,1,20,'P','FB','Pickoff');
+             INSERT INTO player_game_running VALUES
+                 (1,1,1,'GrounderPlay','Safe',11,NULL,NULL,11,0),
+                 (1,2,1,'PickoffError','Safe',11,NULL,NULL,NULL,1),
+                 (1,4,1,'Pickoff','Out',12,NULL,NULL,NULL,0);",
+        ).unwrap();
+        refresh_game(&conn, 1).unwrap();
+
+        let batting: (u32, u32, u32, u32) = conn.query_row(
+            "SELECT pa,runs,sb,cs FROM game_batting_stat_cache WHERE game_id=1 AND player_id=11",
+            [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        ).unwrap();
+        assert_eq!(batting, (1, 1, 0, 0));
+        assert_eq!(conn.query_row(
+            "SELECT cs FROM game_batting_stat_cache WHERE game_id=1 AND player_id=12",
+            [], |row| row.get::<_, u32>(0),
+        ).unwrap(), 0);
+        let pitching: (u32, u32) = conn.query_row(
+            "SELECT outs,runs FROM game_pitching_stat_cache WHERE game_id=1 AND player_id=20",
+            [], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!(pitching, (1, 0));
+        let fielding: (u32, u32) = conn.query_row(
+            "SELECT assists,errors FROM game_fielding_stat_cache WHERE game_id=1 AND player_id=20",
+            [], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!(fielding, (1, 1));
+        assert_eq!(conn.query_row(
+            "SELECT putouts FROM game_fielding_stat_cache WHERE game_id=1 AND player_id=30",
+            [], |row| row.get::<_, u32>(0),
+        ).unwrap(), 1);
+    }
+
+    #[test]
     fn at_bats_exclude_nonterminal_pitches_walks_and_hit_by_pitch() {
         let conn=fixture();
         conn.execute_batch("INSERT INTO player_game_batting VALUES

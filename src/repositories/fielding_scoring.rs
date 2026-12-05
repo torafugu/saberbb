@@ -59,6 +59,18 @@ pub(super) fn error_credits_sql(conn: &Connection, games: &str) -> rusqlite::Res
              WHERE ({games}) AND json_type(m.value, '$.error') = 'object'"
         ));
     }
+    if has_column(conn, "player_game_fielding", "play_type")?
+        && has_column(conn, "player_game_fielding", "catch_fielder_id")?
+        && has_column(conn, "player_game_running", "runs_scored")?
+    {
+        sources.push(format!(
+            "SELECT f.game_id,f.count_seq,f.catch_fielder_id AS fielder_id,'P' AS position,
+                    r.runs_scored AS runs_scored_on_error
+             FROM player_game_fielding f JOIN player_game_running r
+               ON r.game_id=f.game_id AND r.count_seq=f.count_seq AND r.seq=f.seq
+             WHERE ({games}) AND f.play_type='Pickoff' AND r.event='PickoffError'"
+        ));
+    }
     if sources.is_empty() {
         return Ok(
             "SELECT NULL AS game_id, NULL AS count_seq, NULL AS fielder_id,

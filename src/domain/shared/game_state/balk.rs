@@ -47,7 +47,7 @@ impl GameState {
             Balk::NoStop => BattingResult::BalkNoStop,
             Balk::InterruptedDelivery => BattingResult::BalkInterruptedDelivery,
         };
-        let runs_scored = self.inning_state.runners.after_balk();
+        let runs_scored = self.inning_state.runners.advance_all_one_base();
         self.game_result.add_player_running(
             self.count_seq,
             1,

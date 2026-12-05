@@ -19,12 +19,8 @@ struct Candidate<'a> {
 }
 
 impl Candidate<'_> {
-    fn fatigue(&self, pitches: u32) -> f64 {
-        PitcherFatigue {
-            pitches,
-            ..self.fatigue
-        }
-        .leaving_ratio()
+    fn fatigue(&self, game_load: f64) -> f64 {
+        (self.fatigue.entering_load + game_load) / self.fatigue.reference_pitches
     }
 }
 
@@ -68,6 +64,7 @@ impl<'a> PitchingStaff<'a> {
                         entering_load: loads.get(&player.info.id).copied().unwrap_or_default(),
                         reference_pitches,
                         pitches: 0,
+                        pickoffs: 0,
                     },
                 })
             })
@@ -99,34 +96,38 @@ impl<'a> PitchingStaff<'a> {
             .map(|candidate| candidate.player.info.id)
     }
 
-    pub(crate) fn execution_fatigue(&self, pitcher_id: i64, pitches: u32) -> PitchExecutionFatigue {
+    pub(crate) fn execution_fatigue(
+        &self,
+        pitcher_id: i64,
+        game_load: f64,
+    ) -> PitchExecutionFatigue {
         self.candidates
             .iter()
             .find(|candidate| candidate.player.info.id == pitcher_id)
             .map_or_else(PitchExecutionFatigue::default, |candidate| {
-                PitchExecutionFatigue::from_load_ratio(candidate.fatigue(pitches))
+                PitchExecutionFatigue::from_load_ratio(candidate.fatigue(game_load))
             })
     }
 
     pub(crate) fn reliever(
         &self,
         active_id: i64,
-        game_pitches: &BTreeMap<i64, u32>,
+        game_loads: &BTreeMap<i64, f64>,
     ) -> Option<&'a Player> {
-        let pitches = *game_pitches.get(&active_id)?;
+        let load = *game_loads.get(&active_id)?;
         let active = self
             .candidates
             .iter()
             .find(|c| c.player.info.id == active_id)?;
-        if active.fatigue(pitches) < RELIEF_FATIGUE_THRESHOLD {
+        if active.fatigue(load) < RELIEF_FATIGUE_THRESHOLD {
             return None;
         }
 
         self.candidates[self.rotation_size..]
             .iter()
             .filter(|c| {
-                !game_pitches.contains_key(&c.player.info.id)
-                    && c.fatigue(0) < RELIEF_FATIGUE_THRESHOLD
+                !game_loads.contains_key(&c.player.info.id)
+                    && c.fatigue(0.0) < RELIEF_FATIGUE_THRESHOLD
             })
             .min_by(|a, b| {
                 b.ability_score
@@ -147,7 +148,7 @@ impl<'a> PitchingStaff<'a> {
 }
 
 fn compare_fatigue(a: &Candidate<'_>, b: &Candidate<'_>) -> std::cmp::Ordering {
-    a.fatigue(0)
-        .total_cmp(&b.fatigue(0))
+    a.fatigue(0.0)
+        .total_cmp(&b.fatigue(0.0))
         .then_with(|| a.player.info.id.cmp(&b.player.info.id))
 }

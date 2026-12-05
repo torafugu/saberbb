@@ -1,3 +1,5 @@
+use crate::domain::resolver::fielding_resolver::PlayType;
+use crate::domain::shared::pitcher_fatigue::PICKOFF_PITCH_EQUIVALENTS;
 use super::shared::game_state::{GameProgress, GameState, InningProgress};
 use crate::config::SimulationConfig;
 use crate::domain::random_provider::RealRng;
@@ -454,7 +456,7 @@ fn play_game(
 ) -> Result<GameResult> {
     state.record_contact_states = record_contact_states;
     state.batting_strategy_settings = settings;
-    let mut pitch_counts = BTreeMap::new();
+    let mut game_pitcher_loads = BTreeMap::new();
     let mut pitches = 0;
     while let GameProgress::Ongoing = state.progress() {
         info!("new inning started");
@@ -494,7 +496,7 @@ fn play_game(
             {
                 let staff = &staffs[usize::from(state.inning_tb == TB::Top)];
                 let active_id = state.current_pitcher()?.id;
-                if let Some(replacement) = staff.reliever(active_id, &pitch_counts) {
+                if let Some(replacement) = staff.reliever(active_id, &game_pitcher_loads) {
                     state.change_pitcher(replacement)?;
                 }
             }
@@ -511,9 +513,9 @@ fn play_game(
             if execution_fatigue && let Some(staffs) = &staffs {
                 let staff = &staffs[usize::from(home_defending)];
                 let pitcher_id = state.current_pitcher()?.id;
-                let already_thrown = pitch_counts.get(&pitcher_id).copied().unwrap_or_default();
+                let load = game_pitcher_loads.get(&pitcher_id).copied().unwrap_or_default();
                 state.process_count_with_execution_fatigue(
-                    staff.execution_fatigue(pitcher_id, already_thrown),
+                    staff.execution_fatigue(pitcher_id, load),
                 )?;
             } else {
                 state.process_count()?;
@@ -523,8 +525,13 @@ fn play_game(
             {
                 pitches += 1;
                 if staffs.is_some() {
-                    *pitch_counts.entry(pitch.pitcher_id).or_default() += 1;
+                    *game_pitcher_loads.entry(pitch.pitcher_id).or_default() += 1.0;
                 }
+            } else if staffs.is_some()
+                && let Some(throw) = state.game_result.player_fieldings.last()
+                    .filter(|play| play.count_seq == seq && play.play_type == PlayType::Pickoff)
+            {
+                *game_pitcher_loads.entry(throw.catch_fielder_id).or_default() += PICKOFF_PITCH_EQUIVALENTS;
             }
             if let GameProgress::WalkOff = state.progress() {
                 break;
@@ -877,13 +884,13 @@ mod tests {
         for weights in [command_first, PitcherAttributeWeights::default()] {
             let staff = PitchingStaff::new(&staff_team, &loads, 40.833, weights, &season_stats);
             assert_eq!(staff.starter(), Some(51));
-            assert!(staff.reliever(51, &BTreeMap::from([(51, 99)])).is_none());
+            assert!(staff.reliever(51, &BTreeMap::from([(51, 99.0)])).is_none());
             assert_eq!(
-                staff.reliever(51, &BTreeMap::from([(51, 100)])).map(|p| p.info.id),
+                staff.reliever(51, &BTreeMap::from([(51, 100.0)])).map(|p| p.info.id),
                 Some(61),
             );
             assert_eq!(
-                staff.reliever(51, &BTreeMap::from([(51, 100), (61, 15)])).map(|p| p.info.id),
+                staff.reliever(51, &BTreeMap::from([(51, 100.0), (61, 15.0)])).map(|p| p.info.id),
                 Some(1),
             );
         }

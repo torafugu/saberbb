@@ -35,16 +35,26 @@ const LEFT_HANDED_PITCHER_LEAD_REDUCTION_M: f64 = 0.5;
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Deserialize, Serialize, EnumString, AsRefStr)]
 pub enum RunningEvent {
     Balk,
+    Pickoff,
+    PickoffError,
     TagUp,
     Retouch,
     BaseSteal,
     DoublePlay,
     GrounderPlay,
 }
+impl RunningEvent {
+    pub fn is_pickoff(self) -> bool {
+        matches!(self, Self::Pickoff | Self::PickoffError)
+    }
+}
+
 impl std::fmt::Display for RunningEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             RunningEvent::Balk => write!(f, "{}", t!("balk")),
+            RunningEvent::Pickoff => write!(f, "{}", t!("pickoff")),
+            RunningEvent::PickoffError => write!(f, "{}", t!("pickoff_error")),
             RunningEvent::TagUp => write!(f, "{}", t!("tag_up")),
             RunningEvent::Retouch => write!(f, "{}", t!("retouch")),
             RunningEvent::BaseSteal => write!(f, "{}", t!("base_steal")),
@@ -236,12 +246,19 @@ struct HitAttemptResult {
     batting_result: BattingResult,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct PickoffPressure {
+    runner_id: i64,
+    pitches_left: u8,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct RunnersOnBase {
     pub batter_runner: Option<ActiveRunner>,
     pub runner_1st: Option<ActiveRunner>,
     pub runner_2nd: Option<ActiveRunner>,
     pub runner_3rd: Option<ActiveRunner>,
+    pub pickoff_pressure: [Option<PickoffPressure>; 3],
 }
 impl RunnersOnBase {
     pub fn base_mask(&self) -> u8 {
@@ -306,7 +323,7 @@ impl RunnersOnBase {
         }
     }
 
-    fn runner_on(&self, base: Base) -> Result<ActiveRunner, GameError> {
+    pub(crate) fn runner_on(&self, base: Base) -> Result<ActiveRunner, GameError> {
         match base {
             Base::Home => {
                 if let Some(runner) = self.batter_runner {
@@ -366,11 +383,60 @@ impl RunnersOnBase {
         Ok(batter_runner_time)
     }
 
-    fn lead_distance_at(runner: ActiveRunner, base: Base) -> f64 {
-        if base == Base::Second {
-            runner.skills.lead_distance + SECOND_BASE_LEAD_BONUS_M
+    fn pressure_slot(base: Base) -> Option<usize> {
+        match base {
+            Base::First => Some(0),
+            Base::Second => Some(1),
+            Base::Third => Some(2),
+            Base::Home => None,
+        }
+    }
+
+    pub(crate) fn lead_distance_at(&self, runner: ActiveRunner, base: Base) -> f64 {
+        let lead = runner.skills.lead_distance
+            + if base == Base::Second { SECOND_BASE_LEAD_BONUS_M } else { 0.0 };
+        let pressure = Self::pressure_slot(base)
+            .and_then(|slot| self.pickoff_pressure[slot])
+            .filter(|pressure| pressure.runner_id == runner.id);
+        pressure.map_or(lead, |pressure| (lead - 0.25 * f64::from(pressure.pitches_left)).max(0.0))
+    }
+
+    pub(crate) fn lead_distance_against(
+        &self,
+        runner: ActiveRunner,
+        base: Base,
+        pitcher_hand: RL,
+    ) -> f64 {
+        let lead = self.lead_distance_at(runner, base);
+        if base == Base::First && pitcher_hand == RL::Left && lead > 0.0 {
+            (lead - LEFT_HANDED_PITCHER_LEAD_REDUCTION_M).max(0.0)
         } else {
-            runner.skills.lead_distance
+            lead
+        }
+    }
+
+    pub(crate) fn note_safe_pickoff(&mut self, base: Base, runner: ActiveRunner) {
+        if let Some(slot) = Self::pressure_slot(base) {
+            self.pickoff_pressure[slot] = Some(PickoffPressure { runner_id: runner.id, pitches_left: 3 });
+        }
+    }
+
+    pub(crate) fn remove_picked_off_runner(&mut self, base: Base) {
+        let runner = match base {
+            Base::First => &mut self.runner_1st,
+            Base::Second => &mut self.runner_2nd,
+            Base::Third => &mut self.runner_3rd,
+            Base::Home => return,
+        };
+        *runner = None;
+    }
+
+    pub(crate) fn relax_pickoff_pressure(&mut self) {
+        for pressure in &mut self.pickoff_pressure {
+            *pressure = pressure.and_then(|mut state| {
+                state.pitches_left = state.pitches_left.saturating_sub(1);
+                (state.pitches_left > 0).then_some(state)
+            });
         }
     }
 
@@ -392,16 +458,12 @@ impl RunnersOnBase {
     ) -> Result<f64, GameError> {
         let runner = self.runner_on(from_base)?;
         let ordinary = self.total_runner_time(from_base, to_base)? + runner.skills.start_reaction;
-        if from_base == Base::First
-            && to_base == Base::Second
-            && pitcher_hand == RL::Left
-            && runner.skills.lead_distance > 0.0
-        {
-            let lost_lead = runner
-                .skills
-                .lead_distance
-                .min(LEFT_HANDED_PITCHER_LEAD_REDUCTION_M);
-            return Ok(ordinary + lost_lead / runner.skills.speed);
+        if from_base == Base::First && to_base == Base::Second && pitcher_hand == RL::Left {
+            let lead = self.lead_distance_at(runner, from_base);
+            let reduced_lead = self.lead_distance_against(runner, from_base, pitcher_hand);
+            if reduced_lead < lead {
+                return Ok(ordinary + (lead - reduced_lead) / runner.skills.speed);
+            }
         }
         Ok(ordinary)
     }
@@ -418,7 +480,7 @@ impl RunnersOnBase {
         let runner = self.runner_on(from_base)?;
         let base_count = advance_count(from_base, to_base)?;
 
-        let lead = Self::lead_distance_at(runner, from_base);
+        let lead = self.lead_distance_at(runner, from_base);
         Ok(Self::runner_advance_time(runner, base_count, lead))
     }
 
@@ -436,7 +498,7 @@ impl RunnersOnBase {
         runs_scored
     }
 
-    pub(crate) fn after_balk(&mut self) -> u8 {
+    pub(crate) fn advance_all_one_base(&mut self) -> u8 {
         let runs = u8::from(self.runner_3rd.is_some());
         self.runner_3rd = self.runner_2nd.take();
         self.runner_2nd = self.runner_1st.take();
@@ -1040,7 +1102,7 @@ impl RunnersOnBase {
         // A normal secondary lead builds at half speed as the runner reads contact.
         // Limit it to the first steps so a longer flight does not imply a steal.
         let secondary_lead = 0.5 * speed * catch_time.min(0.75);
-        let primary_lead = Self::lead_distance_at(runner, base).max(0.0);
+        let primary_lead = self.lead_distance_at(runner, base).max(0.0);
         let distance = (primary_lead + secondary_lead).min(BASE_DISTANCE);
         let turn_time = runner.skills.start_reaction.max(0.0) + ACCELERATION_LAG_AFTER_FIRST_BASE;
         Some(catch_time + turn_time + distance / speed)
@@ -1334,6 +1396,7 @@ mod tests {
             runner_1st,
             runner_2nd,
             runner_3rd,
+            ..Default::default()
         }
     }
 
