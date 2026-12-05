@@ -11,7 +11,7 @@ use saberbb::domain::{
     },
     random_provider::RealRng,
     resolver::{
-        batting_resolver::SwingContactType,
+        batting_resolver::{SwingContactType, with_bat_control_correction_trial},
         pitching_resolver::{
             DEFAULT_PITCH_TIMING_OBSERVATION_NOISE_FLOOR_MM, pitch_timing_observation_sigma_m,
         },
@@ -877,14 +877,21 @@ pub(super) fn run_bat_control(
     };
     let simulate = |game: &GameSchedule, seed| {
         if let Some((simulation, median)) = &live {
-            simulation.simulate(
-                repo,
-                game.clone(),
-                Box::new(RealRng::from_seed(derived_seed(seed, game.id))),
-                *median,
-                Some(args.max_pitches),
-                false,
-            )
+            let run = || {
+                simulation.simulate(
+                    repo,
+                    game.clone(),
+                    Box::new(RealRng::from_seed(derived_seed(seed, game.id))),
+                    *median,
+                    Some(args.max_pitches),
+                    false,
+                )
+            };
+            if args.paired_bat_control_two_strike {
+                with_bat_control_correction_trial(1.0, run)
+            } else {
+                run()
+            }
         } else {
             simulate_paired_game(game, seed, args.max_pitches)
         }
