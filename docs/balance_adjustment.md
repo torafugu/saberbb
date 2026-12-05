@@ -584,6 +584,28 @@ Compare `league` for batting average, BABIP, singles and home runs per PA,
 `tracked_batters` for the selected players. These metrics appear in the pooled
 and per-seed reports. The per-seed reports also include `qualified_batting`.
 
+### Singles at the inward middle-infield baseline
+
+```sh
+export SABERBB_DB="/path/to/saberbb.db"
+cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 73,101,20261204 --single-profile-batter-ids 521,627 > single_profile_2026.json
+```
+
+The diagnostic plays full games with the outfield at +3 m and both middle
+infielders 4° toward second base. The source database is read-only. The
+`single_profile` report shows singles per ball in play by trajectory and
+batter-relative direction, plus the infield/outfield split of recorded
+retrieving positions. The pooled report also includes exit-speed bands.
+
+For each tracked batter, the reference removes their own results from the
+league. The report weights that reference's single rate in each matched cell
+by the batter's own ball-in-play counts. `mix_difference` measures the change
+from that weighting. `within_cell_difference` compares the batter's actual
+single rate with the resulting expectation. The report gives both comparisons
+with and without exit-speed bands, and reports coverage when a launch is
+unknown or lacks a league comparison. Home runs are outside this diagnostic's
+balls-in-play denominator.
+
 To investigate a specific outlier, select the displayed PA and HR or supply
 `--batter-id ID`. Omit `--season` when matching the career batting screen.
 

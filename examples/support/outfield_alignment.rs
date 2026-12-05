@@ -35,11 +35,11 @@ const MIN_DEPTH_SAMPLE: u64 = 50;
 const MIN_SPRAY_SAMPLE: u64 = 30;
 const DEEP_BALL_M: f64 = 100.0;
 const MIN_AIR_VLA_DEG: f64 = 10.0;
-const PULL_EDGE_DEG: f64 = 15.0;
+pub(super) const PULL_EDGE_DEG: f64 = 15.0;
 const DEPTH_EDGES: &[f64] = &[70.0, 90.0, DEEP_BALL_M];
 const TRIALS: usize = OUTFIELD_ALIGNMENT_ARMS.len();
 
-fn side(pull_angle_deg: f64) -> &'static str {
+pub(super) fn side(pull_angle_deg: f64) -> &'static str {
     if !pull_angle_deg.is_finite() {
         "unknown"
     } else if pull_angle_deg >= PULL_EDGE_DEG {
