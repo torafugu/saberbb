@@ -3,7 +3,7 @@ use crate::domain::random_provider::{RandomProvider, choose_item_weighted};
 use crate::domain::shared::batter_pitch_history::BatterPitchHistory;
 use crate::domain::shared::ball::{BallLocation, BallMovement, BallZone, PitchedBall};
 use crate::domain::shared::pitcher_fatigue::PitchExecutionFatigue;
-use crate::domain::shared::player::{CatcherInfo, PitcherInfo, RL};
+use crate::domain::shared::player::{CatcherInfo, PitchType, PitcherInfo, RL};
 use crate::domain::strategy::pitching_strategy::{PitchCall, default_location_distribution};
 use crate::domain::util::GRAVITY;
 use crate::domain::util::sigmoid;
@@ -21,10 +21,16 @@ const TIMING_POSITION_SIGMA_M: f64 = 0.040;
 /// Irreducible longitudinal observation uncertainty used by the pitch timing model.
 pub const DEFAULT_PITCH_TIMING_OBSERVATION_NOISE_FLOOR_MM: f64 = 23.1;
 const TIMING_PRIOR_SPEED_SIGMA_MS: f64 = 2.5;
+const TRACKING_POSITION_SIGMA_M: f64 = 0.008;
+const TRACKING_POSITION_NOISE_FLOOR_M: f64 = 0.004;
+const TRACKING_PRIOR_ACCEL_SIGMA_MS2: f64 = 4.0;
+const TRACKING_START_SEC: f64 = 0.020;
+const REFERENCE_PITCH_SPIN_RPM: f64 = 2300.0;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct PitchTimingObservation {
     pub(crate) enabled: bool,
+    pub(crate) track_break: bool,
     pub(crate) position_noise_floor_m: f64,
     pub(crate) pitch_familiarity: f64,
 }
@@ -39,6 +45,7 @@ impl PitchTimingObservation {
     pub(crate) fn for_game(enabled: bool) -> Self {
         Self {
             enabled,
+            track_break: true,
             position_noise_floor_m: OBSERVATION_NOISE_FLOOR_M.get(),
             pitch_familiarity: 0.0,
         }
@@ -124,10 +131,52 @@ pub fn create_pitch(
     hanging_pitch_effect: Option<f64>,
     base_four_seam_speed: f64,
 ) -> Result<PitchedBall, AppError> {
-    create_expected_pitch(rng, pitcher, hanging_pitch_effect, base_four_seam_speed, None)
+    sample_repertoire_pitch(
+        rng,
+        pitcher,
+        hanging_pitch_effect,
+        base_four_seam_speed,
+        None,
+    )
 }
 
 pub(crate) fn create_expected_pitch(
+    rng: &mut dyn RandomProvider,
+    pitcher: &PitcherInfo,
+    hanging_pitch_effect: Option<f64>,
+    base_four_seam_speed: f64,
+    history: Option<&BatterPitchHistory>,
+) -> Result<PitchedBall, AppError> {
+    let mut pitch = sample_repertoire_pitch(
+        rng,
+        pitcher,
+        hanging_pitch_effect,
+        base_four_seam_speed,
+        history,
+    )?;
+    // Use the stock pitch-generation means as the batter's reference repertoire.
+    let (speed_ratio, spin_ratio, spin_angle, spin_efficiency) = match pitch.pitch_type {
+        PitchType::FourSeamFastball => (1.00, 1.00, 0.0, 0.95),
+        PitchType::Cutter => (0.95, 0.98, -45.0, 0.80),
+        PitchType::Curveball => (0.85, 1.15, 150.0, 0.85),
+        PitchType::Slider => (0.90, 1.10, -90.0, 0.85),
+        PitchType::Changeup => (0.90, 0.70, 30.0, 0.80),
+        PitchType::Splitter => (0.90, 0.45, 0.0, 0.20),
+    };
+    let relative_spin_angle = if pitcher.throw_side == RL::Left {
+        -spin_angle
+    } else {
+        spin_angle
+    };
+    pitch.speed = base_four_seam_speed * speed_ratio;
+    pitch.spin_rate = REFERENCE_PITCH_SPIN_RPM * spin_ratio * speed_ratio;
+    pitch.spin_angle = (pitcher.base_spin_angle() + relative_spin_angle).rem_euclid(360.0);
+    pitch.spin_efficiency = spin_efficiency;
+    pitch.flight_time = calculate_flight_time(pitch.speed, pitch.release_point.y);
+    Ok(pitch)
+}
+
+fn sample_repertoire_pitch(
     rng: &mut dyn RandomProvider,
     pitcher: &PitcherInfo,
     hanging_pitch_effect: Option<f64>,
@@ -349,32 +398,6 @@ pub(crate) fn calculate_pitch_offset_with_timing(
     base_four_seam_speed: f64,
     observation: PitchTimingObservation,
 ) -> PitchDisplacement {
-    // 1. Point at which the batter commits to the swing (approx. 60% of total flight time)
-    let remaining_time = pitched_ball.flight_time * (1.0 - PITCH_OFFSET_DECISION_RATIO);
-
-    // 2. Horizontal calculation
-    let delta_horizontal = pitched_ball.get_side_accel() - expected_ball.get_side_accel();
-    let recognition_residual = 1.0 - observation.pitch_familiarity;
-    let offset_x = 0.5 * delta_horizontal * remaining_time.powi(2) * recognition_residual;
-
-    // 3. Get the approach angle strength from lefty vs righty crossfire or wide release position (X)
-    let crossfire_multiplier = matchup.crossfire_perceived_multiplier();
-
-    // 4. Angle emphasis base proportional to release position magnitude (release_point.x)
-    let release_x_factor = 1.0 + (pitched_ball.release_point.x.abs() * 0.15);
-
-    // 5. Multiply the offset x by the crossfire illusion multiplier (correction)
-    let enhanced_offset_x =
-        offset_x * crossfire_multiplier * release_x_factor + location_bias.spatial_bias_x;
-
-    // 6. Vertical calculation
-    let delta_vertical = pitched_ball.get_vertical_accel() - expected_ball.get_vertical_accel();
-    let offset_y = 0.5 * delta_vertical * remaining_time.powi(2) * recognition_residual;
-
-    // 7. Apply vertical location bias
-    let enhanced_offset_y = offset_y + location_bias.spatial_bias_y;
-
-    // 8. Timing calculation
     let timing_offset_sec = calculate_timing_offset(
         rng,
         pitched_ball,
@@ -384,6 +407,36 @@ pub(crate) fn calculate_pitch_offset_with_timing(
         observation,
     ) + location_bias.timing_bias_sec;
 
+    let remaining_time = pitched_ball.flight_time * (1.0 - PITCH_OFFSET_DECISION_RATIO);
+    let actual_accel = [
+        pitched_ball.get_side_accel(),
+        pitched_ball.get_vertical_accel(),
+    ];
+    let prior_accel = [
+        expected_ball.get_side_accel(),
+        expected_ball.get_vertical_accel(),
+    ];
+    let residual = if observation.track_break {
+        tracked_break_residual(
+            rng,
+            actual_accel,
+            prior_accel,
+            pitched_ball.flight_time.min(expected_ball.flight_time) * PITCH_OFFSET_DECISION_RATIO,
+            batting_eye,
+            observation.pitch_familiarity,
+        )
+    } else {
+        std::array::from_fn(|axis| {
+            (actual_accel[axis] - prior_accel[axis]) * (1.0 - observation.pitch_familiarity)
+        })
+    };
+    let [offset_x, offset_y] = residual.map(|accel| 0.5 * accel * remaining_time.powi(2));
+    let crossfire_multiplier = matchup.crossfire_perceived_multiplier();
+    let release_x_factor = 1.0 + pitched_ball.release_point.x.abs() * 0.15;
+    let enhanced_offset_x =
+        offset_x * crossfire_multiplier * release_x_factor + location_bias.spatial_bias_x;
+    let enhanced_offset_y = offset_y + location_bias.spatial_bias_y;
+
     PitchDisplacement {
         crossfire_multiplier: crossfire_multiplier,
         release_x_factor: release_x_factor,
@@ -391,6 +444,37 @@ pub(crate) fn calculate_pitch_offset_with_timing(
         vertical_offset_m: enhanced_offset_y,
         timing_offset_sec: timing_offset_sec,
     }
+}
+
+/// Estimate curvature from three equally spaced, noisy early positions on each axis.
+fn tracked_break_residual(
+    rng: &mut dyn RandomProvider,
+    actual: [f64; 2],
+    prior: [f64; 2],
+    last_sample_sec: f64,
+    batting_eye: f64,
+    familiarity: f64,
+) -> [f64; 2] {
+    let step = (last_sample_sec - TRACKING_START_SEC) * 0.5;
+    if !step.is_finite() || step <= 0.0 {
+        return std::array::from_fn(|axis| actual[axis] - prior[axis]);
+    }
+    let position_sigma = (TRACKING_POSITION_SIGMA_M
+        * (-0.5 * batting_eye.clamp(-4.0, 4.0)).exp()
+        * (1.0 - familiarity))
+        .max(TRACKING_POSITION_NOISE_FLOOR_M);
+    // For constant acceleration, (p2 - 2*p1 + p0) / step² cancels the initial
+    // position and velocity. Gravity is common to both trajectories. With
+    // independent position errors the resulting observation has variance 6σ²/step⁴.
+    let acceleration_sigma = 6.0_f64.sqrt() * position_sigma / step.powi(2);
+    let prior_variance = TRACKING_PRIOR_ACCEL_SIGMA_MS2.powi(2);
+    let weight = prior_variance / (prior_variance + acceleration_sigma.powi(2));
+    // Draw the noise of the second difference directly. This is equivalent to
+    // drawing three position errors and avoids using exact curvature as the estimate.
+    std::array::from_fn(|axis| {
+        let sensor_error = rng.normal_std(1.0) * acceleration_sigma;
+        (actual[axis] - prior[axis]) * (1.0 - weight) - weight * sensor_error
+    })
 }
 
 pub struct MatchupContext {
@@ -1136,6 +1220,47 @@ mod tests {
             create_expected_pitch(&mut rng, &pitcher, Some(1.0), 41.67, Some(&history)).unwrap();
         assert_eq!(baseline.pitch_type, PitchType::FourSeamFastball);
         assert_eq!(adapted.pitch_type, PitchType::Slider);
+    }
+
+    #[test]
+    fn same_repertoire_uses_same_reference_even_for_different_spin_and_execution() {
+        let first = crate::domain::test_support::pitcher_info();
+        let mut second = first.clone();
+        second.spin_rate *= 1.45;
+        second.velocity *= 1.1;
+        let reference = |pitcher: &PitcherInfo, execution| {
+            create_expected_pitch(
+                &mut FixedRng::new(0.5),
+                pitcher,
+                Some(execution),
+                41.67,
+                None,
+            )
+            .unwrap()
+        };
+        let first = reference(&first, 1.0);
+        let second = reference(&second, 0.9);
+        assert_eq!(first.pitch_type, second.pitch_type);
+        assert_near(first.speed, second.speed);
+        assert_near(first.get_side_accel(), second.get_side_accel());
+        assert_near(first.get_vertical_accel(), second.get_vertical_accel());
+    }
+
+    #[test]
+    fn tracking_corrects_misreads_and_keeps_unexpected_break_when_the_type_is_right() {
+        // Zero observation noise samples let us isolate the weight on the trajectory.
+        let residual = |eye, actual: [f64; 2], prior| {
+            tracked_break_residual(&mut FixedRng::new(0.0), actual, prior, 0.24, eye, 0.0)
+        };
+        let curve_prior = [0.0, -2.0];
+        let fastball_prior = [0.0, 4.0];
+        let ordinary = residual(0.0, curve_prior, fastball_prior)[1];
+        let better_tracker = residual(2.0, curve_prior, fastball_prior)[1];
+        assert!(-6.0 < ordinary && ordinary < 0.0);
+        assert!(better_tracker.abs() < ordinary.abs());
+        assert_near(residual(0.0, curve_prior, curve_prior)[1], 0.0);
+        let sharp_curve = residual(0.0, [0.0, -5.0], curve_prior)[1];
+        assert!(-3.0 < sharp_curve && sharp_curve < 0.0);
     }
 
     #[test]
