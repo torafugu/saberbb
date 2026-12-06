@@ -20,3 +20,5 @@ pub mod team_stat_cache;
 
 pub mod pitcher_workload;
 pub mod position_player_workload;
+
+pub mod simulation_settings;

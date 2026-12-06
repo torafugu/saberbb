@@ -12,6 +12,15 @@ use crate::I18nManager;
 #[derive(Clone, Debug)]
 pub struct GenerationReport { pub players: u16, pub managers: usize }
 
+pub fn load_balance_settings() -> Result<crate::config::SimulationConfig> {
+    use crate::repositories::game_repository::GameRoundWriter;
+    app_context().game_repository.load_simulation_settings()
+}
+
+pub fn save_balance_settings(settings: &crate::config::SimulationConfig) -> Result<()> {
+    app_context().game_repository.save_simulation_settings(settings)
+}
+
 /// A season that still has unprocessed games and its remaining round count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScheduledSeason { pub season: u16, pub rounds: u16 }

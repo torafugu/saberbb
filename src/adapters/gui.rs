@@ -1,5 +1,6 @@
 //! Dioxus is the single results/statistics UI. Desktop loads the same local DB as the CLI.
 mod app;
+mod balance_settings;
 mod management;
 mod locale;
 pub use app::App;

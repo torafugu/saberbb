@@ -27,6 +27,17 @@ class Settings:
     fatigue: bool
 
     @classmethod
+    def from_database(cls, conn):
+        table = conn.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='simulation_settings'"
+        ).fetchone()
+        if table:
+            row = conn.execute("SELECT settings_json FROM simulation_settings WHERE id=1").fetchone()
+            if row:
+                return cls.from_settings(json.loads(row[0]))
+        return cls.from_config()
+
+    @classmethod
     def from_config(cls, path=None):
         if path is None:
             if sys.platform == "darwin":
@@ -38,6 +49,10 @@ class Settings:
             path = directory / "default-config.toml"
         path = Path(path)
         settings = tomllib.loads(path.read_text(encoding="utf-8")).get("simulation", {}) if path.exists() else {}
+        return cls.from_settings(settings)
+
+    @classmethod
+    def from_settings(cls, settings):
         def bounded(key, default, limit):
             value = float(settings.get(key, default))
             if not 0 <= value <= limit:
@@ -309,10 +324,10 @@ def main():
     parser.add_argument("--model", action="store_true", help="Use the current scheduled-game settings as assumptions")
     args = parser.parse_args()
     try:
-        settings = Settings.from_config() if args.model else None
         uri = db_from_env().resolve().as_uri() + "?mode=ro"
         with sqlite3.connect(uri, uri=True) as conn:
             conn.execute("BEGIN")
+            settings = Settings.from_database(conn) if args.model else None
             result = report(conn, args.season, args.pitcher_id, args.pitch_type, settings, args.base_state)
         print(json.dumps(result, indent=2, allow_nan=False))
     except (sqlite3.Error, ValueError) as err:

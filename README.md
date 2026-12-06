@@ -188,29 +188,24 @@ The menu includes standings and game results. Default controls are:
 
 ## Configuration
 
-Set gameplay parameters in the `[simulation]` section of `default-config.toml`
-for both processing and analysis. See [the configuration template](default-config.toml)
-for all settings and defaults. The application reads the file from:
+Open **Management > Balance Settings** to edit gameplay parameters and click
+**Save**. The settings are stored in the selected SQLite database. GUI, CLI and
+TUI game processing use the saved values at the start of each round. Completed
+games retain their results. Diagnostic replays use the saved settings where
+they use the live game settings, and explicit diagnostic overrides still apply.
+
+The first use of balance settings or game processing in an unconfigured
+database imports any legacy `[simulation]` values from the application config.
+Omitted values use the built-in defaults. After import, edit the database's
+settings in Management. `SABERBB_DB` selects the database, so each database can
+have its own settings. For example, set the same scheduled game seed and
+different batter adaptation modes on separate pregame copies for a comparison.
+
+The application continues to read UI preferences from `default-config.toml`.
 
 - macOS: `~/Library/Application Support/jp.cosmi.saberbb/default-config.toml`
 - Linux: `${XDG_CONFIG_HOME:-~/.config}/saberbb/default-config.toml`
 - Windows: `%APPDATA%\cosmi\saberbb\config\default-config.toml`
-
-For example:
-
-```toml
-[simulation]
-catcher_blocking = true
-swing_execution = "mixture"
-swing_speed_bonus_ms = 0.0
-swing_speed_cap_ms = 34.0
-```
-
-Missing settings retain their defaults, so existing configuration files still work.
-Invalid settings produce an error. The former gameplay `SABERBB_*` environment
-variables are no longer read; `SABERBB_DB` remains the database-path override.
-Swing execution also applies to the general game replay helpers; diagnostics with
-explicit model parameters retain those parameters.
 
 For calibration procedures and diagnostic commands, see the
 [balance adjustment guide](docs/balance_adjustment.md).

@@ -122,7 +122,8 @@ pub(super) fn provide_controller(mut refresh: Signal<u32>) {
 pub(super) fn Management(refresh: u32) -> Element {
     let controller = use_context::<Controller>();
     let job = controller.state.read().clone();
-    let mut tab = use_signal(|| Operation::Generate);
+    let mut tab = use_signal(|| Some(Operation::Generate));
+    let balance_tab_id = "management-balance";
     let diagnostics = use_signal(|| false);
     let delete_players = use_signal(|| false);
     let delete_games = use_signal(|| false);
@@ -164,20 +165,36 @@ pub(super) fn Management(refresh: u32) -> Element {
             for operation in Operation::ALL {
                 button {
                     id: format!("management-{}", operation.id()),
-                    class: if tab() == operation { "active" } else { "" },
-                    aria_pressed: tab() == operation,
+                    class: if tab() == Some(operation) { "active" } else { "" },
+                    aria_pressed: tab() == Some(operation),
                     onclick: move |_| {
-                        if tab() != operation {
+                        if tab() != Some(operation) {
                             controller.clear_result();
-                            tab.set(operation);
+                            tab.set(Some(operation));
                         }
                     },
                     {tr(operation.title())}
                 }
             }
+            button {
+                id: balance_tab_id,
+                class: if tab().is_none() { "active" } else { "" },
+                aria_pressed: tab().is_none(),
+                onclick: move |_| {
+                    if tab().is_some() {
+                        controller.clear_result();
+                        tab.set(None);
+                    }
+                },
+                {tr("バランス設定")}
+            }
         }
-        OperationCard {operation:tab(),amount:amounts[tab().index()],diagnostics,delete_players,delete_games,
-            seasons, seasons_error, season:process_season, busy:job.busy}
+        if let Some(operation) = tab() {
+            OperationCard {operation, amount:amounts[operation.index()],diagnostics,delete_players,delete_games,
+                seasons, seasons_error, season:process_season, busy:job.busy}
+        } else {
+            super::balance_settings::BalanceSettings {busy:job.busy}
+        }
     }
 }
 

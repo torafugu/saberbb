@@ -192,7 +192,7 @@ impl<R: GameRoundRepository> GameService<R> {
     }
 
     fn run_game_round(&mut self, record_contact_states: bool) -> Result<()> {
-        let simulation = ScheduledGameSimulation::new(crate::config::load_app_config()?.simulation)?;
+        let simulation = ScheduledGameSimulation::new(self.repo.load_simulation_settings()?)?;
         let settings = simulation.settings();
         let master_seed = settings.scheduled_game_seed;
         info!(
@@ -343,7 +343,7 @@ pub fn simulate_game_with_pregame(
     record_contact_states: bool,
     lineup_source: Option<&GameSchedule>,
 ) -> Result<GameResult> {
-    let settings = crate::config::load_app_config()?.simulation;
+    let settings = crate::repositories::simulation_settings::read_configured_replay()?;
     simulate_staffed_game(
         schedule,
         rng,

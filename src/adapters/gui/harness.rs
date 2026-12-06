@@ -303,6 +303,41 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     h.save(output,"management")?;
     h.click("language-en-US").await?;
     h.save(output,"management-english")?;
+    use crate::application::management::{load_balance_settings, save_balance_settings};
+    use crate::domain::shared::batter_pitch_history::PitchAdaptationMode;
+
+    h.click("management-balance").await?;
+    anyhow::ensure!(
+        h.html().contains("Batter pitch adaptation"),
+        "balance settings did not load",
+    );
+    let original = load_balance_settings()?;
+    h.input("balance-swing_speed_cap_ms", "input", "0").await?;
+    h.click("balance-save").await?;
+    anyhow::ensure!(
+        h.html().contains("simulation.swing_speed_cap_ms must be finite and positive")
+            && load_balance_settings()? == original,
+        "invalid balance settings must be rejected without saving",
+    );
+    h.input("balance-swing_speed_cap_ms", "input", "32.5").await?;
+    h.input("balance-batter_pitch_adaptation", "change", "both").await?;
+    h.input("balance-pitch_execution_fatigue", "change", "true").await?;
+    h.input("balance-scheduled_game_seed", "input", "18446744073709551615").await?;
+    h.click("balance-save").await?;
+    let saved = load_balance_settings()?;
+    anyhow::ensure!(
+        saved.batter_pitch_adaptation == PitchAdaptationMode::Both
+            && saved.swing_speed_cap_ms == 32.5
+            && saved.pitch_execution_fatigue
+            && saved.scheduled_game_seed == Some(u64::MAX)
+            && h.html().contains("Settings saved."),
+        "balance settings were not stored",
+    );
+    h.click("management-schedule").await?;
+    h.click("management-balance").await?;
+    anyhow::ensure!(h.html().contains("18446744073709551615"), "balance settings did not reload");
+    h.save(output, "management-balance")?;
+    save_balance_settings(&original)?;
     h.click("management-generate").await?;
     anyhow::ensure!(
         h.html().contains("Generate players")
