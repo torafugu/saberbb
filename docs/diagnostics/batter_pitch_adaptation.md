@@ -1,0 +1,45 @@
+# Batter adaptation to a pitch mix
+
+The scheduled simulation can compare four values of
+`simulation.batter_pitch_adaptation` in the application's `default-config.toml`.
+The default, `off`, preserves the previous behavior.
+
+| Value | Pre-pitch prediction | Familiarity after release |
+|---|---|---|
+| `off` | Repertoire weights | Ordinary observation |
+| `prediction` | Repertoire weights updated with observed pitch types | Ordinary observation |
+| `familiarity` | Repertoire weights | More precise perception of familiar breaking pitches |
+| `both` | Repertoire weights updated with observed pitch types | More precise perception of familiar breaking pitches |
+
+History is collected for each batter and pitcher pair across plate appearances
+in a game. Taken pitches count. Pitchouts, pickoffs and balks without a pitch
+do not count. The current pitch is recorded after its outcome, so it cannot
+affect its own pre-pitch prediction. The batter's prior is the same repertoire
+distribution as before, with weight equivalent to six pitches. Each observed
+pitch adds one to its type's weight. Location prediction keeps the existing
+distribution. The expected pitch still uses one draw from the distribution.
+
+Familiarity uses earlier observations of the delivered pitch type as a proxy
+for how easily the batter recognizes its movement. It targets cutters, curves,
+sliders and splitters. It reduces the residual movement mismatch and the
+reducible timing observation noise, keeping the configured noise floor and
+location bias. When timing observation is off it reduces the timing prediction
+error before adding location bias. Four previous pitches yield half of the
+maximum 30% correction.
+
+## Compare on a fixed schedule
+
+Copy an unplayed DB once for each arm. In the application config set
+`scheduled_game_seed` to the same integer for each arm, set
+`batter_pitch_adaptation` to the mode under test, and keep the other settings
+identical. Set `SABERBB_DB` to the selected copy and run, for example:
+
+```sh
+cargo run --release --locked -- --process 141
+python3 tools/diagnostics/pitch_control_audit.py --season 2026 --count-margins --count-endings
+```
+
+Compare qualified pitcher counts below 1.00 and 2.00 ERA, team ERA, and whiff
+rates in the strike zone. Check the original high-curve pitchers by ID even
+when they drop out of the ERA leaders. The same game seed aligns the starting
+random stream. Later matchups and draws can diverge as game results change.

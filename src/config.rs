@@ -3,6 +3,7 @@ use crate::domain::resolver::batting_resolver::{
     SCHEDULED_BAT_TRANSFER_SCALE, SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION,
     SCHEDULED_TIMING_BAT_CONTROL_RETENTION,
 };
+use crate::domain::shared::batter_pitch_history::PitchAdaptationMode;
 use crate::proj_dirs;
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
@@ -135,6 +136,7 @@ pub struct SimulationConfig {
     pub bat_transfer_scale: f64,
     pub swing_execution: String,
     pub observe_pitch_timing: bool,
+    pub batter_pitch_adaptation: PitchAdaptationMode,
     pub bat_control_upper_spatial_retention: f64,
     pub bat_control_upper_timing_retention: f64,
     pub catcher_blocking: bool,
@@ -158,6 +160,7 @@ impl Default for SimulationConfig {
             bat_transfer_scale: SCHEDULED_BAT_TRANSFER_SCALE,
             swing_execution: "mixture".into(),
             observe_pitch_timing: true,
+            batter_pitch_adaptation: PitchAdaptationMode::Off,
             bat_control_upper_spatial_retention: SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION,
             bat_control_upper_timing_retention: SCHEDULED_TIMING_BAT_CONTROL_RETENTION,
             catcher_blocking: true,

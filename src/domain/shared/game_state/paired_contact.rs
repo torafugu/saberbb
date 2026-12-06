@@ -250,6 +250,8 @@ impl GameState {
             third_base_pitch_risk_weight: self.third_base_pitch_risk_weight,
             catcher_blocking: self.catcher_blocking,
             observe_pitch_timing: self.observe_pitch_timing,
+            batter_pitch_adaptation: self.batter_pitch_adaptation,
+            batter_pitch_history: self.batter_pitch_history.clone(),
             record_contact_states: false,
             track_position_player_workload: false,
             outfield_depth_offset_m: self.current_outfield_depth_offset_m(),
