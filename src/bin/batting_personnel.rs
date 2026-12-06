@@ -1,7 +1,7 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use saberbb::domain::shared::batting_personnel::{BatterCharacter, ManagerBattingPolicy};
-use saberbb::domain::strategy::baserunning_strategy::{ExtraBaseTendency, ManagerStealPolicy};
+use saberbb::domain::strategy::baserunning_strategy::{ExtraBaseTendency, HitAndRunPolicy, ManagerStealPolicy};
 use saberbb::domain::strategy::pitching_strategy::pitchout::PitchoutPolicy;
 use saberbb::domain::strategy::position_player_usage::ManagerLineupStrategy;
 use saberbb::repositories::{db::SqlDb,batting_personnel_repository as repository};
@@ -38,6 +38,8 @@ enum Command {
         pitchout_policy: Option<PitchoutPolicy>,
         #[arg(long, value_enum)]
         extra_base_policy: Option<ExtraBaseTendency>,
+        #[arg(long, value_enum)]
+        hit_and_run_policy: Option<HitAndRunPolicy>,
     },
 }
 fn main()->Result<()> {
@@ -63,6 +65,7 @@ fn main()->Result<()> {
             steal_policy,
             pitchout_policy,
             extra_base_policy,
+            hit_and_run_policy,
         } => {
             let batting_policy: ManagerBattingPolicy =
                 serde_json::from_value(serde_json::Value::String(policy))?;
@@ -76,6 +79,7 @@ fn main()->Result<()> {
                 steal_policy,
                 pitchout_policy,
                 extra_base_policy,
+                hit_and_run_policy,
             )?;
         }
     }

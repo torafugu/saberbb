@@ -128,7 +128,6 @@ pub struct RunningPlan {
     pub runner_3rd: Base,
 }
 impl RunningPlan {
-    // TODO: Consider running attitude (early start, hit and run, etc)
     fn set(defence_time: f64, batter_to_second_time: f64, batter_to_third_time: f64) -> Self {
         let (batter_runner, runner_1st, runner_2nd) = if defence_time > batter_to_third_time {
             // Triple
@@ -138,7 +137,6 @@ impl RunningPlan {
             (Base::Second, Base::Home, Base::Home)
         } else {
             // Single
-            // CONSTRAINT: Runner is not already started, i.e. base steal or hit and run
             (Base::First, Base::Second, Base::Home)
         };
 
@@ -262,6 +260,8 @@ pub struct RunnersOnBase {
     pub runner_2nd: Option<ActiveRunner>,
     pub runner_3rd: Option<ActiveRunner>,
     pub pickoff_pressure: [Option<PickoffPressure>; 3],
+    /// Seconds gained before contact by the original runner on first.
+    pub hit_and_run_head_start: f64,
 }
 impl RunnersOnBase {
     pub fn base_mask(&self) -> u8 {
@@ -484,7 +484,12 @@ impl RunnersOnBase {
         let base_count = advance_count(from_base, to_base)?;
 
         let lead = self.lead_distance_at(runner, from_base);
-        Ok(Self::runner_advance_time(runner, base_count, lead))
+        let head_start = if from_base == Base::First {
+            self.hit_and_run_head_start
+        } else {
+            0.0
+        };
+        Ok(Self::runner_advance_time(runner, base_count, lead) - head_start)
     }
 
     pub fn after_wild_pitch(&mut self, walk: bool) -> u8 {
@@ -1104,9 +1109,14 @@ impl RunnersOnBase {
 
         // A normal secondary lead builds at half speed as the runner reads contact.
         // Limit it to the first steps so a longer flight does not imply a steal.
-        let secondary_lead = 0.5 * speed * catch_time.min(0.75);
+        let advance_time = if base == Base::First && self.hit_and_run_head_start > 0.0 {
+            // The runner broke with the pitch and reads the catch farther from the bag.
+            self.hit_and_run_head_start + catch_time.min(0.75)
+        } else {
+            0.5 * catch_time.min(0.75)
+        };
         let primary_lead = self.lead_distance_at(runner, base).max(0.0);
-        let distance = (primary_lead + secondary_lead).min(BASE_DISTANCE);
+        let distance = (primary_lead + speed * advance_time).min(BASE_DISTANCE);
         let turn_time = runner.skills.start_reaction.max(0.0) + ACCELERATION_LAG_AFTER_FIRST_BASE;
         Some(catch_time + turn_time + distance / speed)
     }
@@ -1955,6 +1965,21 @@ mod tests {
             ),
             Err(GameError::DoublePlayTargetBase)
         ));
+    }
+
+    #[test]
+    fn breaking_with_pitch_helps_advance_and_exposes_the_runner_on_a_catch() {
+        let mut runners = RunnersOnBase {
+            runner_1st: Some(runner_with_lead(8.0, 4.0)),
+            ..Default::default()
+        };
+        let ordinary_advance = runners.total_runner_time(Base::First, Base::Third).unwrap();
+        let ordinary_return = runners.liner_retouch_time(Base::First, 0.5).unwrap();
+        runners.hit_and_run_head_start = 0.5;
+        let advance = runners.total_runner_time(Base::First, Base::Third).unwrap();
+        let retouch = runners.liner_retouch_time(Base::First, 0.5).unwrap();
+        assert!((ordinary_advance - advance - 0.5).abs() < EPSILON);
+        assert!((retouch - ordinary_return - 0.75).abs() < EPSILON);
     }
 
     #[test]

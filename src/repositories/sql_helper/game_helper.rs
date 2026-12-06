@@ -74,7 +74,7 @@ fn insert_count(
 ) -> Result<usize, AppError> {
     info!("insert_count() started");
 
-    db_client.execute_tx(
+    let inserted = db_client.execute_tx(
         tx,
         INSERT_COUNT_SQL,
         params![
@@ -87,7 +87,22 @@ fn insert_count(
             count.strike,
             count.out
         ],
-    )
+    )?;
+    if count.hit_and_run {
+        let available: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('count') WHERE name='hit_and_run')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !available {
+            tx.execute_batch("ALTER TABLE count ADD COLUMN hit_and_run INTEGER NOT NULL DEFAULT 0")?;
+        }
+        tx.execute(
+            "UPDATE count SET hit_and_run=1 WHERE game_id=?1 AND inning_seq=?2 AND inning_tb=?3 AND seq=?4",
+            params![game_id, inning.seq, inning.tb, count.seq],
+        )?;
+    }
+    Ok(inserted)
 }
 
 impl ToSql for GameType {
@@ -307,6 +322,10 @@ impl FromRow for Count {
 
     fn from_row(row: &rusqlite::Row) -> Result<Self, Self::Error> {
         let count = Count {
+            hit_and_run: match row.as_ref().column_index("hit_and_run") {
+                Ok(index) => row.get(index)?,
+                Err(_) => false,
+            },
             seq: row.get("seq")?,
             point: row.get("point")?,
             ball: row.get("ball")?,

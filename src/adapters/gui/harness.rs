@@ -384,7 +384,8 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
             && h.html().contains("<code>Aggressive</code>")
             && h.html().contains("Manager extra-base policies")
             && h.html().contains("Player extra-base tendencies")
-            && h.html().matches("scope=\"row\"").count() == 14,
+            && h.html().contains("Selective hit and run")
+            && h.html().matches("scope=\"row\"").count() == 16,
         "Baserunning must show steal and extra-base policies in English"
     );
     h.click("tactics-player-usage").await?;
@@ -430,6 +431,7 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(
         h.html().contains(">走塁<") && h.html().contains("監督の盗塁方針")
             && h.html().contains("一・二塁の重盗")
+            && h.html().contains("ヒットエンドラン")
             && h.html().contains("監督の追加進塁方針")
             && h.html().contains("選手の追加進塁傾向")
             && h.html().contains("一・三塁の重盗"),

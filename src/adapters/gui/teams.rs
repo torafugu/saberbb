@@ -42,6 +42,11 @@ pub(super) fn Teams(team:u16, refresh:u32) -> Element {
                             span {{format!(" / {}: {}", tr("先発起用"), tr(lineup_strategy_name(m.lineup_strategy)))}}
                             span {{format!(" / {}: {}", tr("盗塁方針"), tr(steal_policy_name(m.steal_policy)))}}
                             span {{format!(" / {}: {}", tr("追加進塁方針"), tr(extra_base_tendency_name(m.extra_base_policy)))}}
+                            span {{format!(" / {}", tr(if m.hit_and_run_policy.is_off() {
+                                "ヒットエンドランなし"
+                            } else {
+                                "ヒットエンドランを適宜使う"
+                            }))}}
                             span {{format!(" / {}: {}", tr("走塁警戒"), tr(pitchout_policy_name(m.pitchout_policy)))}}
                         }
                         else {{tr("監督未配置（管理画面の選手・監督作成で補充できます）")}}

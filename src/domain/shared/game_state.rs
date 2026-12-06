@@ -16,7 +16,7 @@ use crate::domain::resolver::fielding_physics::{
 };
 use crate::domain::resolver::fielding_resolver::{
     DefensePlayResult, PlayContext, PlayType, ThrowLeg, ThrowPlan, evaluate_defense_play_from,
-    find_fielder_by_position, plan_double_play, plan_infield_grounder, plan_liner_retouch,
+    find_fielder_by_position, plan_double_play, plan_infield_grounder, plan_retouch_after_catch,
     plan_outfield_hit, process_fielding,
 };
 use crate::domain::resolver::fielding_timing::DefenseTimeCalculator;
@@ -35,14 +35,14 @@ use crate::domain::shared::game::{GameResult, GameSchedule};
 use crate::domain::shared::game_stats::{PlayerGameBattingMetrics, PlayerGameFieldingCandidate};
 use crate::domain::shared::pitcher_fatigue::PitchExecutionFatigue;
 use crate::domain::shared::stadium::{Base, Stadium};
-use crate::domain::strategy::baserunning_strategy::{ExtraBaseTendency, plan_steal};
-use crate::domain::strategy::batting_strategy::{BattedBallIntent, BattingStrategySettings, SwingExecution};
+use crate::domain::strategy::baserunning_strategy::{ExtraBaseTendency, HIT_AND_RUN_STEAL, plan_steal};
+use crate::domain::strategy::batting_strategy::{BattedBallIntent, BattingStrategy, BattingStrategySettings, SwingExecution, decide_batting_intent};
 use crate::domain::strategy::pitching_strategy::pitchout::PitchoutPolicy;
 use crate::domain::strategy::pitching_strategy::{
     PitchCall, PitchEvaluationContext, catcher_preferences, pitcher_preferences,
     reconcile_pitch_call_proposals, scale_pitch_around_zero_two_edge, select_pitching_strategy,
 };
-use crate::domain::util::{PolarPosition, calculate_polar_distance};
+use crate::domain::util::{PolarPosition, calculate_polar_distance, sigmoid};
 use crate::error::AppError;
 use crate::t;
 use serde::{Deserialize, Serialize};
@@ -1170,7 +1170,7 @@ impl GameState {
                 point += runner_advance_result.runs_scored;
             }
         } else if self.inning_state.out < MAX_OUT
-            && let Some((mut defense, ordinary, throws)) = plan_liner_retouch(ctx)?
+            && let Some((mut defense, ordinary, throws)) = plan_retouch_after_catch(ctx)?
         {
             let runners = &self.inning_state.runners;
             let mut actual = ordinary;
@@ -1621,17 +1621,39 @@ impl GameState {
                 batter.batting_side,
                 self.rng.as_mut(),
             );
-        let steal = plan_steal(
-            &self.inning_state.runners,
-            self.inning_state.out,
-            offense
-                .as_ref()
-                .map(|manager| manager.steal_policy)
-                .unwrap_or_default(),
-            pitcher,
-            &catcher,
-            self.rng.as_mut(),
-        );
+        let hit_and_run = offense.as_ref().is_some_and(|manager| {
+            manager.hit_and_run_policy.calls_play(
+                &self.inning_state.runners,
+                self.inning_state.out,
+                count,
+                batter.bat_control,
+                self.rng.as_mut(),
+            )
+        });
+        let steal = if hit_and_run {
+            Some(HIT_AND_RUN_STEAL)
+        } else {
+            plan_steal(
+                &self.inning_state.runners,
+                self.inning_state.out,
+                offense.as_ref().map(|manager| manager.steal_policy).unwrap_or_default(),
+                pitcher,
+                &catcher,
+                self.rng.as_mut(),
+            )
+        };
+        if hit_and_run
+            && let Some(selection) = batting_selection.as_mut()
+        {
+            selection.instruction = super::batting_personnel::ManagerInstruction {
+                strategy: BattingStrategy::PutBallInPlay,
+                reason: super::batting_personnel::ManagerInstructionReason::HitAndRun,
+            };
+            selection.decision = decide_batting_intent(
+                selection.instruction.strategy,
+                selection.decision.preferences,
+            );
+        }
         let previous_call = previous_call.filter(|call| !call.target_zone.is_pitchout());
         let score_diff = if self.is_top() {
             i16::from(self.home_total_point) - i16::from(self.away_total_point)
@@ -1772,7 +1794,25 @@ impl GameState {
         swing_decision.location_x = pitched_ball.actual_location.x;
         swing_decision.location_y = pitched_ball.actual_location.y;
         let decision_count_seq = self.count_seq;
-        let swing_execution = select_swing_execution(self.rng.as_mut(), swing_decision.score);
+        let swing_execution = if hit_and_run
+            && matches!(
+                pitched_ball.actual_location.call(batter.batting_side),
+                PitchResult::WildPitch | PitchResult::HitByPitch
+            )
+        {
+            swing_decision.probability = 0.0;
+            SwingExecution::Take
+        } else {
+            if hit_and_run {
+                // Let the batter protect the runner by expanding the offering zone.
+                let contact_signal =
+                    4.0 * (-0.75 * batting_factor.distance_from_zone_edge.max(0.0)).exp();
+                swing_decision.approach_factor += contact_signal;
+                swing_decision.score += contact_signal;
+                swing_decision.probability = sigmoid(swing_decision.score);
+            }
+            select_swing_execution(self.rng.as_mut(), swing_decision.score)
+        };
         swing_decision.swung = swing_execution == SwingExecution::Swing;
         if self.track_position_player_workload {
             let defense = if self.is_top() {
@@ -1804,7 +1844,14 @@ impl GameState {
             batting_selection
                 .as_ref()
                 .map(|s| s.decision)
-                .unwrap_or_else(|| self.batting_strategy_settings.decision(self.is_top(), batter_id))
+                .unwrap_or_else(|| {
+                    let decision = self.batting_strategy_settings.decision(self.is_top(), batter_id);
+                    if hit_and_run {
+                        decide_batting_intent(BattingStrategy::PutBallInPlay, decision.preferences)
+                    } else {
+                        decision
+                    }
+                })
         };
         if swing_decision.count_status.is_strike_two() {
             intent_aim_audit::record_two_strike_pitch(
@@ -1854,7 +1901,14 @@ impl GameState {
                 self.game_result.player_contact_states.push(contact_state);
             }
 
-            self.resolve_swing(
+            if hit_and_run
+                && let Some(runner) = self.inning_state.runners.runner_1st
+            {
+                self.inning_state.runners.hit_and_run_head_start =
+                    (pitched_ball.flight_time + 0.30 - runner.skills.start_reaction.max(0.0))
+                        .clamp(0.0, 0.90);
+            }
+            let swing_result = self.resolve_swing(
                 pitcher_id,
                 batter_id,
                 &batter,
@@ -1862,9 +1916,17 @@ impl GameState {
                 &swing_contact,
                 paired_swing,
                 intent,
-            )?;
+            );
+            self.inning_state.runners.hit_and_run_head_start = 0.0;
+            swing_result?;
         };
 
+        if hit_and_run
+            && let Some(record) = self.inning.counts.last_mut()
+            && record.seq == decision_count_seq
+        {
+            record.hit_and_run = true;
+        }
         if let Some(attempt) = steal {
             self.resolve_steal(
                 decision_count_seq,
@@ -2634,6 +2696,7 @@ impl GameState {
         };
 
         self.inning.add_count(Count {
+            hit_and_run: false,
             seq: self.count_seq,
             ball: self.inning_state.ball,
             strike: self.inning_state.strike,
@@ -2743,6 +2806,54 @@ mod tests {
     use super::*;
     use crate::domain::strategy::baserunning_strategy::{StealAttempt, StealKind};
     use crate::domain::test_support::{active_runner as runner, game_state};
+
+    #[test]
+    fn manager_calls_hit_and_run_on_a_live_pitch_and_resets_the_head_start() {
+        use crate::domain::random_provider::RealRng;
+        use crate::domain::shared::batting_personnel::{Manager, ManagerBattingPolicy};
+        use crate::domain::strategy::baserunning_strategy::{HitAndRunPolicy, ManagerStealPolicy};
+        let mut called = 0;
+        let mut attempted_contact = 0;
+        for seed in 1..=160 {
+            let mut game = game_state();
+            game.advance_half_inning().unwrap();
+            game.rng = Box::new(RealRng::from_seed(seed));
+            game.away_manager = Some(Manager {
+                id: 1,
+                name: "Manager".into(),
+                batting_policy: ManagerBattingPolicy::SeekLineDrive,
+                lineup_strategy: Default::default(),
+                steal_policy: ManagerStealPolicy::Hold,
+                extra_base_policy: Default::default(),
+                hit_and_run_policy: HitAndRunPolicy::Selective,
+                pitchout_policy: PitchoutPolicy::Off,
+            });
+            let mut active = game.active_batter_for_count().unwrap();
+            active.batter.swing_speed = 32.0;
+            active.batter.bat_control = 1.0;
+            game.prepare_plate_appearance(active.runner());
+            game.inning_state.ball = 1;
+            game.inning_state.strike = 1;
+            game.inning_state.runners.runner_1st = Some(runner(999));
+            let pitcher = game.current_pitcher().unwrap();
+            game.deliver_pitch(pitcher.id, &pitcher.pitcher, active, Default::default()).unwrap();
+            let played = game.inning.counts.last().unwrap().hit_and_run;
+            assert_eq!(game.inning_state.runners.hit_and_run_head_start, 0.0);
+            let batting = game.game_result.player_battings.last().unwrap();
+            if played {
+                called += 1;
+                attempted_contact += usize::from(batting.swing_decision.unwrap().swung);
+                let stolen = game.game_result.player_runnings.iter().any(|running| {
+                    running.event == RunningEvent::BaseSteal
+                });
+                assert_eq!(
+                    stolen,
+                    matches!(batting.result, BattingResult::Take | BattingResult::StrikeSwung),
+                );
+            }
+        }
+        assert!(called > 0 && attempted_contact > 0);
+    }
 
     #[test]
     fn liner_retouch_uses_the_original_base_and_preserves_the_batting_out() {
@@ -3447,6 +3558,7 @@ mod tests {
             lineup_strategy: Default::default(),
             steal_policy: ManagerStealPolicy::Hold,
             extra_base_policy: Default::default(),
+            hit_and_run_policy: Default::default(),
             pitchout_policy: PitchoutPolicy::Off,
         });
         game.rng = Box::new(FixedRng::new(0.0));

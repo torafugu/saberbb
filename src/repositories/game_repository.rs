@@ -657,7 +657,7 @@ impl GamePlayByPlayReader for SqlGameRepository {
         inning_tb: TB,
     ) -> Result<Vec<Count>, AppError> {
         info!("load_counts() started");
-        let query = "SELECT seq, point, ball, strike, out 
+        let query = "SELECT *
                                 FROM count
                                 WHERE game_id = ?1 AND inning_seq = ?2 AND inning_tb = ?3";
         self.db_client
@@ -1669,6 +1669,7 @@ mod tests {
             lineup_strategy: ManagerLineupStrategy::ConditionFirst,
             steal_policy: Default::default(),
             extra_base_policy: Default::default(),
+            hit_and_run_policy: Default::default(),
             pitchout_policy: Default::default(),
         };
         personnel::save_manager(&mut connection, &manager, Some(1)).unwrap();
@@ -2051,10 +2052,18 @@ mod tests {
                 seq: 1,
                 tb: TB::Top,
                 counts: vec![Count {
+                    hit_and_run: false,
                     seq: 1,
                     ball: 1,
                     strike: 1,
                     point: 1,
+                    out: 0,
+                }, Count {
+                    seq: 2,
+                    hit_and_run: true,
+                    ball: 1,
+                    strike: 2,
+                    point: 0,
                     out: 0,
                 }],
             }],
@@ -2092,7 +2101,11 @@ mod tests {
             })
             .unwrap();
         assert_eq!(innings, 1);
-        assert_eq!(counts, 1);
+        assert_eq!(counts, 2);
+        let mut counts = repo.load_counts(1, 1, TB::Top).unwrap();
+        counts.sort_by_key(|count| count.seq);
+        assert!(!counts[0].hit_and_run);
+        assert!(counts[1].hit_and_run);
         std::fs::remove_file(path).ok();
     }
 
@@ -2620,6 +2633,7 @@ mod tests {
                     seq: 1,
                     tb: TB::Top,
                     counts: vec![Count {
+                        hit_and_run: false,
                         seq: 1,
                         ball: 0,
                         strike: 0,
@@ -2632,6 +2646,7 @@ mod tests {
                     tb: TB::Bottom,
                     counts: vec![
                         Count {
+                            hit_and_run: false,
                             seq: 2,
                             ball: 0,
                             strike: 0,
@@ -2639,6 +2654,7 @@ mod tests {
                             out: 1,
                         },
                         Count {
+                            hit_and_run: false,
                             seq: 4,
                             ball: 0,
                             strike: 0,
@@ -2651,6 +2667,7 @@ mod tests {
                     seq: 2,
                     tb: TB::Top,
                     counts: vec![Count {
+                        hit_and_run: false,
                         seq: 3,
                         ball: 0,
                         strike: 0,
@@ -2765,6 +2782,7 @@ mod tests {
         seed_players(&repo);
         seed_game(&repo, 1, 2026, 1, 1, None);
         let count = Count {
+            hit_and_run: false,
             seq: 1,
             ball: 1,
             strike: 1,
