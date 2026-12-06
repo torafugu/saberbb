@@ -13,6 +13,7 @@ use crate::domain::random_provider::{
 use crate::domain::shared::player::{BatterInfo, DefenseSkills, PlayerInfo};
 use crate::domain::shared::prob::ItemWeighted;
 use crate::domain::shared::team::Team;
+use crate::domain::strategy::baserunning_strategy::ExtraBaseTendency;
 use crate::error::AppError;
 use crate::repositories::player_repository::PlayerRepository;
 use anyhow::Result;
@@ -196,10 +197,15 @@ impl<R: PlayerRepository> PlayerFactory<R> {
 
     fn assign_running_skills(&mut self) -> Result<RunningSkills, AppError> {
         Ok(RunningSkills {
-            extra_base_tendency: Default::default(),
             speed: self.rng.normal(self.running_skill_probs.speed),
             lead_distance: self.rng.normal(self.running_skill_probs.lead_distance),
             start_reaction: self.rng.normal(self.running_skill_probs.start_reaction),
+            // Weight balanced twice as heavily as either extreme.
+            extra_base_tendency: match self.rng.gen_range(0, 3) {
+                0 => ExtraBaseTendency::Conservative,
+                3 => ExtraBaseTendency::Aggressive,
+                _ => ExtraBaseTendency::Balanced,
+            },
         })
     }
 
