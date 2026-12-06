@@ -43,6 +43,18 @@ cargo run --release --locked -- --process 47 &&
 For a custom schedule, use the number of pending rounds for the season.
 The CLI accepts at most 127 rounds per invocation.
 
+To share a compact replay input, point `SABERBB_DB` at the source DB and run:
+
+```sh
+python3 tools/diagnostics/export_preseason_db.py --season 2026 --output saberbb_preseason_2026.sqlite
+```
+
+The source is read-only. The export keeps the current roster, managers,
+stadiums, and regular-season schedule for the selected season, with games
+marked unplayed. Its result and workload histories start empty. Prefer a
+preseason source if players or managers changed during the season. Use the
+same simulation config for all arms, apart from the mode being compared.
+
 Compare qualified pitcher counts below 1.00 and 2.00 ERA, team ERA, and whiff
 rates in the strike zone. Check the original high-curve pitchers by ID even
 when they drop out of the ERA leaders. The same game seed aligns the starting
