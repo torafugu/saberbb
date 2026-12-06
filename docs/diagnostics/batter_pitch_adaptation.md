@@ -32,11 +32,14 @@ maximum 30% correction.
 Copy an unplayed DB once for each arm. In the application config set
 `scheduled_game_seed` to the same integer for each arm, set
 `batter_pitch_adaptation` to the mode under test, and keep the other settings
-identical. Set `SABERBB_DB` to the selected copy and run, for example:
+identical. The CLI accepts at most 127 rounds per invocation. Set
+`SABERBB_DB` to the selected copy and process a 141-round schedule in two
+batches:
 
 ```sh
-cargo run --release --locked -- --process 141
-python3 tools/diagnostics/pitch_control_audit.py --season 2026 --count-margins --count-endings
+cargo run --release --locked -- --process 120 &&
+  cargo run --release --locked -- --process 21 &&
+  python3 tools/diagnostics/pitch_control_audit.py --season 2026 --count-margins --count-endings
 ```
 
 Compare qualified pitcher counts below 1.00 and 2.00 ERA, team ERA, and whiff
