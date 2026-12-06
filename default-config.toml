@@ -1,23 +1,7 @@
-# Copy this section into the application's default-config.toml.
-# Existing language, database_path, and keybindings settings can be retained.
-[simulation]
-swing_speed_bonus_ms = 0.0
-swing_speed_cap_ms = 34.0
-collision_power_retained_fraction = 0.25 # Fraction of the collision coefficient difference from the roster median (0..1).
-bat_transfer_scale = 0.98 # Multiplier on the bat contribution to exit speed (0 exclusive to 1).
-swing_execution = "mixture" # legacy, gaussian, or mixture
-observe_pitch_timing = true # Use early flight observations to update expected arrival time.
-batter_pitch_adaptation = "off" # off, prediction, familiarity, or both
-# Fraction of the correction above 50% retained on each axis (0..1).
-bat_control_upper_spatial_retention = 0.75
-bat_control_upper_timing_retention = 0.75
-catcher_blocking = true
-pitch_border_1_2 = false
-pitch_third_base_risk_weight = 0.0 # 0..10
-pitch_location_error_floor = 0.0 # 0..0.5
-pitch_location_irreducible_error = 0.20 # 0..0.5
-# pitch_control_cap = 1.0 # Omit to disable; any finite value is allowed.
-pitch_control_above_cap_scale = 0.0 # 0..1
-pitch_around_0_2_edge_scale = 1.0 # 0..1
-pitch_execution_fatigue = false
-# scheduled_game_seed = 20261125 # Omit for a fresh random seed.
+# Application preferences. Simulation parameters are saved per database in
+# Management > Balance Settings. A legacy [simulation] section is imported
+# once when opening the balance settings or processing games in an unconfigured DB.
+version = 1
+language = "en-US"
+tick_rate = 1.0
+frame_rate = 1.0

@@ -1,0 +1,101 @@
+use crate::config::{SimulationConfig, load_app_config, load_legacy_simulation};
+use anyhow::{Context, Result};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
+
+const SCHEMA: &str = include_str!("../../migrations/ddl/simulation_settings.sql");
+
+fn stored(conn: &Connection) -> Result<Option<SimulationConfig>> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name='simulation_settings')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Ok(None);
+    }
+    let json: Option<String> = conn
+        .query_row(
+            "SELECT settings_json FROM simulation_settings WHERE id=1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    json.map(|json| {
+        let settings: SimulationConfig =
+            serde_json::from_str(&json).context("Reading simulation settings from the database")?;
+        settings.validate()?;
+        Ok(settings)
+    })
+    .transpose()
+}
+
+pub(super) fn load_or_import(conn: &Connection) -> Result<SimulationConfig> {
+    if let Some(settings) = stored(conn)? {
+        return Ok(settings);
+    }
+    let legacy = load_legacy_simulation()?;
+    conn.execute_batch(SCHEMA)?;
+    conn.execute(
+        "INSERT INTO simulation_settings (id, settings_json) VALUES (1, ?1)
+         ON CONFLICT (id) DO NOTHING",
+        [serde_json::to_string(&legacy)?],
+    )?;
+    stored(conn)?.context("Simulation settings could not be initialized")
+}
+
+pub(crate) fn save(conn: &Connection, settings: &SimulationConfig) -> Result<()> {
+    settings.validate()?;
+    let json = serde_json::to_string(settings)?;
+    conn.execute_batch(SCHEMA)?;
+    conn.execute(
+        "INSERT INTO simulation_settings (id, settings_json) VALUES (1, ?1)
+         ON CONFLICT (id) DO UPDATE SET settings_json = excluded.settings_json",
+        [json],
+    )?;
+    Ok(())
+}
+
+/// Diagnostic replays never write to the source database.
+pub fn read_for_replay(conn: &Connection) -> Result<SimulationConfig> {
+    match stored(conn)? {
+        Some(settings) => Ok(settings),
+        None => load_legacy_simulation(),
+    }
+}
+
+/// Standalone replay helpers can be run without a database.
+pub(crate) fn read_configured_replay() -> Result<SimulationConfig> {
+    let path = load_app_config()?.database_path;
+    if !path.try_exists()? {
+        return load_legacy_simulation();
+    }
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.busy_timeout(std::time::Duration::from_secs(30))?;
+    read_for_replay(&conn)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::shared::batter_pitch_history::PitchAdaptationMode;
+
+    #[test]
+    fn saved_settings_are_local_to_one_database_and_validation_preserves_them() {
+        let one = Connection::open_in_memory().unwrap();
+        let two = Connection::open_in_memory().unwrap();
+        let mut settings = SimulationConfig {
+            batter_pitch_adaptation: PitchAdaptationMode::Both,
+            scheduled_game_seed: Some(u64::MAX),
+            pitch_control_cap: Some(-0.5),
+            ..Default::default()
+        };
+        save(&one, &settings).unwrap();
+        settings.swing_speed_cap_ms = 0.0;
+        assert!(save(&one, &settings).is_err());
+        let saved = load_or_import(&one).unwrap();
+        assert_eq!(saved.batter_pitch_adaptation, PitchAdaptationMode::Both);
+        assert_eq!(saved.scheduled_game_seed, Some(u64::MAX));
+        assert_eq!(saved.pitch_control_cap, Some(-0.5));
+        assert!(stored(&two).unwrap().is_none());
+    }
+}

@@ -1,7 +1,6 @@
 # Batter adaptation to a pitch mix
 
-The scheduled simulation can compare four values of
-`simulation.batter_pitch_adaptation` in the application's `default-config.toml`.
+The scheduled simulation supports four modes under **Management > Balance Settings > Batter pitch adaptation**.
 The default, `off`, preserves the previous behavior.
 
 | Value | Pre-pitch prediction | Familiarity after release |
@@ -29,10 +28,10 @@ maximum 30% correction.
 
 ## Compare on a fixed schedule
 
-Copy an unplayed DB once for each arm. In the application config set
-`scheduled_game_seed` to the same integer for each arm, set
-`batter_pitch_adaptation` to the mode under test, and keep the other settings
-identical. Set `SABERBB_DB` to the selected copy. The standard schedule has
+Copy an unplayed DB once for each arm. Set `SABERBB_DB` to the selected copy
+and open **Management > Balance Settings**. Set the same scheduled game seed
+for each arm, select the batter adaptation mode under test, and save. Keep the
+other settings identical. The standard schedule has
 three games per team per round, so 141 games per team take 47 rounds:
 
 ```sh
@@ -50,7 +49,7 @@ python3 tools/diagnostics/export_preseason_db.py --season 2026 --output saberbb_
 ```
 
 The source is read-only. The export keeps the current roster, managers,
-stadiums, and regular-season schedule for the selected season, with games
+stadiums, saved balance settings, and regular-season schedule for the selected season, with games
 marked unplayed. Its result and workload histories start empty. Prefer a
 preseason source if players or managers changed during the season. Use the
 same simulation config for all arms, apart from the mode being compared.

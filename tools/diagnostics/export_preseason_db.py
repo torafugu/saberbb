@@ -12,7 +12,7 @@ ROSTER_TABLES = (
     "league", "team", "stadium", "game_season", "player_info", "batter_info",
     "catcher_info", "defense_skills", "fielder_info", "pitcher_info", "pitch_skill",
     "running_skills", "manager", "team_manager", "player_batting_character",
-    "gamma_param", "normal_param", "item_weighted",
+    "gamma_param", "normal_param", "item_weighted", "simulation_settings",
 )
 
 

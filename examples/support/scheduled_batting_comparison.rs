@@ -8,7 +8,6 @@ use super::{
 };
 use anyhow::{Context, Result, ensure};
 use saberbb::{
-    config::load_app_config,
     domain::{
         game_service::{
             LIVE_COLLISION_POWER_RETAINED_FRACTION, ScheduledGameSimulation,
@@ -495,7 +494,7 @@ pub(super) fn run(
             "batter {id} is missing from the selected regular-season rosters"
         );
     }
-    let simulation = ScheduledGameSimulation::new(load_app_config()?.simulation)?;
+    let simulation = ScheduledGameSimulation::new(repo.replay_simulation_settings()?)?;
     let audit_hit_conversion = matches!(comparison, Comparison::BattedBallHitConversion);
     if audit_hit_conversion || matches!(comparison, Comparison::PitchTimingNoiseFloor) {
         ensure!(

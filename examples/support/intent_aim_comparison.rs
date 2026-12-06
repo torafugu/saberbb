@@ -869,7 +869,7 @@ pub(super) fn run_bat_control(
 ) -> Result<Value> {
     let live = if args.paired_bat_control_live {
         let simulation =
-            ScheduledGameSimulation::new(saberbb::config::load_app_config()?.simulation)?;
+            ScheduledGameSimulation::new(repo.replay_simulation_settings()?)?;
         let median = roster_swing_power_median(repo.load_season_roster_swing_powers(args.season)?)?;
         Some((simulation, median))
     } else {
@@ -1034,7 +1034,7 @@ pub(super) fn run_batting_eye_timing(
     games: &[GameSchedule],
     repo: &SqlGameRepository,
 ) -> Result<Value> {
-    let simulation = ScheduledGameSimulation::new(saberbb::config::load_app_config()?.simulation)?;
+    let simulation = ScheduledGameSimulation::new(repo.replay_simulation_settings()?)?;
     let power_median = roster_swing_power_median(repo.load_season_roster_swing_powers(args.season)?)?;
     let mut eyes = repo.load_season_roster_batting_eyes(args.season)?;
     ensure!(!eyes.is_empty(), "no roster batters for the batting-eye median");

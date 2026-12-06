@@ -2,12 +2,11 @@
 
 Use this guide to tune gameplay, investigate simulation results, and run controlled
 comparisons. For installation, ordinary commands, and config-file locations, see
-[the README](../README.md#configuration). Available simulation settings and defaults
-are listed in [default-config.toml](../default-config.toml).
+[the README](../README.md#configuration). Manage simulation settings in **Management > Balance Settings**.
 
 Run all commands below from the repository root. Set `SABERBB_DB` to the database
-you want to inspect or simulate. Gameplay settings belong in the `[simulation]`
-section of the application's `default-config.toml`.
+you want to inspect or simulate. Save gameplay settings in each database
+before running a comparison.
 
 ## Contents
 
@@ -84,12 +83,12 @@ matchup in each round. Forty rounds play 360 games (120 per team).
 
 ```cmd
 set "SABERBB_DB=C:\path\to\saberbb_baseline.db"
-rem Set simulation.scheduled_game_seed = 20261125 and pitch_location_error_floor = 0.0 in default-config.toml
+rem Set simulation.scheduled_game_seed = 20261125 and pitch_location_error_floor = 0.0 in Balance Settings
 cargo run --release --locked -- --process 40
 python tools/diagnostics/pitch_control_audit.py --season 2026 > pitch_control_baseline_2026.json
 
 set "SABERBB_DB=C:\path\to\saberbb_floor.db"
-rem Change simulation.pitch_location_error_floor to 0.20 in default-config.toml
+rem Change simulation.pitch_location_error_floor to 0.20 in Balance Settings
 cargo run --release --locked -- --process 40
 python tools/diagnostics/pitch_control_audit.py --season 2026 > pitch_control_floor_2026.json
 ```
@@ -848,14 +847,8 @@ values, execution-noise scaling, and bat-angle calculations stay at their
 ordinary settings. Compare league BA, K/PA and HR/PA, and the selected hitter's
 BA, singles per PA, K/PA and HR. Each arm follows its own results within a game.
 Normal scheduled games retain 75% of the upper correction on both axes by
-default. To change either independently, set these keys in the application's
-`default-config.toml` under `[simulation]`:
-
-```toml
-[simulation]
-bat_control_upper_spatial_retention = 0.75
-bat_control_upper_timing_retention = 0.75
-```
+default. Change **Upper bat-control spatial retention** and **Upper bat-control
+timing retention** independently in Balance Settings.
 
 Both accept 0 through 1. For example, timing 1.0 leaves timing correction at
 full strength while spatial 0.75 reduces the upper spatial correction. The
@@ -915,7 +908,7 @@ cargo run --locked --release --example offense_season_check -- --season 2026 --g
 ```
 
 Scheduled games use a bat-transfer scale of 0.98 by default. Set
-`bat_transfer_scale` under `[simulation]` to apply a different scale to
+**Bat contribution to exit speed** in Balance Settings to apply a different scale to
 newly simulated scheduled games. The comparison
 arms explicitly select 1.00, 0.99, and 0.98. The scale multiplies the bat term
 after contact evaluation. The pitch contribution, contact retention, and
@@ -952,8 +945,7 @@ regular-season schedule or pass a count of individual games across all
 teams.
 
 To apply a candidate to newly simulated scheduled games, use
-`collision_power_retained_fraction` under `[simulation]` in the application
-configuration. The default is 0.25. The setting interpolates each batter's
+**Collision power difference retained** in Balance Settings. The default is 0.25. The setting interpolates each batter's
 contact-depth-dependent collision coefficient toward the roster-median
 coefficient. A value of 1 applies the batter's own coefficient in full.
 

@@ -59,6 +59,7 @@ pub fn translate(source:&str,language:Language)->String {
         "守備成績"=>"Fielding", "全守備位置"=>"All fielding positions", "守備成績を読み込み中…"=>"Loading fielding statistics…",
         "戦術" => "Tactics",
         "戦術の種別" => "Tactic type",
+        "バランス設定" => "Balance Settings",
         "管理処理の種別" => "Management task type",
         "打撃" => "Batting",
         "投球" => "Pitching",

@@ -31,3 +31,4 @@
 .tactics-table tbody th { position: static; color: inherit; background: transparent; white-space: nowrap; }
 .tactics-table code { display: block; font-size: 11px; font-weight: 400; color: #576d63; }
 .tactics-table .tactics-weight { text-align: right; }
+.balance-group{width:100%;min-width:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:8px 20px;border:1px solid #dde5e1;border-radius:6px;padding:12px 16px;margin:0 0 18px}.balance-group legend{font-weight:700;padding:0 6px}.balance-group label{display:block}.balance-group .diagnostics-option{align-self:center;margin-bottom:0}.balance-settings .toolbar{margin-bottom:0}

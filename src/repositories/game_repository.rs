@@ -1,3 +1,4 @@
+use crate::config::SimulationConfig;
 use crate::domain::shared::game::{
     Count, GameDetail, GameHeader, GamePitcherRuns, GameResult, GameSchedule, GameType, Inning,
     TB, TeamGameScheduleView,
@@ -33,6 +34,10 @@ pub trait GameResultWriter {
 }
 
 pub trait GameRoundWriter {
+    fn load_simulation_settings(&self) -> Result<SimulationConfig> {
+        Ok(SimulationConfig::default())
+    }
+
     fn update_current_round_seq(&mut self) -> Result<usize, AppError>;
 }
 
@@ -161,6 +166,16 @@ impl SqlGameRepository {
         Ok(Self { db_client:DbClient {db:SqlDb::read_only(path)?} })
     }
 
+    pub(crate) fn save_simulation_settings(&self, settings: &SimulationConfig) -> Result<()> {
+        let conn = self.db_client.get_conn()?;
+        super::simulation_settings::save(&conn, settings)
+    }
+
+    pub fn replay_simulation_settings(&self) -> Result<SimulationConfig> {
+        let conn = self.db_client.get_conn()?;
+        super::simulation_settings::read_for_replay(&conn)
+    }
+
     /// Load one batting-eye rating per batter on the season rosters.
     pub fn load_season_roster_batting_eyes(&self, season: u16) -> Result<Vec<f64>, AppError> {
         self.load_season_roster_batter_attribute(season, "batting_eye")
@@ -280,6 +295,11 @@ impl GameResultWriter for SqlGameRepository {
 }
 
 impl GameRoundWriter for SqlGameRepository {
+    fn load_simulation_settings(&self) -> Result<SimulationConfig> {
+        let conn = self.db_client.get_conn()?;
+        super::simulation_settings::load_or_import(&conn)
+    }
+
     #[tracing::instrument(skip(self), err)]
     fn update_current_round_seq(&mut self) -> Result<usize, AppError> {
         info!("update_current_round_seq() started");

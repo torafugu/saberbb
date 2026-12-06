@@ -26,8 +26,12 @@ pub struct AppConfig {
     pub database_path: PathBuf,
     #[serde(default = "default_keybindings")]
     pub keybindings: KeybindingConfig,
-    #[serde(default)]
-    pub simulation: SimulationConfig,
+    #[serde(
+        default,
+        rename = "simulation",
+        skip_serializing_if = "Option::is_none"
+    )]
+    legacy_simulation: Option<toml::Value>,
 }
 impl Default for AppConfig {
     fn default() -> Self {
@@ -38,7 +42,7 @@ impl Default for AppConfig {
             frame_rate: default_frame_rate(),
             database_path: default_database_path(),
             keybindings: default_keybindings(),
-            simulation: SimulationConfig::default(),
+            legacy_simulation: None,
         }
     }
 }
@@ -62,9 +66,27 @@ fn load_saved_app_config() -> anyhow::Result<AppConfig> {
 fn load_config_path(path: &std::path::Path) -> anyhow::Result<AppConfig> {
     let mut config = confy::load_path::<AppConfig>(path)
         .with_context(|| format!("Loading {}", path.display()))?;
-    config.simulation.validate()?;
     merge_default_keybindings(&mut config.keybindings);
     Ok(config)
+}
+
+/// Read settings from the old file only when initializing an unconfigured database.
+pub(crate) fn load_legacy_simulation() -> anyhow::Result<SimulationConfig> {
+    load_saved_app_config()?.legacy_simulation()
+}
+
+impl AppConfig {
+    fn legacy_simulation(&self) -> anyhow::Result<SimulationConfig> {
+        let settings = self
+            .legacy_simulation
+            .clone()
+            .map(toml::Value::try_into::<SimulationConfig>)
+            .transpose()
+            .context("Reading legacy [simulation] settings from default-config.toml")?
+            .unwrap_or_default();
+        settings.validate()?;
+        Ok(settings)
+    }
 }
 
 fn merge_default_keybindings(keybindings: &mut KeybindingConfig) {
@@ -127,7 +149,7 @@ pub fn save_language(language: &str) -> anyhow::Result<()> {
 }
 
 /// Settings for scheduled game processing and analysis.
-#[derive(Clone, Serialize, Deserialize, Debug)]
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct SimulationConfig {
     pub swing_speed_bonus_ms: f64,
@@ -216,7 +238,7 @@ impl SimulationConfig {
         Ok(())
     }
 
-    fn validate(&self) -> anyhow::Result<()> {
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
         self.swing_execution_model()?;
         self.validate_collision_settings()?;
         self.bat_control_correction_retentions()?;
@@ -291,7 +313,7 @@ mod tests {
         for text in ["language = 'ja-JP'", include_str!("../default-config.toml")] {
             let config = read(text).unwrap();
             assert_eq!(
-                serde_json::to_value(config.simulation).unwrap(),
+                serde_json::to_value(config.legacy_simulation().unwrap()).unwrap(),
                 serde_json::to_value(SimulationConfig::default()).unwrap()
             );
             assert!(config.keybindings["Home"].contains_key("<q>"));
@@ -301,21 +323,19 @@ mod tests {
     #[test]
     fn simulation_overrides_survive_serialization() {
         let config = read("language = 'ja-JP'\n[simulation]\ncatcher_blocking = false\nobserve_pitch_timing = false\ncollision_power_retained_fraction = 0.375\nbat_transfer_scale = 0.99\nbat_control_upper_spatial_retention = 0.5\nbat_control_upper_timing_retention = 1.0\nswing_execution = 'gaussian'\npitch_control_cap = 1.5\nscheduled_game_seed = 42").unwrap();
-        assert!(!config.simulation.catcher_blocking);
-        assert!(!config.simulation.observe_pitch_timing);
-        assert_eq!(config.simulation.collision_power_retained_fraction, 0.375);
-        assert_eq!(config.simulation.bat_transfer_scale, 0.99);
+        let settings = config.legacy_simulation().unwrap();
+        assert!(!settings.catcher_blocking);
+        assert!(!settings.observe_pitch_timing);
+        assert_eq!(settings.collision_power_retained_fraction, 0.375);
+        assert_eq!(settings.bat_transfer_scale, 0.99);
         assert_eq!(
-            config
-                .simulation
-                .bat_control_correction_retentions()
-                .unwrap(),
+            settings.bat_control_correction_retentions().unwrap(),
             [0.5, 1.0]
         );
-        assert_eq!(config.simulation.scheduled_game_seed, Some(42));
-        assert_eq!(config.simulation.pitch_control_cap, Some(1.5));
+        assert_eq!(settings.scheduled_game_seed, Some(42));
+        assert_eq!(settings.pitch_control_cap, Some(1.5));
         assert_eq!(
-            config.simulation.swing_execution_model().unwrap(),
+            settings.swing_execution_model().unwrap(),
             crate::domain::resolver::batting_resolver::SwingExecutionModel::Gaussian
         );
         let path = std::env::temp_dir().join(format!(
@@ -360,7 +380,9 @@ mod tests {
             "catcher_bloking = true",
         ] {
             assert!(
-                read(&format!("[simulation]\n{setting}")).is_err(),
+                read(&format!("[simulation]\n{setting}"))
+                    .and_then(|config| config.legacy_simulation())
+                    .is_err(),
                 "{setting}"
             );
         }
