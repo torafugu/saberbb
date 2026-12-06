@@ -17,7 +17,7 @@ use crate::domain::resolver::fielding_physics::{
 use crate::domain::resolver::fielding_resolver::{
     DefensePlayResult, PlayContext, PlayType, ThrowLeg, ThrowPlan, evaluate_defense_play_from,
     find_fielder_by_position, plan_double_play, plan_infield_grounder, plan_liner_retouch,
-    process_fielding,
+    plan_outfield_hit, process_fielding,
 };
 use crate::domain::resolver::fielding_timing::DefenseTimeCalculator;
 use crate::domain::resolver::pitching_resolver::{
@@ -27,15 +27,15 @@ use crate::domain::resolver::pitching_resolver::{
     create_pitch_for_call_with_execution, low_pitch_block_probability,
 };
 use crate::domain::resolver::running_resolver::{
-    DoublePlayRunnerAdvanceResult, RunnerAdvanceResult, RunnersOnBase, RunnersUnsaved, RunningEvent,
-    loose_pitch_advances_runner,
+    DoublePlayRunnerAdvanceResult, OutfieldRunningPlan, RunnerAdvanceResult, RunnersOnBase,
+    RunnersUnsaved, RunningEvent, loose_pitch_advances_runner,
 };
 use crate::domain::shared::ball::{BallLocation, BattedBall, FieldedBall, OutboundResult, PitchedBall, TrajectoryType};
 use crate::domain::shared::game::{GameResult, GameSchedule};
 use crate::domain::shared::game_stats::{PlayerGameBattingMetrics, PlayerGameFieldingCandidate};
 use crate::domain::shared::pitcher_fatigue::PitchExecutionFatigue;
 use crate::domain::shared::stadium::{Base, Stadium};
-use crate::domain::strategy::baserunning_strategy::plan_steal;
+use crate::domain::strategy::baserunning_strategy::{ExtraBaseTendency, plan_steal};
 use crate::domain::strategy::batting_strategy::{BattedBallIntent, BattingStrategySettings, SwingExecution};
 use crate::domain::strategy::pitching_strategy::pitchout::PitchoutPolicy;
 use crate::domain::strategy::pitching_strategy::{
@@ -1242,32 +1242,70 @@ impl GameState {
         Ok(())
     }
 
+    fn offense_extra_base_policy(&self) -> ExtraBaseTendency {
+        let manager = if self.is_top() {
+            &self.away_manager
+        } else {
+            &self.home_manager
+        };
+        manager
+            .as_ref()
+            .map_or(ExtraBaseTendency::Balanced, |manager| {
+                manager.extra_base_policy
+            })
+    }
+
     fn resolve_ball_in_play(
         rng: &mut dyn RandomProvider,
-        runners: &RunnersOnBase,
         ctx: &PlayContext,
         batting_side: RL,
         outs_before: u8,
         catch_diagnostics: FieldingCatchDiagnostics,
-    ) -> Result<(DefensePlayResult, RunnerAdvanceResult, ThrowPlan), GameError> {
+        extra_base_policy: ExtraBaseTendency,
+    ) -> Result<
+        (
+            DefensePlayResult,
+            RunnerAdvanceResult,
+            ThrowPlan,
+            Option<OutfieldRunningPlan>,
+        ),
+        GameError,
+    > {
         let pickup_position = catch_diagnostics.pre_fence_pickup_position(&ctx.fielded_ball.ball);
         if ctx.fielded_ball.fielded_by.is_infielder()
             && !ctx.fielded_ball.is_fly_catch
             && pickup_position.is_none()
         {
-            return plan_infield_grounder(ctx, outs_before, batting_side, rng);
+            let (defense, advance, throws) =
+                plan_infield_grounder(ctx, outs_before, batting_side, rng)?;
+            return Ok((defense, advance, throws, None));
         }
         let recovery_position = (catch_diagnostics.selection_path
             == FieldingSelectionPath::Covering)
             .then_some(ctx.fielded_ball.catch_position);
+        if ctx.fielded_ball.fielded_by.is_outfielder() && ctx.runners.base_mask() != 0 {
+            let origin = recovery_position
+                .or(pickup_position)
+                .unwrap_or(ctx.fielded_ball.ball.final_position);
+            let (defense, throws, running) = plan_outfield_hit(
+                ctx,
+                rng,
+                origin,
+                batting_side,
+                outs_before,
+                extra_base_policy,
+            )?;
+            let advance = running.resolve(&defense);
+            return Ok((defense, advance, throws, Some(running)));
+        }
         let (defense_play_result, throws) =
             evaluate_defense_play_from(ctx, rng, pickup_position, recovery_position)?;
         info!("Defense Play Result: {:#?}", defense_play_result);
 
         let runner_advance_result =
-            Self::advance_batted_ball(ctx, runners, &defense_play_result, batting_side)?;
+            Self::advance_batted_ball(ctx, ctx.runners, &defense_play_result, batting_side)?;
         info!("Runner Advance Result: {:#?}", runner_advance_result);
-        Ok((defense_play_result, runner_advance_result, throws))
+        Ok((defense_play_result, runner_advance_result, throws, None))
     }
 
     fn advance_batted_ball(
@@ -2307,14 +2345,16 @@ impl GameState {
             None
         };
         let outs_before = self.inning_state.out;
-        let (mut defense_play_result, mut ordinary_first, mut throws) = Self::resolve_ball_in_play(
-            self.rng.as_mut(),
-            &self.inning_state.runners,
-            &ctx,
-            batting_side,
-            outs_before,
-            catch_diagnostics,
-        )?;
+        let extra_base_policy = self.offense_extra_base_policy();
+        let (mut defense_play_result, mut ordinary_first, mut throws, running_plan) =
+            Self::resolve_ball_in_play(
+                self.rng.as_mut(),
+                &ctx,
+                batting_side,
+                outs_before,
+                catch_diagnostics,
+                extra_base_policy,
+            )?;
         let right_field_first =
             self.try_right_field_first(&ctx, batting_side, catch_diagnostics, &ordinary_first)?;
         let was_right_field_first = right_field_first.is_some();
@@ -2348,6 +2388,8 @@ impl GameState {
             runner_advance_result = if was_right_field_first {
                 ctx.runners
                     .after_infield_grounder(&defense_play_result, batting_side)?
+            } else if let Some(plan) = running_plan {
+                plan.resolve(&defense_play_result)
             } else if !misplay.ball_is_loose() && ctx.fielded_ball.fielded_by.is_outfielder() {
                 ctx.runners.after_outfield_hit_with_plan_time(
                     &defense_play_result,
@@ -2388,6 +2430,7 @@ impl GameState {
             &defense_play_result,
             &field_play_result,
             &runner_advance_result,
+            running_plan,
         );
         let record_single_fielding = || {
             super::no_bounce_catch_audit::record(
@@ -3403,6 +3446,7 @@ mod tests {
             batting_policy: ManagerBattingPolicy::default(),
             lineup_strategy: Default::default(),
             steal_policy: ManagerStealPolicy::Hold,
+            extra_base_policy: Default::default(),
             pitchout_policy: PitchoutPolicy::Off,
         });
         game.rng = Box::new(FixedRng::new(0.0));
@@ -3924,6 +3968,7 @@ mod tests {
         let runner = ActiveRunner {
             id: 1,
             skills: RunningSkills {
+                extra_base_tendency: Default::default(),
                 speed: 7.7,
                 lead_distance: 4.0,
                 start_reaction: 0.1,

@@ -1,5 +1,6 @@
-use dioxus::prelude::*;
 use crate::I18nManager;
+use crate::domain::strategy::baserunning_strategy::ExtraBaseTendency;
+use dioxus::prelude::*;
 use crate::domain::strategy::position_player_usage::ManagerLineupStrategy;
 use crate::domain::strategy::baserunning_strategy::ManagerStealPolicy;
 use crate::domain::strategy::pitching_strategy::pitchout::PitchoutPolicy;
@@ -9,6 +10,14 @@ pub(super) fn pitchout_policy_name(policy: PitchoutPolicy) -> &'static str {
         PitchoutPolicy::Off => "ウエストなし",
         PitchoutPolicy::Balanced => "標準",
         PitchoutPolicy::Aggressive => "積極",
+    }
+}
+
+pub(super) fn extra_base_tendency_name(tendency: ExtraBaseTendency) -> &'static str {
+    match tendency {
+        ExtraBaseTendency::Conservative => "慎重型",
+        ExtraBaseTendency::Balanced => "バランス型",
+        ExtraBaseTendency::Aggressive => "積極型",
     }
 }
 
@@ -91,6 +100,25 @@ pub fn translate(source:&str,language:Language)->String {
         "外野からの返球と中継" => "Outfield throws and relays",
         "走者の位置と打球の深さなどに応じて、返球先と中継の要否を決めます。" => "Uses factors such as runner positions and how deep the ball was hit to choose a target and decide whether to use a relay.",
         "盗塁方針" => "Steal policy",
+        "追加進塁方針" => "Extra-base policy",
+        "追加進塁傾向" => "Extra-base tendency",
+        "監督の追加進塁方針" => "Manager extra-base policies",
+        "選手の追加進塁傾向" => "Player extra-base tendencies",
+        "外野への安打で一塁から三塁、二塁から本塁などを狙うとき、走者の到達見込みを外野からの返球と比較します。" => {
+            "On outfield hits, compares runner arrival with the return throw for plays such as first to third or second to home."
+        }
+        "選手の傾向は監督の方針と組み合わさり、進塁に必要な時間の余裕を変えます。" => {
+            "The player's tendency combines with the manager's policy to change how much time the runner wants to have in hand."
+        }
+        "返球より先に着ける余裕を多く求めます。" => {
+            "Requires more time in hand before the return throw."
+        }
+        "標準の余裕で追加進塁を判断します。" => {
+            "Uses the standard margin when deciding to take an extra base."
+        }
+        "返球と走者の到達が僅差でも追加進塁を狙います。" => {
+            "Attempts extra bases even in close races against the throw."
+        }
         "監督の盗塁方針" => "Manager steal policies",
         "アウト数と塁状況に応じて、二盗・三盗・重盗の得点期待値を比較します。走者の走速・リード・スタート反応と、投手のクイック・捕手の送球から成功の見込みを求めます。二塁ではリードを大きく取り、左投手に対して二盗する一塁走者はリードを短く取ります。" => "Uses the outs and occupied bases to compare expected runs for steals of second, steals of third, and double steals. The estimate accounts for runner speed, lead and reaction, the pitcher's delivery, and the catcher's throw. Runners take a larger lead off second. A runner stealing second takes a shorter lead against a left-handed pitcher.",
         "盗塁の種類" => "Steal attempts",

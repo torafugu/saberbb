@@ -975,6 +975,7 @@ mod tests {
             offense_skills: OffenseSkills {
                 batter: None,
                 running: RunningSkills {
+                    extra_base_tendency: Default::default(),
                     speed: 0.0,
                     lead_distance: 0.0,
                     start_reaction: 0.0,

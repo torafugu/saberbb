@@ -1,3 +1,6 @@
+pub(super) mod outfield;
+pub(crate) use outfield::OutfieldRunningPlan;
+
 use super::fielding_config::TOUCH_PENALTY_TIME;
 use super::fielding_resolver::{
     DefensePlayResult, DoublePlayDefensePlayResult, PlayType, StealDefensePlayResult,
@@ -1367,6 +1370,7 @@ mod tests {
         ActiveRunner {
             id: 0,
             skills: RunningSkills {
+                extra_base_tendency: Default::default(),
                 speed: speed,
                 lead_distance: 0.0,
                 start_reaction: 0.1,
@@ -1378,6 +1382,7 @@ mod tests {
         ActiveRunner {
             id: 0,
             skills: RunningSkills {
+                extra_base_tendency: Default::default(),
                 speed: speed,
                 lead_distance: lead_distance,
                 start_reaction: 0.1,

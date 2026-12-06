@@ -1,7 +1,7 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use saberbb::domain::shared::batting_personnel::{BatterCharacter, ManagerBattingPolicy};
-use saberbb::domain::strategy::baserunning_strategy::ManagerStealPolicy;
+use saberbb::domain::strategy::baserunning_strategy::{ExtraBaseTendency, ManagerStealPolicy};
 use saberbb::domain::strategy::pitching_strategy::pitchout::PitchoutPolicy;
 use saberbb::domain::strategy::position_player_usage::ManagerLineupStrategy;
 use saberbb::repositories::{db::SqlDb,batting_personnel_repository as repository};
@@ -13,6 +13,13 @@ enum Command {
     /// Add personnel tables without deleting or resetting data.
     Migrate,
     SetCharacter {#[arg(long)] player_id:i64,#[arg(long,value_parser=["balanced","contact_oriented","line_drive_oriented","adaptive"])] character:String},
+    /// Set a player's risk tolerance for taking extra bases on an outfield hit.
+    SetRunnerTendency {
+        #[arg(long)]
+        player_id: i64,
+        #[arg(long, value_enum)]
+        tendency: ExtraBaseTendency,
+    },
     /// Create/update a manager; assigning to a team replaces its current manager, retaining both people.
     SetManager {
         #[arg(long)]
@@ -29,6 +36,8 @@ enum Command {
         steal_policy: Option<ManagerStealPolicy>,
         #[arg(long, value_enum)]
         pitchout_policy: Option<PitchoutPolicy>,
+        #[arg(long, value_enum)]
+        extra_base_policy: Option<ExtraBaseTendency>,
     },
 }
 fn main()->Result<()> {
@@ -39,6 +48,12 @@ fn main()->Result<()> {
             let value:BatterCharacter=serde_json::from_value(serde_json::Value::String(character))?;
             repository::save_character(&conn,player_id,value)?;
         }
+        Command::SetRunnerTendency {
+            player_id,
+            tendency,
+        } => {
+            repository::save_runner_tendency(&mut conn, player_id, tendency)?;
+        }
         Command::SetManager {
             id,
             name,
@@ -47,6 +62,7 @@ fn main()->Result<()> {
             lineup_strategy,
             steal_policy,
             pitchout_policy,
+            extra_base_policy,
         } => {
             let batting_policy: ManagerBattingPolicy =
                 serde_json::from_value(serde_json::Value::String(policy))?;
@@ -59,6 +75,7 @@ fn main()->Result<()> {
                 lineup_strategy,
                 steal_policy,
                 pitchout_policy,
+                extra_base_policy,
             )?;
         }
     }

@@ -569,8 +569,7 @@ impl GamePlayerReader for SqlGameRepository {
     fn load_running_skills(&self, player_id: i64) -> Result<RunningSkills, AppError> {
         info!("load_running_skills() started for {}", player_id);
 
-        let query =
-            "SELECT speed, lead_distance, start_reaction FROM running_skills WHERE player_id = ?1";
+        let query = "SELECT * FROM running_skills WHERE player_id = ?1";
         self.db_client
             .query_row::<RunningSkills>(query, params![player_id])
     }
@@ -1669,6 +1668,7 @@ mod tests {
             batting_policy: ManagerBattingPolicy::Situational,
             lineup_strategy: ManagerLineupStrategy::ConditionFirst,
             steal_policy: Default::default(),
+            extra_base_policy: Default::default(),
             pitchout_policy: Default::default(),
         };
         personnel::save_manager(&mut connection, &manager, Some(1)).unwrap();

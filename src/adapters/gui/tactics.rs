@@ -1,10 +1,11 @@
-use super::locale::{steal_policy_name, tr};
+use super::locale::{extra_base_tendency_name, steal_policy_name, tr};
 use crate::domain::shared::{
     batting_personnel::{BatterCharacter, ManagerBattingPolicy},
     player::{CatcherCallingStyle, PitcherCharacter},
 };
 use crate::domain::strategy::{
-    baserunning_strategy::ManagerStealPolicy, pitching_strategy::PitchingStrategy,
+    baserunning_strategy::{ExtraBaseTendency, ManagerStealPolicy},
+    pitching_strategy::PitchingStrategy,
 };
 use dioxus::prelude::*;
 use strum::IntoEnumIterator;
@@ -80,6 +81,16 @@ pub(super) fn Tactics() -> Element {
                     title: "監督の盗塁方針",
                     note: "アウト数と塁状況に応じて、二盗・三盗・重盗の得点期待値を比較します。走者の走速・リード・スタート反応と、投手のクイック・捕手の送球から成功の見込みを求めます。二塁ではリードを大きく取り、左投手に対して二盗する一塁走者はリードを短く取ります。",
                     rows: ManagerStealPolicy::ALL.into_iter().map(steal_policy).collect::<Vec<_>>(),
+                }
+                TacticTable {
+                    title: "監督の追加進塁方針",
+                    note: "外野への安打で一塁から三塁、二塁から本塁などを狙うとき、走者の到達見込みを外野からの返球と比較します。",
+                    rows: ExtraBaseTendency::ALL.into_iter().map(extra_base_tendency).collect::<Vec<_>>(),
+                }
+                TacticTable {
+                    title: "選手の追加進塁傾向",
+                    note: "選手の傾向は監督の方針と組み合わさり、進塁に必要な時間の余裕を変えます。",
+                    rows: ExtraBaseTendency::ALL.into_iter().map(extra_base_tendency).collect::<Vec<_>>(),
                 }
                 RuleTable {
                     title: "盗塁の種類",
@@ -341,4 +352,13 @@ fn steal_policy(policy: ManagerStealPolicy) -> Tactic {
         }
     };
     Tactic::new(policy, steal_policy_name(policy), description)
+}
+
+fn extra_base_tendency(tendency: ExtraBaseTendency) -> Tactic {
+    let description = match tendency {
+        ExtraBaseTendency::Conservative => "返球より先に着ける余裕を多く求めます。",
+        ExtraBaseTendency::Balanced => "標準の余裕で追加進塁を判断します。",
+        ExtraBaseTendency::Aggressive => "返球と走者の到達が僅差でも追加進塁を狙います。",
+    };
+    Tactic::new(tendency, extra_base_tendency_name(tendency), description)
 }
