@@ -22,7 +22,8 @@ The selected pitch type supplies a reference speed, spin rate, spin axis, and
 spin efficiency from the stock pitch-generation means. The reference uses the
 league fastball speed and the pitcher's handedness and arm slot. After release,
 the batter updates horizontal and vertical curvature using three noisy early
-positions. Batting eye affects position precision. The observed curvature is
+positions. The last sample leaves a 100 ms adjustment lead before swing
+commitment in the model. Batting eye affects position precision. The observed curvature is
 weighted by its uncertainty, leaving a residual that flows into swing contact.
 An unexpected amount of break can remain even when the batter reads the right
 pitch type. The timing observation setting controls longitudinal estimation
