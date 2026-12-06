@@ -214,14 +214,14 @@ pub(crate) fn plan_infield_grounder(
     )
 }
 
-pub(crate) fn plan_liner_retouch(
+pub(crate) fn plan_retouch_after_catch(
     ctx: &PlayContext,
 ) -> Result<Option<(DefensePlayResult, RunnerAdvanceResult, ThrowPlan)>, GameError> {
     let ball = ctx.fielded_ball;
-    if !ball.is_fly_catch
-        || !ball.fielded_by.is_infielder()
-        || ball.ball.trajectory() != TrajectoryType::Liner
-    {
+    let running_on_pitch = ctx.runners.hit_and_run_head_start > 0.0;
+    let infield_liner = ball.fielded_by.is_infielder()
+        && ball.ball.trajectory() == TrajectoryType::Liner;
+    if !ball.is_fly_catch || !(running_on_pitch || infield_liner) {
         return Ok(None);
     }
 
@@ -264,12 +264,16 @@ pub(crate) fn plan_liner_retouch(
             final_fielder_position: receiver,
             cutoff_fielder_position: None,
         };
-        let (defense, throws) = infield_base_defense_play(
-            ctx,
-            &target,
-            &ball.catch_position,
-            (receiver_ready - ball.time_to_field).max(0.0),
-        )?;
+        let (defense, throws) = if ball.fielded_by.is_outfielder() {
+            outfield_hit_tagup_defense_play(ctx, &target, &ball.catch_position)?
+        } else {
+            infield_base_defense_play(
+                ctx,
+                &target,
+                &ball.catch_position,
+                (receiver_ready - ball.time_to_field).max(0.0),
+            )?
+        };
         let advance = ctx.runners.after_liner_retouch(&defense, runner_time)?;
         if advance.ruling == Ruling::Out
             && best.as_ref().is_none_or(|(_, current, _)| {
@@ -369,7 +373,7 @@ fn outfield_hit_tagup_defense_play(
         ctx.try_catch_fielder,
         origin,
         throw_target.base,
-        throw_target.play_type != PlayType::ForcePlay,
+        !matches!(throw_target.play_type, PlayType::ForcePlay | PlayType::RetouchPlay),
         cutoff_fielder,
     );
     let defense_time = throw_time + ctx.fielded_ball.time_to_field;

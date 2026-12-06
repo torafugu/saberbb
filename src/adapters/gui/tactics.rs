@@ -93,6 +93,14 @@ pub(super) fn Tactics() -> Element {
                     rows: ExtraBaseTendency::ALL.into_iter().map(extra_base_tendency).collect::<Vec<_>>(),
                 }
                 RuleTable {
+                    title: "ヒットエンドラン",
+                    column_labels: ["場面", "内容"],
+                    rows: [
+                        ("ヒットエンドランを適宜使う", "一塁走者のみで二死未満のとき、1–0・1–1・2–0・2–1で打者のミート能力に応じて指示します。"),
+                        ("ヒットエンドラン", "走者は投球とともにスタートし、打者は当てにいきます。空振りや見送りで捕手が捕れば二盗の判定になり、捕球された打球では帰塁が必要です。"),
+                    ].into_iter().map(|(name, description)| (name, tr(description))).collect::<Vec<_>>(),
+                }
+                RuleTable {
                     title: "盗塁の種類",
                     column_labels: ["場面", "内容"],
                     rows: [

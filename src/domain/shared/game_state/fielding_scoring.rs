@@ -4,7 +4,7 @@ use crate::domain::resolver::fielding_physics::{
     CatchType, FieldError, FieldPlayPlayResult, FielderInterception, FieldingSelectionPath,
 };
 use crate::domain::resolver::fielding_resolver::{
-    PlayContext, PlayType, ThrowLeg, ThrowPlan, evaluate_defense_play,
+    PlayContext, PlayType, ThrowLeg, ThrowPlan, evaluate_defense_play, plan_retouch_after_catch,
 };
 use crate::domain::resolver::running_resolver::{
     DoublePlayRunnerAdvanceResult, RunnerAdvanceResult, RunnersOnBase, RunnersUnsaved,
@@ -510,6 +510,13 @@ impl GameState {
                 outcome.runs = tag_up.runs_scored;
                 outcome.outs[1] =
                     retired_runner(tag_up.ruling, tag_up.target_runner.map(|runner| runner.id));
+            }
+            if before.hit_and_run_head_start > 0.0
+                && outs_before < 2
+                && let Some((_, retouch, _)) = plan_retouch_after_catch(&ctx)?
+            {
+                outcome.runners = retouch.unsaved_runners;
+                outcome.outs[1] = retouch.target_runner.map(|runner| runner.id);
             }
             return Ok(Some(outcome));
         }

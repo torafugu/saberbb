@@ -292,6 +292,7 @@ mod tests {
             lineup_strategy: Default::default(),
             steal_policy: Default::default(),
             extra_base_policy: Default::default(),
+            hit_and_run_policy: Default::default(),
             pitchout_policy: Default::default(),
         });
         schedule.home_team.manager = Some(Manager {
@@ -301,6 +302,7 @@ mod tests {
             lineup_strategy: Default::default(),
             steal_policy: Default::default(),
             extra_base_policy: Default::default(),
+            hit_and_run_policy: Default::default(),
             pitchout_policy: Default::default(),
         });
         let case = run.begin(&schedule).unwrap();

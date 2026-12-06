@@ -1,4 +1,5 @@
 use super::common_strategy::RunExpectancyTable;
+use crate::domain::resolver::batting_resolver::CountStatus;
 use crate::domain::random_provider::RandomProvider;
 use crate::domain::resolver::{
     fielding_resolver::{steal_defense_time, steal_pitch_arrival_time},
@@ -127,6 +128,43 @@ impl ExtraBaseTendency {
         }
     }
 }
+
+/// The manager can enable hit-and-run calls independently of steal policy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum HitAndRunPolicy {
+    #[default]
+    Off,
+    Selective,
+}
+
+impl HitAndRunPolicy {
+    pub fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
+
+    pub(crate) fn calls_play(
+        self,
+        runners: &RunnersOnBase,
+        outs: u8,
+        count: CountStatus,
+        bat_control: f64,
+        rng: &mut dyn RandomProvider,
+    ) -> bool {
+        self == Self::Selective
+            && outs < 2
+            && runners.base_mask() == FIRST
+            && matches!(count, CountStatus::C10 | CountStatus::C11 | CountStatus::C20 | CountStatus::C21)
+            && rng.random() < 0.045 * sigmoid(bat_control)
+    }
+}
+
+pub(crate) const HIT_AND_RUN_STEAL: StealAttempt = StealAttempt {
+    kind: StealKind::Second,
+    defended_base: Base::Second,
+    // A runner sent to support contact does not wait for a good steal matchup.
+    jump_offsets_seconds: [0.12, 0.0],
+};
 
 /// A commitment before the pitch, resolved only if the pitch permits a steal.
 #[derive(Clone, Copy)]

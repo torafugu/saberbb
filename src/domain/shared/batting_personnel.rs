@@ -1,5 +1,5 @@
 //! Persistent people and pre-pitch decision inputs. Coefficients are diagnostic hypotheses.
-use crate::domain::strategy::baserunning_strategy::{ExtraBaseTendency, ManagerStealPolicy};
+use crate::domain::strategy::baserunning_strategy::{ExtraBaseTendency, HitAndRunPolicy, ManagerStealPolicy};
 use crate::domain::strategy::batting_strategy::{
     BattedBallIntent, BattingIntentDecision, BattingPreferences, BattingStrategy,
     decide_batting_intent,
@@ -59,12 +59,14 @@ pub struct Manager {
     pub steal_policy: ManagerStealPolicy,
     #[serde(default, skip_serializing_if = "ExtraBaseTendency::is_balanced")]
     pub extra_base_policy: ExtraBaseTendency,
+    #[serde(default, skip_serializing_if = "HitAndRunPolicy::is_off")]
+    pub hit_and_run_policy: HitAndRunPolicy,
     #[serde(default, skip_serializing_if = "PitchoutPolicy::is_balanced")]
     pub pitchout_policy: PitchoutPolicy,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(rename_all="snake_case")]
-pub enum ManagerInstructionReason { NoManager,StandingOrder,BatterDiscretion,TwoStrikeProtection,RunnerAdvancement,RunProduction }
+pub enum ManagerInstructionReason { NoManager,StandingOrder,BatterDiscretion,HitAndRun,TwoStrikeProtection,RunnerAdvancement,RunProduction }
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
 pub struct ManagerInstruction { pub strategy:BattingStrategy,pub reason:ManagerInstructionReason }
 impl Manager {
@@ -118,6 +120,7 @@ mod tests {
             lineup_strategy: ManagerLineupStrategy::Balanced,
             steal_policy: Default::default(),
             extra_base_policy: Default::default(),
+            hit_and_run_policy: Default::default(),
             pitchout_policy: Default::default(),
         };
         let trace=select_batting_intent(7,BatterCharacter::LineDriveOriented,hitter,Some(&manager)).unwrap();
@@ -135,6 +138,7 @@ mod tests {
             lineup_strategy: ManagerLineupStrategy::Balanced,
             steal_policy: Default::default(),
             extra_base_policy: Default::default(),
+            hit_and_run_policy: Default::default(),
             pitchout_policy: Default::default(),
         };
         let s=situation();assert_eq!(manager.instruction(s).unwrap().strategy,BattingStrategy::LetBatterDecide);

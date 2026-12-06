@@ -167,6 +167,9 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
                     div {class:"metric",small {"OUT"}strong {"{count.out}"}}
                 }
                 h2 {"{outcome}"}
+                if count.hit_and_run {
+                    p {class:"muted", {tr("ヒットエンドラン")}}
+                }
                 if let Some(p)=pitching {
                     p {"{p.ball.pitch_type:?} · {p.ball.speed*3.6:.1} km/h"}
                     if p.ball.aim_zone.is_pitchout() {

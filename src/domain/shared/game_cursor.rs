@@ -930,6 +930,7 @@ mod tests {
             counts: count_seqs
                 .iter()
                 .map(|seq| Count {
+                    hit_and_run: false,
                     seq: *seq,
                     point: 0,
                     ball: 0,
@@ -1040,6 +1041,7 @@ mod tests {
 
     fn count(seq: u16, point: u8) -> Count {
         Count {
+            hit_and_run: false,
             seq,
             point,
             ball: 0,

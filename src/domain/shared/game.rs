@@ -533,6 +533,8 @@ impl Inning {
 #[derive(Clone, Copy, Serialize, Deserialize, Debug, Validate)]
 pub struct Count {
     pub seq: u16,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hit_and_run: bool,
     pub point: u8,
     pub ball: u8,
     pub strike: u8,
