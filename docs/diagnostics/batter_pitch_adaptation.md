@@ -32,15 +32,16 @@ maximum 30% correction.
 Copy an unplayed DB once for each arm. In the application config set
 `scheduled_game_seed` to the same integer for each arm, set
 `batter_pitch_adaptation` to the mode under test, and keep the other settings
-identical. The CLI accepts at most 127 rounds per invocation. Set
-`SABERBB_DB` to the selected copy and process a 141-round schedule in two
-batches:
+identical. Set `SABERBB_DB` to the selected copy. The standard schedule has
+three games per team per round, so 141 games per team take 47 rounds:
 
 ```sh
-cargo run --release --locked -- --process 120 &&
-  cargo run --release --locked -- --process 21 &&
+cargo run --release --locked -- --process 47 &&
   python3 tools/diagnostics/pitch_control_audit.py --season 2026 --count-margins --count-endings
 ```
+
+For a custom schedule, use the number of pending rounds for the season.
+The CLI accepts at most 127 rounds per invocation.
 
 Compare qualified pitcher counts below 1.00 and 2.00 ERA, team ERA, and whiff
 rates in the strike zone. Check the original high-curve pitchers by ID even
