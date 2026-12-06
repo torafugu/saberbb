@@ -1,7 +1,7 @@
 # Batter adaptation to a pitch mix
 
 The scheduled simulation supports four modes under **Management > Balance Settings > Batter pitch adaptation**.
-The default, `off`, preserves the previous behavior.
+The default, `off`, uses the unadjusted repertoire and ordinary pitch tracking.
 
 | Value | Pre-pitch prediction | Familiarity after release |
 |---|---|---|
@@ -18,13 +18,21 @@ distribution as before, with weight equivalent to six pitches. Each observed
 pitch adds one to its type's weight. Location prediction keeps the existing
 distribution. The expected pitch still uses one draw from the distribution.
 
-Familiarity uses earlier observations of the delivered pitch type as a proxy
-for how easily the batter recognizes its movement. It targets cutters, curves,
-sliders and splitters. It reduces the residual movement mismatch and the
-reducible timing observation noise, keeping the configured noise floor and
-location bias. When timing observation is off it reduces the timing prediction
-error before adding location bias. Four previous pitches yield half of the
-maximum 30% correction.
+The selected pitch type supplies a reference speed, spin rate, spin axis, and
+spin efficiency from the stock pitch-generation means. The reference uses the
+league fastball speed and the pitcher's handedness and arm slot. After release,
+the batter updates horizontal and vertical curvature using three noisy early
+positions. Batting eye affects position precision. The observed curvature is
+weighted by its uncertainty, leaving a residual that flows into swing contact.
+An unexpected amount of break can remain even when the batter reads the right
+pitch type. The timing observation setting controls longitudinal estimation
+independently.
+
+Familiarity uses earlier observations of cutters, curves, sliders and splitters
+to lower position noise during tracking and timing observation, subject to the
+respective noise floors. When timing observation is off, familiarity reduces
+the timing prediction error before adding location bias. Four previous pitches
+give half of the maximum 30% reduction in the skill-dependent noise.
 
 ## Compare on a fixed schedule
 
