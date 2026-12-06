@@ -25,6 +25,8 @@ const TRACKING_POSITION_SIGMA_M: f64 = 0.008;
 const TRACKING_POSITION_NOISE_FLOOR_M: f64 = 0.004;
 const TRACKING_PRIOR_ACCEL_SIGMA_MS2: f64 = 4.0;
 const TRACKING_START_SEC: f64 = 0.020;
+// Reserve time to turn the curvature estimate into a swing-height or lateral adjustment.
+const TRACKING_ADJUSTMENT_LEAD_SEC: f64 = 0.100;
 const REFERENCE_PITCH_SPIN_RPM: f64 = 2300.0;
 
 #[derive(Clone, Copy, Default)]
@@ -455,7 +457,7 @@ fn tracked_break_residual(
     batting_eye: f64,
     familiarity: f64,
 ) -> [f64; 2] {
-    let step = (last_sample_sec - TRACKING_START_SEC) * 0.5;
+    let step = (last_sample_sec - TRACKING_ADJUSTMENT_LEAD_SEC - TRACKING_START_SEC) * 0.5;
     if !step.is_finite() || step <= 0.0 {
         return std::array::from_fn(|axis| actual[axis] - prior[axis]);
     }
