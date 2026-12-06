@@ -1,3 +1,4 @@
+use crate::domain::shared::batter_pitch_history::PitchAdaptationMode;
 use crate::domain::resolver::fielding_resolver::PlayType;
 use crate::domain::shared::pitcher_fatigue::PICKOFF_PITCH_EQUIVALENTS;
 use super::shared::game_state::{GameProgress, GameState, InningProgress};
@@ -160,6 +161,7 @@ impl ScheduledGameSimulation {
                 settings.pitch_third_base_risk_weight,
                 settings.catcher_blocking,
                 settings.observe_pitch_timing,
+                settings.batter_pitch_adaptation,
                 self.bat_control_correction_retentions,
             )
         };
@@ -200,6 +202,7 @@ impl<R: GameRoundRepository> GameService<R> {
             bat_transfer_scale = settings.bat_transfer_scale,
             execution_model = ?simulation.execution_model,
             observe_pitch_timing = settings.observe_pitch_timing,
+            batter_pitch_adaptation = ?settings.batter_pitch_adaptation,
             pitch_border_1_2 = settings.pitch_border_1_2,
             third_base_pitch_risk_weight = settings.pitch_third_base_risk_weight,
             pitch_location_error_floor = settings.pitch_location_error_floor,
@@ -357,6 +360,7 @@ pub fn simulate_game_with_pregame(
         0.0,
         false,
         settings.observe_pitch_timing,
+        settings.batter_pitch_adaptation,
         settings.bat_control_correction_retentions()?,
     )
 }
@@ -377,6 +381,7 @@ fn simulate_staffed_game(
     third_base_pitch_risk_weight: f64,
     catcher_blocking: bool,
     observe_pitch_timing: bool,
+    batter_pitch_adaptation: PitchAdaptationMode,
     bat_control_correction_retentions: [f64; 2],
 ) -> Result<GameResult> {
     let weights = PitcherAttributeWeights::default();
@@ -396,6 +401,7 @@ fn simulate_staffed_game(
     state.third_base_pitch_risk_weight = third_base_pitch_risk_weight;
     state.catcher_blocking = catcher_blocking;
     state.observe_pitch_timing = observe_pitch_timing;
+    state.batter_pitch_adaptation = batter_pitch_adaptation;
     if lineup_source.is_some() {
         ensure!(
             state.game_result.id == schedule.id,
@@ -1066,6 +1072,60 @@ mod tests {
             .unwrap();
             assert_eq!(run(&custom), replay(spatial, timing));
             assert_ne!(run(&custom), live);
+        }
+    }
+
+    #[test]
+    fn scheduled_pitch_adaptation_arms_share_the_first_pitch_and_use_later_history() {
+        let mut game_schedule = schedule(1);
+        for player in game_schedule
+            .away_team
+            .players
+            .iter_mut()
+            .chain(&mut game_schedule.home_team.players)
+        {
+            if let Some(pitcher) = &mut player.defense_skills.pitcher {
+                pitcher.pitch_skills.push(PitchSkill {
+                    pitch_type: PitchType::Curveball,
+                    velocity: 0.83,
+                    spin_angle: 165.0,
+                    usage: 2.0,
+                    ..pitcher.pitch_skills[0].clone()
+                });
+            }
+        }
+        let repo = RecordingRepo::new(vec![game_schedule.clone()]);
+        let run = |batter_pitch_adaptation| {
+            let simulation = ScheduledGameSimulation::new(SimulationConfig {
+                batter_pitch_adaptation,
+                ..SimulationConfig::default()
+            })
+            .unwrap();
+            let game = simulation
+                .simulate(
+                    &repo,
+                    game_schedule.clone(),
+                    Box::new(RealRng::from_seed(73)),
+                    0.0,
+                    Some(5000),
+                    false,
+                )
+                .unwrap();
+            assert!(game.player_pitchings.iter().any(|p| p.ball.pitch_type == PitchType::Curveball));
+            (
+                serde_json::to_value(&game.player_pitchings[0]).unwrap(),
+                serde_json::to_vec(&game.player_pitchings).unwrap(),
+            )
+        };
+        let baseline = run(PitchAdaptationMode::Off);
+        for mode in [
+            PitchAdaptationMode::Prediction,
+            PitchAdaptationMode::Familiarity,
+            PitchAdaptationMode::Both,
+        ] {
+            let adapted = run(mode);
+            assert_eq!(adapted.0, baseline.0, "{mode:?}");
+            assert_ne!(adapted.1, baseline.1, "{mode:?}");
         }
     }
 

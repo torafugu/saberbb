@@ -23,13 +23,14 @@ use crate::domain::resolver::fielding_timing::DefenseTimeCalculator;
 use crate::domain::resolver::pitching_resolver::{
     MatchupContext, PitchDisplacement, PitchLocationSettings, PitchTimingObservation,
     calculate_ball_movement, calculate_hanging_pitch_effect,
-    calculate_location_bias, calculate_pitch_offset_with_timing, create_pitch,
+    calculate_location_bias, calculate_pitch_offset_with_timing, create_expected_pitch,
     create_pitch_for_call_with_execution, low_pitch_block_probability,
 };
 use crate::domain::resolver::running_resolver::{
     DoublePlayRunnerAdvanceResult, OutfieldRunningPlan, RunnerAdvanceResult, RunnersOnBase,
     RunnersUnsaved, RunningEvent, loose_pitch_advances_runner,
 };
+use crate::domain::shared::batter_pitch_history::{BatterPitchHistory, PitchAdaptationMode};
 use crate::domain::shared::ball::{BallLocation, BattedBall, FieldedBall, OutboundResult, PitchedBall, TrajectoryType};
 use crate::domain::shared::game::{GameResult, GameSchedule};
 use crate::domain::shared::game_stats::{PlayerGameBattingMetrics, PlayerGameFieldingCandidate};
@@ -46,7 +47,7 @@ use crate::domain::util::{PolarPosition, calculate_polar_distance, sigmoid};
 use crate::error::AppError;
 use crate::t;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Arc;
 use strum_macros::{AsRefStr, EnumString};
@@ -639,6 +640,8 @@ pub struct GameState {
     pub(crate) third_base_pitch_risk_weight: f64,
     pub(crate) catcher_blocking: bool,
     pub(crate) observe_pitch_timing: bool,
+    pub(crate) batter_pitch_adaptation: PitchAdaptationMode,
+    batter_pitch_history: HashMap<(i64, i64), BatterPitchHistory>,
     pub away_manager:Option<super::batting_personnel::Manager>,
     pub home_manager:Option<super::batting_personnel::Manager>,
     pub batter_characters:std::collections::BTreeMap<i64,super::batting_personnel::BatterCharacter>,
@@ -703,6 +706,8 @@ impl GameState {
             third_base_pitch_risk_weight: 0.0,
             catcher_blocking: false,
             observe_pitch_timing: false,
+            batter_pitch_adaptation: PitchAdaptationMode::Off,
+            batter_pitch_history: HashMap::new(),
             away_manager:game_schedule.away_team.manager.clone(),home_manager:game_schedule.home_team.manager.clone(),
             batter_characters:game_schedule.away_team.players.iter().chain(&game_schedule.home_team.players).map(|p|(p.info.id,p.batting_character)).collect(),
             batting_strategy_settings: BattingStrategySettings::player_driven(),
@@ -1714,13 +1719,25 @@ impl GameState {
             self.pitch_location_settings,
             fatigue,
         )?;
-        // TODO: expected_pitched_ball should be created by better logic.
-        let expected_ball = create_pitch(
+        let matchup_key = (batter_id, pitcher_id);
+        let history = self.batter_pitch_history.get(&matchup_key);
+        let prediction = if self.batter_pitch_adaptation.learns_prediction() {
+            history
+        } else {
+            None
+        };
+        let expected_ball = create_expected_pitch(
             self.rng.as_mut(),
             pitcher,
             hanging_pitch_effect,
             self.base_four_seam_speed,
+            prediction,
         )?;
+        let pitch_familiarity = if self.batter_pitch_adaptation.learns_familiarity() {
+            history.map_or(0.0, |history| history.familiarity(pitched_ball.pitch_type))
+        } else {
+            0.0
+        };
 
         self.inning_state.previous_pitch_call = Some(pitch_call);
 
@@ -1733,7 +1750,10 @@ impl GameState {
 
         let location_bias = calculate_location_bias(pitched_ball.actual_location);
 
-        let observation = PitchTimingObservation::for_game(self.observe_pitch_timing);
+        let observation = PitchTimingObservation {
+            pitch_familiarity,
+            ..PitchTimingObservation::for_game(self.observe_pitch_timing)
+        };
         // Fork before either timing draw to reuse the same observation-noise samples.
         let trial_timings = intent_aim_audit::replay_pitch_timing(|trial| {
             let mut rng = self.rng.fork().ok_or(GameError::PairedContactRng)?;
@@ -1951,6 +1971,14 @@ impl GameState {
             record.swing_decision = Some(swing_decision);
         }
 
+        if self.batter_pitch_adaptation != PitchAdaptationMode::Off
+            && !pitched_ball.aim_zone.is_pitchout()
+        {
+            self.batter_pitch_history
+                .entry(matchup_key)
+                .or_default()
+                .record(pitched_ball.pitch_type);
+        }
         Ok(())
     }
 
@@ -2804,8 +2832,32 @@ impl InningState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::resolver::pitching_resolver::create_pitch;
     use crate::domain::strategy::baserunning_strategy::{StealAttempt, StealKind};
     use crate::domain::test_support::{active_runner as runner, game_state};
+
+    #[test]
+    fn the_delivered_pitch_is_remembered_only_by_its_own_batter_and_pitcher_pair() {
+        use crate::domain::random_provider::RealRng;
+        let mut game = game_state();
+        game.advance_half_inning().unwrap();
+        game.rng = Box::new(RealRng::from_seed(42));
+        game.batter_pitch_adaptation = PitchAdaptationMode::Both;
+        let batter = game.active_batter_for_count().unwrap();
+        let batter_id = batter.id;
+        game.prepare_plate_appearance(batter.runner());
+        let pitcher = game.current_pitcher().unwrap();
+
+        assert!(game.batter_pitch_history.is_empty());
+        game.deliver_pitch(pitcher.id, &pitcher.pitcher, batter, Default::default())
+            .unwrap();
+        let pitch = game.game_result.player_pitchings.last().unwrap().ball.pitch_type;
+        let history = game.batter_pitch_history.get(&(batter_id, pitcher.id)).unwrap();
+        assert_eq!(history.prediction_weight(pitch, 0.0), 1.0);
+        assert_eq!(game.batter_pitch_history.len(), 1);
+        game.advance_half_inning().unwrap();
+        assert!(game.batter_pitch_history.contains_key(&(batter_id, pitcher.id)));
+    }
 
     #[test]
     fn manager_calls_hit_and_run_on_a_live_pitch_and_resets_the_head_start() {
