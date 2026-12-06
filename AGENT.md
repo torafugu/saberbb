@@ -1,7 +1,7 @@
 # Project guidance
 
 `saberbb` is a Rust CLI baseball simulation and statistics application with
-SQLite persistence and an interactive terminal UI.
+SQLite persistence and a desktop GUI.
 
 ## Commit and pull request language
 
@@ -29,7 +29,7 @@ export SABERBB_DB="/path/to/saberbb.db"
 
 - Keep changes focused on the requested task and preserve unrelated local edits.
 - Follow the existing separation between `src/domain/` (simulation logic),
-  `src/repositories/` (persistence), and `src/adapters/` (terminal UI).
+  `src/repositories/` (persistence), and `src/adapters/` (desktop GUI).
 - Use `cargo fmt` for Rust formatting and run relevant tests with `cargo test`.
 - Schema and seed files live in `migrations/`; preserve existing data when
   preparing upgrades for existing databases.

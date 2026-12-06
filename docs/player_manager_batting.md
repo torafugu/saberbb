@@ -79,7 +79,7 @@ cargo run --release --locked --bin batting_personnel -- set-manager --id 1 --nam
 
 set-managerのteam-idを省略すると人物の作成・更新のみ。同じ監督IDに別team-idを指定すると所属を移す。
 同じチームに別の監督を指定すると交代する。存在しないチームへの配置は人物更新ごとロールバックする。
-Playerの性格も通常の選手読み込みで復元される。現段階ではTUIによる性格・監督の編集画面はない。
+Playerの性格も通常の選手読み込みで復元される。
 
 ## 新経路を明示した診断run
 

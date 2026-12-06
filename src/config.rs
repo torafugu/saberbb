@@ -7,10 +7,7 @@ use crate::domain::shared::batter_pitch_history::PitchAdaptationMode;
 use crate::proj_dirs;
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::path::PathBuf;
-
-pub type KeybindingConfig = HashMap<String, HashMap<String, String>>;
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct AppConfig {
@@ -18,14 +15,8 @@ pub struct AppConfig {
     pub version: u8,
     #[serde(default = "default_language")]
     pub language: String,
-    #[serde(default = "default_tick_rate")]
-    pub tick_rate: f64,
-    #[serde(default = "default_frame_rate")]
-    pub frame_rate: f64,
     #[serde(default = "default_database_path")]
     pub database_path: PathBuf,
-    #[serde(default = "default_keybindings")]
-    pub keybindings: KeybindingConfig,
     #[serde(
         default,
         rename = "simulation",
@@ -38,10 +29,7 @@ impl Default for AppConfig {
         Self {
             version: default_version(),
             language: default_language(),
-            tick_rate: default_tick_rate(),
-            frame_rate: default_frame_rate(),
             database_path: default_database_path(),
-            keybindings: default_keybindings(),
             legacy_simulation: None,
         }
     }
@@ -64,10 +52,7 @@ fn load_saved_app_config() -> anyhow::Result<AppConfig> {
 }
 
 fn load_config_path(path: &std::path::Path) -> anyhow::Result<AppConfig> {
-    let mut config = confy::load_path::<AppConfig>(path)
-        .with_context(|| format!("Loading {}", path.display()))?;
-    merge_default_keybindings(&mut config.keybindings);
-    Ok(config)
+    confy::load_path::<AppConfig>(path).with_context(|| format!("Loading {}", path.display()))
 }
 
 /// Read settings from the old file only when initializing an unconfigured database.
@@ -89,34 +74,6 @@ impl AppConfig {
     }
 }
 
-fn merge_default_keybindings(keybindings: &mut KeybindingConfig) {
-    for (mode, defaults) in default_keybindings() {
-        let mode_keybindings = keybindings.entry(mode).or_default();
-        for (key, action) in defaults {
-            mode_keybindings.entry(key).or_insert(action);
-        }
-    }
-}
-
-fn default_keybindings() -> KeybindingConfig {
-    HashMap::from([(
-        "Home".to_string(),
-        HashMap::from([
-            ("<q>".to_string(), "Quit".to_string()),
-            ("<Ctrl-d>".to_string(), "Quit".to_string()),
-            ("<Ctrl-c>".to_string(), "Quit".to_string()),
-            ("<Ctrl-z>".to_string(), "Suspend".to_string()),
-            ("<down>".to_string(), "SelectNext".to_string()),
-            ("<up>".to_string(), "SelectPrevious".to_string()),
-            ("<right>".to_string(), "NextCount".to_string()),
-            ("<left>".to_string(), "PreviousCount".to_string()),
-            ("<esc>".to_string(), "Back".to_string()),
-            ("<backspace>".to_string(), "Back".to_string()),
-            ("<enter>".to_string(), "ConfirmSelection".to_string()),
-        ]),
-    )])
-}
-
 fn default_version() -> u8 {
     1
 }
@@ -125,19 +82,11 @@ fn default_language() -> String {
     String::from("en-US")
 }
 
-fn default_tick_rate() -> f64 {
-    1.0
-}
-
-fn default_frame_rate() -> f64 {
-    1.0
-}
-
 fn default_database_path() -> PathBuf {
     proj_dirs().config_dir().join("saberbb.db")
 }
 
-/// Update only the language preference, retaining database and keybinding settings.
+/// Update only the language preference, retaining the database path and any legacy simulation settings.
 pub fn save_language(language: &str) -> anyhow::Result<()> {
     let mut config = load_saved_app_config()?;
     config.language = language.into();
@@ -316,8 +265,20 @@ mod tests {
                 serde_json::to_value(config.legacy_simulation().unwrap()).unwrap(),
                 serde_json::to_value(SimulationConfig::default()).unwrap()
             );
-            assert!(config.keybindings["Home"].contains_key("<q>"));
         }
+    }
+
+    #[test]
+    fn old_terminal_preferences_do_not_prevent_loading() {
+        let config = read(
+            "language = 'ja-JP'\ndatabase_path = 'old.sqlite'\ntick_rate = 1.0\nframe_rate = 1.0\n[simulation]\nbatter_pitch_adaptation = 'both'\n[keybindings.Home]\n'<q>' = 'Quit'",
+        ).unwrap();
+        assert_eq!(config.language, "ja-JP");
+        assert_eq!(config.database_path, PathBuf::from("old.sqlite"));
+        assert_eq!(
+            config.legacy_simulation().unwrap().batter_pitch_adaptation,
+            PitchAdaptationMode::Both,
+        );
     }
 
     #[test]

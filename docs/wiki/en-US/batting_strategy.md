@@ -62,7 +62,7 @@ cargo run --release --locked --bin batting_personnel -- set-manager --id 1 --nam
 ```
 
 Replace IDs with existing database values. Current Rust CLIs read the app's `database_path` configuration; configure it to match SABERBB_DB. DB-dependent Python diagnostics read SABERBB_DB. Do not pass database paths as CLI arguments.
-The migration preserves data and is repeatable. Omitting team-id creates/updates only the person; assigning another team transfers the same manager. There is no TUI editor yet.
+The migration preserves data and is repeatable. Omitting team-id creates/updates only the person; assigning another team transfers the same manager.
 
 Saved swing states contain `batting_selection`: character, situation, weights, manager, instruction reason and decision. Decisions run for all pitches, including takes, but this trace is recorded on saved swing states.
 See [the detailed personnel specification](../../player_manager_batting.md) and [generation/audit workflow](diagnostics.md).

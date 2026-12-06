@@ -273,7 +273,7 @@ mod tests {
         assert_eq!(Operation::ALL.map(Operation::id), ["generate", "schedule", "process"]);
     }
     #[test]
-    fn counts_match_tui_limits_and_reject_fractional_or_invalid_values() {
+    fn counts_match_operation_limits_and_reject_fractional_or_invalid_values() {
         assert_eq!(Operation::Generate.parse("0"), Some(0));
         assert_eq!(Operation::Schedule.parse("255"), Some(255));
         assert_eq!(Operation::Schedule.parse("256"), None);

@@ -63,7 +63,7 @@ cargo run --release --locked --bin batting_personnel -- set-manager --id 1 --nam
 ```
 
 IDは実DBの値に置き換える。現行Rust CLIはアプリ設定の `database_path` を読むため、これをSABERBB_DBと同じDBへ設定する。PythonのDB依存診断はSABERBB_DBを読む。DBパスのコマンドライン引数は使わない。
-移行は既存データを保持し反復可能。set-managerのteam-id省略は人物の作成・更新のみ。同じIDへの別team-id指定で移籍する。TUI編集画面は未実装。
+移行は既存データを保持し反復可能。set-managerのteam-id省略は人物の作成・更新のみ。同じIDへの別team-id指定で移籍する。
 
 保存済みスイング状態の `batting_selection` に、性格・状況・重み・監督・指示理由・選択結果を記録する。意思決定は見送りを含む全投球で行うが、この証跡は保存済みスイング状態が対象。
 [人物モデルの詳細](../../player_manager_batting.md)、[生成・監査手順](diagnostics.md)を参照。

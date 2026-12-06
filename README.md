@@ -10,12 +10,8 @@ players, schedules seasons, simulates games, stores results in SQLite, and provi
 - Schedule seasons and process game rounds
 - Persist players, schedules, games, counts, and player game stats in SQLite
 - Manage seasons and view standings and processed games in the desktop GUI
-- Step through individual game counts with keyboard controls
+- Step through individual game counts in the desktop replay
 - Support English and Japanese UI text through Fluent locale files
-
-## Screenshots
-
-<img src="docs/images/game_result_sample.png" width="50%">
 
 ## Requirements
 
@@ -139,8 +135,7 @@ cargo run -- --process 5       # Process 5 game rounds without detailed contact 
 cargo run -- --analysis 5      # Process 5 game rounds with detailed contact diagnostics
 cargo run -- --sampleyear      # Clear game data, reset to this year, schedule 1 season, analyze 40 rounds
 cargo run -- --maintenance     # Run SQLite VACUUM and PRAGMA optimize
-cargo run -- --tui             # Management console: schedule, characters, game processing
-cargo run --features desktop -- --gui  # Dioxus results/statistics GUI
+cargo run --features desktop -- --gui  # Desktop management, results and statistics
 ```
 
 `--process` and `--analysis` default to one round when the count is omitted.
@@ -164,33 +159,13 @@ cargo run -- -s 1
 cargo run -- -p 5
 cargo run -- -m
 cargo run -- -n
-cargo run -- -v
 ```
-
-## Interactive TUI
-
-Open the TUI with:
-
-```sh
-cargo run -- --view
-```
-
-The menu includes standings and game results. Default controls are:
-
-| Key | Action |
-| --- | --- |
-| Up / Down | Move selection |
-| Enter | Confirm selection |
-| Left / Right | Previous / next count in game detail |
-| Esc / Backspace | Back |
-| q / Ctrl+C / Ctrl+D | Quit |
-| Ctrl+Z | Suspend |
 
 ## Configuration
 
 Open **Management > Balance Settings** to edit gameplay parameters and click
-**Save**. The settings are stored in the selected SQLite database. GUI, CLI and
-TUI game processing use the saved values at the start of each round. Completed
+**Save**. The settings are stored in the selected SQLite database. GUI and CLI
+game processing use the saved values at the start of each round. Completed
 games retain their results. Diagnostic replays use the saved settings where
 they use the live game settings, and explicit diagnostic overrides still apply.
 
@@ -216,25 +191,12 @@ missing settings use these defaults:
 ```toml
 version = 1
 language = "en-US"
-tick_rate = 1.0
-frame_rate = 1.0
 database_path = "/path/to/saberbb.db"
 ```
 
 The default database path is `saberbb.db` inside the platform-specific config
 directory for `jp.cosmi.saberbb`. Set `language` to `en-US` or `ja-JP` to switch
 UI text.
-
-Keybindings are stored by TUI mode. Missing keys are filled from the built-in
-defaults, so you can override only the bindings you want to change:
-
-```toml
-[keybindings.Home]
-"<q>" = "Quit"
-"<down>" = "SelectNext"
-"<up>" = "SelectPrevious"
-"<enter>" = "ConfirmSelection"
-```
 
 Logs are written as daily JSON log files under the platform-specific data
 directory for `jp.cosmi.saberbb`.
@@ -261,7 +223,7 @@ tbls doc
 
 ```text
 src/
-  adapters/       Terminal presenters and TUI components
+  adapters/       Desktop GUI components
   domain/         Baseball simulation and business logic
   repositories/   SQLite persistence layer
   config.rs       App configuration defaults and loading
@@ -343,15 +305,13 @@ separately from pitches to the batter, and each adds 0.25 pitch equivalents to
 the pitcher's workload for the game and subsequent recovery.
 
 
-## Desktop GUI and management TUI
+## Desktop GUI
 
-Dioxus provides both results/statistics and management in one desktop app. The
-TUI remains an optional management console for schedules, player/manager generation,
-and ordinary or diagnostic game processing. CLI, TUI, and GUI call the same shared
-application use cases.
+Dioxus provides management, results and statistics in one desktop app. The GUI
+and CLI share the application logic for scheduling, player and manager generation,
+and ordinary or diagnostic game processing.
 
 ```sh
-cargo run -- --tui                       # --view / -v remain aliases
 cargo run --features desktop -- --gui
 ```
 
@@ -367,7 +327,7 @@ the cumulative aggregation over all saved games. Refresh reloads the
 catalog and active data after management operations. Database work runs off the UI
 thread. Viewing screens do not read `player_game_contact_state`.
 
-GUI support is optional so ordinary CLI/TUI builds do not require a WebView SDK.
+GUI support is optional so ordinary CLI builds do not require a WebView SDK.
 On macOS, install Apple's command-line tools (`xcode-select --install`). Linux
 builds need GTK 3 and WebKitGTK 4.1 development packages, e.g. on Debian/Ubuntu:
 `libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev`.
@@ -390,8 +350,8 @@ cargo run --features gui-tests --example gui_snapshots -- /tmp/saberbb-gui-snaps
 Use the **日本語 / English** buttons in the header of the **管理 / Management**
 screen to switch labels and player name order immediately. Japanese uses family
 name followed by given name; English uses given name followed by family name. The
-preference is saved in the existing configuration file, retaining the database path
-and keybindings. Startup language initialization now overrides any earlier lazy
+preference is saved in the existing configuration file, retaining the database path.
+Startup language initialization now overrides any earlier lazy
 default initialization.
 
 Batting/pitching displays read `batting_stat_totals` and `pitching_stat_totals`.
@@ -461,9 +421,8 @@ Game processing selects the first unfinished scheduled round, including when
 moving from the initial seed year or an exhausted season into a scheduled future
 season. No pending games is an error without advancing the cursor. Unprocessed
 past-season games require inspecting the cursor rather than silently skipping them.
-The GUI processes every remaining round in the selected season; the CLI and TUI
-still process a requested number of rounds. This cursor behavior is shared by CLI,
-TUI and GUI.
+The GUI processes every remaining round in the selected season. The CLI processes
+the requested number of rounds. Both use the same cursor behavior.
 
 The optional mutating event harness below must use an isolated, freshly initialized
 test database with no players or schedules. It checks the real GUI events and DB
