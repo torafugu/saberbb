@@ -1,4 +1,4 @@
-//! Management use cases shared by CLI, TUI, and GUI.
+//! Management use cases shared by the CLI and desktop GUI.
 use anyhow::{Context, Result, ensure};
 use chrono::Datelike;
 use crate::app_context;

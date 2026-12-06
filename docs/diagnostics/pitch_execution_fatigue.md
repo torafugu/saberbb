@@ -229,7 +229,7 @@ hard error floor. Combining variances preserves the ordering of distinct
 base errors and requires the same number of random draws. The pitch caller,
 stored control, and expected-pitch sampler keep their existing inputs.
 
-The GUI and TUI management actions and the CLI `--process` command use
+The GUI management action and the CLI `--process` command use
 this default for newly played scheduled games in existing or new DBs. Played
 games retain their saved pitches and results. If a previous trial left an
 explicit override in your Windows Command Prompt session, clear it before

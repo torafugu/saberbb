@@ -1,7 +1,6 @@
 use anyhow::Result;
 use chrono::{Datelike, Local};
 use clap::Parser;
-use saberbb::adapters::tui::top_tui::menu;
 use saberbb::config::load_app_config;
 use saberbb::i18n::I18nManager;
 use saberbb::repositories::db::{SqlDb, maintenance, setup};
@@ -98,11 +97,6 @@ fn main() -> Result<()> {
         saberbb::adapters::gui::launch();
     }
 
-    // TUI mode
-    if args.view {
-        menu(cfg.clone()).map_err(|e| anyhow::anyhow!("{e:#}"))?;
-    }
-
     Ok(())
 }
 
@@ -190,11 +184,7 @@ struct Args {
     #[arg(short, long)]
     schedule: Option<u8>,
 
-    /// Open the management TUI (results and statistics are in --gui)
-    #[arg(short, long, alias = "tui", conflicts_with = "gui")]
-    view: bool,
-
-    /// Open the Dioxus results/statistics GUI (requires --features desktop)
+    /// Open the desktop GUI (requires --features desktop)
     #[arg(long)]
     gui: bool,
 }
@@ -319,10 +309,11 @@ mod tests {
     }
 
     #[test]
-    fn gui_and_management_tui_are_separate_entrypoints() {
-        assert!(Args::try_parse_from(["saberbb", "--tui"]).unwrap().view);
+    fn gui_flag_opens_the_desktop_and_old_view_flags_are_rejected() {
         assert!(Args::try_parse_from(["saberbb", "--gui"]).unwrap().gui);
-        assert!(Args::try_parse_from(["saberbb", "--view", "--gui"]).is_err());
+        for flag in ["--tui", "--view", "-v"] {
+            assert!(Args::try_parse_from(["saberbb", flag]).is_err());
+        }
     }
 
     #[test]

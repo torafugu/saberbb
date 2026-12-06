@@ -3,5 +3,3 @@
 # once when opening the balance settings or processing games in an unconfigured DB.
 version = 1
 language = "en-US"
-tick_rate = 1.0
-frame_rate = 1.0
