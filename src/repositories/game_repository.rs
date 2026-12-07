@@ -153,6 +153,7 @@ pub struct SqlGameRepository {
     db_client: DbClient,
 }
 
+#[derive(Default)]
 pub struct ReplayPregame {
     pub pitcher_loads: BTreeMap<i64, f64>,
     pub position_fatigue: BTreeMap<i64, f64>,
@@ -215,9 +216,17 @@ impl SqlGameRepository {
         conn: &rusqlite::Connection,
         games: &[GameSchedule],
     ) -> Result<Vec<ReplayPregame>> {
+        let has_history: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM game WHERE actual_date IS NOT NULL)",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_history {
+            return Ok(games.iter().map(|_| ReplayPregame::default()).collect());
+        }
         anyhow::ensure!(
             super::stat_cache::is_ready(conn)?,
-            "saved pitching statistics need a current cache; build it with --rebuild-stats before rerunning the swing-attribute comparison"
+            "saved statistics need a current cache; build it with --rebuild-stats before rerunning the diagnostic"
         );
         games
             .iter()

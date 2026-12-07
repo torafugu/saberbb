@@ -25,7 +25,7 @@ use crate::domain::strategy::position_player_usage::{
 };
 use std::collections::BTreeMap;
 use crate::domain::strategy::batting_strategy::BattingStrategySettings;
-use crate::repositories::game_repository::{GameRoundRepository, GameScheduleReader};
+use crate::repositories::game_repository::{GameRoundRepository, GameScheduleReader, ReplayPregame};
 use crate::t;
 use anyhow::{Context, Result, ensure};
 use tracing::info;
@@ -111,20 +111,53 @@ impl ScheduledGameSimulation {
         &self.settings
     }
 
+    pub fn live_swing_speed_ms(&self, roster_speed_ms: f64) -> f64 {
+        self.live_swing_speed().apply(roster_speed_ms)
+    }
+
+    fn live_swing_speed(&self) -> LiveSwingSpeed {
+        LiveSwingSpeed {
+            bonus_ms: self.settings.swing_speed_bonus_ms,
+            cap_ms: Some(self.settings.swing_speed_cap_ms),
+        }
+    }
+
     /// Read the history before this game and simulate it without saving the result.
     pub fn simulate(
         &self,
         repo: &impl GameScheduleReader,
-        mut schedule: GameSchedule,
+        schedule: GameSchedule,
         rng: Box<dyn RandomProvider>,
         roster_power_median: f64,
         pitch_budget: Option<u32>,
         record_contact_states: bool,
     ) -> Result<GameResult> {
-        let loads = repo.load_pitcher_workload(&schedule)?;
-        let season_stats = repo.load_pitcher_season_stats(&schedule)?;
-        let position_fatigue = repo.load_position_player_fatigue(&schedule)?;
-        let batting_form = repo.load_recent_batting_form(&schedule)?;
+        let pregame = ReplayPregame {
+            pitcher_loads: repo.load_pitcher_workload(&schedule)?,
+            pitching_stats: repo.load_pitcher_season_stats(&schedule)?,
+            position_fatigue: repo.load_position_player_fatigue(&schedule)?,
+            batting_form: repo.load_recent_batting_form(&schedule)?,
+        };
+        self.simulate_with_pregame(
+            schedule,
+            rng,
+            roster_power_median,
+            pitch_budget,
+            record_contact_states,
+            &pregame,
+        )
+    }
+
+    /// Simulate with pregame inputs already read from a fixed snapshot.
+    pub fn simulate_with_pregame(
+        &self,
+        mut schedule: GameSchedule,
+        rng: Box<dyn RandomProvider>,
+        roster_power_median: f64,
+        pitch_budget: Option<u32>,
+        record_contact_states: bool,
+        pregame: &ReplayPregame,
+    ) -> Result<GameResult> {
         let settings = &self.settings;
         let mut lineup_source = schedule.clone();
         apply_live_batting_abilities(
@@ -134,22 +167,16 @@ impl ScheduledGameSimulation {
                 cap_ms: Some(OPENING_LINEUP_SWING_SPEED_CAP_MS),
             },
         );
-        apply_live_batting_abilities(
-            &mut schedule,
-            &LiveSwingSpeed {
-                bonus_ms: settings.swing_speed_bonus_ms,
-                cap_ms: Some(settings.swing_speed_cap_ms),
-            },
-        );
+        apply_live_batting_abilities(&mut schedule, &self.live_swing_speed());
         let simulate = || {
             simulate_staffed_game(
                 schedule,
                 rng,
-                &loads,
-                &season_stats,
+                &pregame.pitcher_loads,
+                &pregame.pitching_stats,
                 Some(PositionPlayerPregame {
-                    fatigue: &position_fatigue,
-                    batting_form: Some(&batting_form),
+                    fatigue: &pregame.position_fatigue,
+                    batting_form: Some(&pregame.batting_form),
                 }),
                 pitch_budget,
                 record_contact_states,
@@ -1156,6 +1183,44 @@ mod tests {
             serde_json::to_value(baseline).unwrap(),
             serde_json::to_value(live).unwrap()
         );
+    }
+
+    #[test]
+    fn paired_batter_ability_replays_leave_the_seeded_game_unchanged() {
+        use crate::domain::shared::game_state::with_batter_ability_audit;
+
+        let schedule = schedule(1);
+        let first = &schedule.away_team.players[1];
+        let second = &schedule.home_team.players[1];
+        let ids = [first.info.id, second.info.id];
+        let mut donor = first.batter().unwrap();
+        donor.swing_speed -= 2.0;
+        donor.attack_angle += 6.0;
+        donor.bat_control += 0.3;
+        let run = || {
+            simulate_game(
+                schedule.clone(),
+                Box::new(RealRng::from_seed(9)),
+                BattingStrategySettings::player_driven(),
+                Some(5000),
+                false,
+            )
+            .unwrap()
+        };
+        let baseline = run();
+        let (audited, pairs) = with_batter_ability_audit(ids, [donor, donor], run);
+        assert!(!pairs.is_empty());
+        assert_eq!(
+            serde_json::to_value(baseline).unwrap(),
+            serde_json::to_value(&audited).unwrap()
+        );
+        for pair in pairs {
+            if let Some(row) = audited.player_battings.iter().find(|row| {
+                row.count_seq == pair.count_seq && row.swing_decision.is_some_and(|d| d.swung)
+            }) {
+                assert_eq!(pair.baseline.result, Some(row.result));
+            }
+        }
     }
 
     #[test]
