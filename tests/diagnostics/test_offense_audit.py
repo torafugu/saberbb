@@ -226,6 +226,56 @@ class OffenseAuditTest(unittest.TestCase):
             self.assertEqual(sum(matchup['qualified_batting_avg_distribution'].values()), 2)
             self.assertEqual(path.read_bytes(), before)
 
+    def test_home_run_pitch_window_includes_controls_and_preserves_missing_logs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'test.db'
+            with sqlite3.connect(path) as conn:
+                conn.executescript("""
+                    CREATE TABLE game(id INTEGER PRIMARY KEY, season, game_type, actual_date, stadium_id);
+                    INSERT INTO game VALUES (1,2026,'Regular','2026-04-01',9),
+                        (2,2026,'Regular','1900-01-01',9), (3,2026,'Playoff','2026-10-01',9);
+                    CREATE TABLE player_game_batting(game_id,count_seq,batter_id,pitcher_id,result,
+                        launch_speed,launch_angle,outbound_result,decision_count_status,final_hla_deg,
+                        polar_distance,total_time,first_bounce_time,fence_impact_distance,
+                        fence_impact_angle,fence_impact_time);
+                    INSERT INTO player_game_batting VALUES
+                        (1,2,909,20,'HomeRun',45,30,'HomeRun','C21',20,110,4,NULL,105,20,3),
+                        (1,3,938,20,'Out',49,39,'InField',NULL,-10,90,3,NULL,NULL,NULL,NULL),
+                        (1,4,909,21,'Out',47,35,'InField',NULL,10,85,2,NULL,NULL,NULL,NULL),
+                        (1,5,909,20,'Out',50,35,'InField',NULL,10,85,2,NULL,NULL,NULL,NULL),
+                        (1,6,909,20,'Out',47,40,'InField',NULL,10,85,2,NULL,NULL,NULL,NULL),
+                        (1,7,909,20,'Out',47,35,'Foul',NULL,50,85,2,NULL,NULL,NULL,NULL),
+                        (2,2,909,20,'HomeRun',45,30,'HomeRun','C00',20,110,4,NULL,105,20,3),
+                        (3,2,909,20,'HomeRun',45,30,'HomeRun','C00',20,110,4,NULL,105,20,3);
+                    CREATE TABLE count(game_id,seq,inning_seq,inning_tb,ball,strike);
+                    INSERT INTO count VALUES (1,1,1,'Top',1,0), (1,2,1,'Top',0,0), (1,3,1,'Top',0,0);
+                    CREATE TABLE player_game_pitching(game_id,count_seq,pitcher_id,pitch_type,speed,
+                        spin_rate,spin_angle,spin_efficiency,aim_zone,aim_location_x,aim_location_y,
+                        actual_location_x,actual_location_y,ball_movement_x_m,ball_movement_z_m);
+                    INSERT INTO player_game_pitching VALUES
+                        (1,2,20,'Curveball',35,2200,160,.8,'Center',0,0,.2,-.3,0,-1),
+                        (1,3,20,'FourSeamFastball',42,2300,0,.9,'Center',0,0,1.1,-.3,0,-.1),
+                        (1,4,20,'Curveball',35,2200,160,.8,'Center',0,0,.2,-.3,0,-1);
+                    CREATE TABLE player_game_fielding(game_id,count_seq,seq,time_to_field,catch_type);
+                    INSERT INTO player_game_fielding VALUES (1,3,1,2.5,'AirCatch'), (1,3,2,2.6,'BounceCatch');
+                """)
+            before = path.read_bytes()
+            env = dict(os.environ, SABERBB_DB=str(path))
+            result = subprocess.run([sys.executable, offense_audit.__file__, '--home-run-pitch-window'],
+                                    env=env, capture_output=True, check=True, text=True)
+            report = json.loads(result.stdout)
+            self.assertEqual(report['scope']['completed_regular_games'], 1)
+            self.assertEqual(report['overall']['outcomes'], {'HomeRun': 1, 'Out': 2})
+            self.assertEqual(report['coverage'], {'missing_pitch_rows': 1, 'missing_pre_pitch_counts': 1})
+            hr, caught, missing = report['plays']
+            self.assertEqual((hr['pitch_type'], hr['pre_pitch_count'], hr['actual_pitch_zone']),
+                             ('Curveball', 'C21', 'in_zone'))
+            self.assertEqual((caught['pre_pitch_count'], caught['actual_pitch_zone'],
+                              caught['first_fielding_catch_type']), ('C00', 'out_of_zone', 'AirCatch'))
+            self.assertIsNone(missing['pitch_type'])
+            self.assertEqual(report['groups']['pitcher'][0]['home_run_rate'], 0.5)
+            self.assertEqual(path.read_bytes(), before)
+
     def test_two_strike_audit_uses_pre_pitch_counts_and_excludes_balks(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'test.db'
