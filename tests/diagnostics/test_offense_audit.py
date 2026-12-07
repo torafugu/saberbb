@@ -226,6 +226,33 @@ class OffenseAuditTest(unittest.TestCase):
             self.assertEqual(sum(matchup['qualified_batting_avg_distribution'].values()), 2)
             self.assertEqual(path.read_bytes(), before)
 
+    def test_power_batter_matches_other_batters_and_keeps_unmeasured_homers(self):
+        from collections import Counter
+
+        def play(result, y, measured=True, ev=48):
+            return dict(result=result, actual_location_y=y, measured_fair=measured,
+                        exit_speed_ms=ev if measured else 0, vertical_angle_deg=32)
+
+        plays = [
+            play('HomeRun', -1.9), play('Out', -1.0),
+            play('HomeRun', None, measured=False), play('Out', 0.5, ev=39),
+        ]
+        reference = {
+            offense_audit.power_cell(48, 32): Counter(HomeRun=6, Out=16),
+            offense_audit.power_cell(39, 32): Counter(Out=2),
+        }
+        result = offense_audit.power_batter_line(
+            {'id': 909}, Counter(HomeRun=2, Strikeout=1, Out=2), plays, reference,
+        )
+        self.assertEqual(result['batting']['pa'], 5)
+        self.assertEqual(result['hard_fair_contacts_per_pa'], 2 / 5)
+        self.assertEqual(result['matched_geometry']['contacts'], 2)
+        self.assertEqual(result['matched_geometry']['home_runs'], 1)
+        self.assertEqual(result['matched_geometry']['expected_home_runs'], 0.5)
+        self.assertEqual(result['by_pitch_height'][0]['pitch_height_m'], None)
+        self.assertEqual(result['by_pitch_height'][0]['home_runs'], 1)
+        self.assertEqual(result['plays'][1]['pitch_height_m'], 0.5)
+
     def test_home_run_pitch_window_includes_controls_and_preserves_missing_logs(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'test.db'

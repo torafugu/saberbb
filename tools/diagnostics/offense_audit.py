@@ -21,7 +21,7 @@ PA_SQL = ','.join("'" + value + "'" for value in PA_RESULTS)
 def audit(path, season=None, limit=10, extra_base=False, *, batter_id=None, batter_line=None,
           league_batting=False, hard_contact=False, pitcher_matchups=False, babip_contact_mix=False,
           batted_balls=False, contact_ev=None, outfield_hit_batter_id=None, outfield_air_batter_ids=(),
-          two_strike=False, two_strike_batter_ids=(), home_run_pitch_window=False):
+          two_strike=False, two_strike_batter_ids=(), home_run_pitch_window=False, power_batter_ids=()):
     """Never create, rebuild, or modify the supplied database or its caches."""
     if batted_balls and (league_batting or extra_base or (batter_id is None and batter_line is None)):
         raise ValueError('--batted-balls requires --batter-id or --batter-line')
@@ -47,10 +47,12 @@ def audit(path, season=None, limit=10, extra_base=False, *, batter_id=None, batt
             raise ValueError('--outfield-hit-batter-id requires --league-batting')
         if outfield_air_batter_ids and not league_batting:
             raise ValueError('--outfield-air-batter-id requires --league-batting')
+        if power_batter_ids and not league_batting:
+            raise ValueError('--power-batter-id requires --league-batting')
         if league_batting:
             report = league_batting_audit(
                 conn, season, limit, pitcher_matchups=pitcher_matchups,
-                babip_contact_mix=babip_contact_mix,
+                babip_contact_mix=babip_contact_mix, power_batter_ids=power_batter_ids,
             )
             if two_strike or two_strike_batter_ids:
                 ids = two_strike_batter_ids or [line['player']['id'] for line in report['top_qualified']]
@@ -195,7 +197,8 @@ def rate(numerator, denominator):
     return numerator / denominator if denominator else None
 
 
-def league_batting_audit(conn, season, limit, *, pitcher_matchups=False, babip_contact_mix=False):
+def league_batting_audit(conn, season, limit, *, pitcher_matchups=False, babip_contact_mix=False,
+                         power_batter_ids=()):
     if season is None:
         season = conn.execute(f'SELECT MAX(season) FROM game g WHERE {COMPLETED_REGULAR_SQL}').fetchone()[0]
     games = conn.execute(f'''
@@ -214,10 +217,24 @@ def league_batting_audit(conn, season, limit, *, pitcher_matchups=False, babip_c
     games_with_logs = set()
     matchups = defaultdict(Counter)
     babip_cells = defaultdict(Counter)
-    pitcher_column = 'b.pitcher_id,' if pitcher_matchups else ''
+    power_ids = tuple(dict.fromkeys(power_batter_ids))
+    power_plays = {pid: [] for pid in power_ids}
+    power_reference = defaultdict(Counter)
+    pitcher_column = 'b.pitcher_id,' if pitcher_matchups or power_ids else ''
+    power_columns, pitch_join = '', ''
+    if power_ids:
+        power_columns = (
+            'b.count_seq, g.stadium_id, b.final_hla_deg, b.adjusted_contact_type,'
+            'p.pitch_type, p.actual_location_x, p.actual_location_y,'
+        )
+        placeholders = ','.join('?' for _ in power_ids)
+        pitch_join = f'''
+            LEFT JOIN player_game_pitching p ON p.game_id=b.game_id AND p.count_seq=b.count_seq
+                AND p.pitcher_id=b.pitcher_id AND b.batter_id IN ({placeholders})
+        '''
     for play in conn.execute(f'''
         SELECT b.game_id, b.batter_id, {pitcher_column} b.result, b.launch_speed, b.launch_angle, b.outbound_result,
-               b.first_bounce_time, b.fence_impact_time, f.time_to_field,
+               b.first_bounce_time, b.fence_impact_time, f.time_to_field, {power_columns}
                CASE WHEN b.result='Out' AND (
                    SELECT r.event FROM player_game_running r
                    WHERE r.game_id=b.game_id AND r.count_seq=b.count_seq ORDER BY r.seq DESC LIMIT 1
@@ -226,8 +243,9 @@ def league_batting_audit(conn, season, limit, *, pitcher_matchups=False, babip_c
                ) ELSE 0 END AS sacrifice_fly
         FROM game g JOIN player_game_batting b ON b.game_id=g.id
         LEFT JOIN player_game_fielding f ON f.game_id=b.game_id AND f.count_seq=b.count_seq AND f.seq=1
+        {pitch_join}
         WHERE g.season=? AND {COMPLETED_REGULAR_SQL} AND b.result IN ({PA_SQL})
-    ''', (season,)):
+    ''', (*power_ids, season)):
         games_with_logs.add(play['game_id'])
         pid, result = play['batter_id'], play['result']
         batters[pid][result] += 1
@@ -238,6 +256,18 @@ def league_batting_audit(conn, season, limit, *, pitcher_matchups=False, babip_c
             counts['sf'] += play['sacrifice_fly']
         ev, vla = play['launch_speed'], play['launch_angle']
         measured = ev is not None and ev > 0 and vla is not None and play['outbound_result'] in FAIR_TRAJECTORIES
+        if power_ids and result in FAIR_RESULTS:
+            if measured and observed_number(ev) and observed_number(vla):
+                power_reference[power_cell(ev, vla)][result] += 1
+            if pid in power_plays and (result == 'HomeRun' or measured):
+                power_plays[pid].append(dict(
+                    game_id=play['game_id'], count_seq=play['count_seq'], stadium_id=play['stadium_id'],
+                    pitcher_id=play['pitcher_id'], pitch_type=play['pitch_type'],
+                    actual_location_x=play['actual_location_x'], actual_location_y=play['actual_location_y'],
+                    result=result, exit_speed_ms=ev, vertical_angle_deg=vla,
+                    horizontal_angle_deg=play['final_hla_deg'], contact_type=play['adjusted_contact_type'],
+                    measured_fair=measured and observed_number(ev) and observed_number(vla),
+                ))
         if result in IN_PLAY_RESULTS:
             kind = VLA_TYPES[bisect_right(VLA_TYPE_EDGES, vla)] if measured else 'Unknown'
             batted_balls[pid][kind, result] += 1
@@ -315,7 +345,80 @@ def league_batting_audit(conn, season, limit, *, pitcher_matchups=False, babip_c
         )
     if babip_contact_mix:
         report['babip_contact_mix'] = babip_contact_mix_report(qualified, babip_cells)
+    if power_ids:
+        missing = [pid for pid in power_ids if pid not in batters]
+        if missing:
+            raise ValueError(f'no completed plate appearances in {season} for batter IDs {missing}')
+        report['batter_power'] = dict(
+            definitions=dict(
+                pitch_height='Metres at the plate using the simulator default: 0.825 + 0.325 × normalized y.',
+                comparison='Apply other batters’ HR rates to this batter’s measured fair contacts in'
+                           ' each exit-speed and vertical-angle band. Exclude the batter from the reference.',
+                coverage='Expectations use bands with at least 20 reference balls. Pitcher, direction and stadium'
+                         ' are not matched. Unmeasured home runs remain in the pitch-height report.',
+            ),
+            batters=[power_batter_line(players.get(pid, {'id': pid}), batters[pid],
+                                       power_plays[pid], power_reference) for pid in power_ids],
+        )
     return report
+
+
+
+POWER_EV_EDGES = (20, 30, 35, 40, 45, 47.5, 50)
+POWER_VLA_EDGES = (-10, 0, 10, 15, 20, 25, 30, 35, 40, 45, 50)
+POWER_PITCH_HEIGHT_EDGES_M = (0.175, 0.3048, 0.5, 0.825, 1.15)
+
+
+def power_cell(ev, vla):
+    return bisect_right(POWER_EV_EDGES, ev), bisect_right(POWER_VLA_EDGES, vla)
+
+
+def power_batter_line(player, batting_counts, plays, reference):
+    batting = batting_outcome_rates(batting_counts)
+    cells, heights = defaultdict(Counter), defaultdict(Counter)
+    for play in plays:
+        y = play['actual_location_y']
+        height = round(0.825 + 0.325 * y, 12) if observed_number(y) else None
+        play['pitch_height_m'] = height
+        height_counts = heights[measured_band(POWER_PITCH_HEIGHT_EDGES_M, height)]
+        height_counts['home_runs'] += play['result'] == 'HomeRun'
+        height_counts['measured_fair_contacts'] += play['measured_fair']
+        if play['measured_fair']:
+            cells[power_cell(play['exit_speed_ms'], play['vertical_angle_deg'])][play['result']] += 1
+
+    compared_balls, compared_hr, expected_hr = 0, 0, 0.0
+    geometry = []
+    for (ev, vla), counts in sorted(cells.items()):
+        other = reference[ev, vla] - counts
+        n, hr = counts.total(), counts['HomeRun']
+        reference_rate = rate(other['HomeRun'], other.total()) if other.total() >= 20 else None
+        geometry.append(dict(
+            exit_speed_ms=bands(POWER_EV_EDGES, ev), vertical_angle_deg=bands(POWER_VLA_EDGES, vla),
+            contacts=n, home_runs=hr, other_contacts=other.total(),
+            other_home_runs=other['HomeRun'], other_home_run_rate=reference_rate,
+        ))
+        if reference_rate is not None:
+            compared_balls += n
+            compared_hr += hr
+            expected_hr += n * reference_rate
+
+    hard_contacts = sum(play['measured_fair'] and play['exit_speed_ms'] >= 45 for play in plays)
+    return dict(
+        player=player, batting=batting, measured_fair_contacts=sum(c.total() for c in cells.values()),
+        hard_fair_contacts=hard_contacts, hard_fair_contacts_per_pa=rate(hard_contacts, batting['pa']),
+        by_pitch_height=[
+            dict(pitch_height_m=labeled_band(POWER_PITCH_HEIGHT_EDGES_M, band),
+                 measured_fair_contacts=counts['measured_fair_contacts'], home_runs=counts['home_runs'])
+            for band, counts in sorted(heights.items())
+        ],
+        matched_geometry=dict(
+            contacts=compared_balls, home_runs=compared_hr,
+            expected_home_runs=expected_hr if compared_balls else None,
+            home_run_rate=rate(compared_hr, compared_balls),
+            expected_home_run_rate=rate(expected_hr, compared_balls), bands=geometry,
+        ),
+        plays=plays,
+    )
 
 
 def home_run_pitch_window_audit(conn, season):
@@ -1707,6 +1810,8 @@ def main():
                         help='With --league-batting, split batting by opposing pitcher cohort and report league pitching workload')
     parser.add_argument('--babip-contact-mix', action='store_true',
                         help='With --league-batting, compare each qualified batter with others in the same EV/VLA bands')
+    parser.add_argument('--power-batter-id', type=int, action='append', default=[],
+                        help='With --league-batting, audit power, pitch heights and matched launch bands. Repeat for more batters.')
     parser.add_argument('--two-strike', action='store_true',
                         help='With --league-batting, audit how often batting leaders reach two strikes and what follows')
     parser.add_argument('--two-strike-batter-id', type=int, action='append', default=[],
@@ -1758,7 +1863,7 @@ def main():
                        outfield_hit_batter_id=options.outfield_hit_batter_id,
                        outfield_air_batter_ids=options.outfield_air_batter_id,
                        two_strike=options.two_strike, two_strike_batter_ids=options.two_strike_batter_id,
-                       home_run_pitch_window=options.home_run_pitch_window)
+                       home_run_pitch_window=options.home_run_pitch_window, power_batter_ids=options.power_batter_id)
     except (ValueError, sqlite3.Error) as exc:
         parser.exit(1, f'offense audit failed: {exc}\n')
     print(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))
