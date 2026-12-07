@@ -248,14 +248,17 @@ class OffenseAuditTest(unittest.TestCase):
                         (2,2,909,20,'HomeRun',45,30,'HomeRun','C00',20,110,4,NULL,105,20,3),
                         (3,2,909,20,'HomeRun',45,30,'HomeRun','C00',20,110,4,NULL,105,20,3);
                     CREATE TABLE count(game_id,seq,inning_seq,inning_tb,ball,strike);
-                    INSERT INTO count VALUES (1,1,1,'Top',1,0), (1,2,1,'Top',0,0), (1,3,1,'Top',0,0);
+                    INSERT INTO count VALUES (1,1,1,'Top',1,0), (1,2,1,'Top',0,0), (1,3,1,'Top',0,0), (1,5,1,'Top',0,0);
                     CREATE TABLE player_game_pitching(game_id,count_seq,pitcher_id,pitch_type,speed,
                         spin_rate,spin_angle,spin_efficiency,aim_zone,aim_location_x,aim_location_y,
                         actual_location_x,actual_location_y,ball_movement_x_m,ball_movement_z_m);
                     INSERT INTO player_game_pitching VALUES
                         (1,2,20,'Curveball',35,2200,160,.8,'Center',0,0,.2,-.3,0,-1),
                         (1,3,20,'FourSeamFastball',42,2300,0,.9,'Center',0,0,1.1,-.3,0,-.1),
-                        (1,4,20,'Curveball',35,2200,160,.8,'Center',0,0,.2,-.3,0,-1);
+                        (1,4,20,'Curveball',35,2200,160,.8,'Center',0,0,.2,-.3,0,-1),
+                        (1,5,20,'FourSeamFastball',42,2300,0,.9,'Center',0,0,1.1,-.3,0,-.1),
+                        (1,8,20,'FourSeamFastball',42,2300,0,.9,'Center',0,0,1,-1,0,-.1),
+                        (2,2,20,'Curveball',35,2200,160,.8,'Center',0,0,.2,-.3,0,-1);
                     CREATE TABLE player_game_fielding(game_id,count_seq,seq,time_to_field,catch_type);
                     INSERT INTO player_game_fielding VALUES (1,3,1,2.5,'AirCatch'), (1,3,2,2.6,'BounceCatch');
                 """)
@@ -274,6 +277,19 @@ class OffenseAuditTest(unittest.TestCase):
                               caught['first_fielding_catch_type']), ('C00', 'out_of_zone', 'AirCatch'))
             self.assertIsNone(missing['pitch_type'])
             self.assertEqual(report['groups']['pitcher'][0]['home_run_rate'], 0.5)
+            exposure = report['pitch_exposure']
+            self.assertEqual(exposure['coverage'], {'missing_pre_pitch_counts': 2,
+                'missing_actual_locations': 0, 'unlinked_target_contacts': 1, 'unlinked_target_home_runs': 0})
+            self.assertEqual(exposure['overall']['pitches'], 5)
+            self.assertEqual(exposure['overall']['target_contacts'], 2)
+            self.assertEqual(exposure['overall']['target_home_runs_per_1000_pitches'], 200)
+            outside = next(row for row in exposure['by_count_and_zone']
+                           if row['pre_pitch_count'] == 'C00' and row['actual_pitch_zone'] == 'out_of_zone')
+            self.assertEqual((outside['pitch_type'], outside['pitches'], outside['target_contacts_per_1000_pitches']),
+                             ('FourSeamFastball', 2, 500))
+            self.assertEqual(outside['target_home_runs_per_contact'], 0)
+            edge = next(row for row in exposure['by_location'] if (row['x_tile'], row['y_tile']) == (1, -1))
+            self.assertEqual((edge['pitches'], edge['target_home_runs_per_contact']), (1, None))
             self.assertEqual(path.read_bytes(), before)
 
     def test_two_strike_audit_uses_pre_pitch_counts_and_excludes_balks(self):
