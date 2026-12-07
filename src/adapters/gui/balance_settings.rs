@@ -87,6 +87,12 @@ const BATTING: &[Field] = &[
         ]),
     },
     Field {
+        key: "swing_timing_execution_compression_scale",
+        ja: "振り出し時刻のばらつきに使う能力値の圧縮尺度（空欄で無効）",
+        en: "Swing timing jitter rating compression scale (blank to disable)",
+        kind: OptionalNumber,
+    },
+    Field {
         key: "observe_pitch_timing",
         ja: "投球を見て到達時刻を更新",
         en: "Update timing from pitch observation",
@@ -333,6 +339,7 @@ mod tests {
     fn form_round_trips_every_setting_and_retains_integer_seed_precision() {
         let settings = SimulationConfig {
             batter_pitch_adaptation: PitchAdaptationMode::Familiarity,
+            swing_timing_execution_compression_scale: Some(0.5),
             scheduled_game_seed: Some(u64::MAX),
             ..Default::default()
         };
