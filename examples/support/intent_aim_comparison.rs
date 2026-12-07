@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use saberbb::domain::{
     game_service::{
         GAME_BATTING_EYE_REDUCTION,
-        ScheduledGameSimulation, roster_swing_power_median,
+        ScheduledGameSimulation,
     },
     random_provider::RealRng,
     resolver::{
@@ -32,7 +32,7 @@ use saberbb::domain::{
     },
     strategy::batting_strategy::{BattedBallIntent, BattingStrategySettings},
 };
-use saberbb::repositories::game_repository::{GameScheduleReader, SqlGameRepository};
+use saberbb::repositories::game_repository::SqlGameRepository;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -870,19 +870,17 @@ pub(super) fn run_bat_control(
     let live = if args.paired_bat_control_live {
         let simulation =
             ScheduledGameSimulation::new(repo.replay_simulation_settings()?)?;
-        let median = roster_swing_power_median(repo.load_season_roster_swing_powers(args.season)?)?;
-        Some((simulation, median))
+        Some(simulation)
     } else {
         None
     };
     let simulate = |game: &GameSchedule, seed| {
-        if let Some((simulation, median)) = &live {
+        if let Some(simulation) = &live {
             let run = || {
                 simulation.simulate(
                     repo,
                     game.clone(),
                     Box::new(RealRng::from_seed(derived_seed(seed, game.id))),
-                    *median,
                     Some(args.max_pitches),
                     false,
                 )
@@ -932,13 +930,11 @@ pub(super) fn run_bat_control(
             simulate,
         )?
     };
-    if let Some((simulation, median)) = live {
+    if let Some(simulation) = live {
         report["simulation"] = json!({
             "mode": "scheduled_game",
             "settings": simulation.settings(),
             "batting_eye_reduction": GAME_BATTING_EYE_REDUCTION,
-            "roster_swing_power_median": median,
-            "collision_power_retained_fraction": simulation.settings().collision_power_retained_fraction,
             "bat_transfer_scale": simulation.settings().bat_transfer_scale,
             "history": "Read the saved pregame history for each scheduled game.",
             "seed_source": "The diagnostic seeds; the configured scheduled-game seed is informational.",
@@ -1035,7 +1031,6 @@ pub(super) fn run_batting_eye_timing(
     repo: &SqlGameRepository,
 ) -> Result<Value> {
     let simulation = ScheduledGameSimulation::new(repo.replay_simulation_settings()?)?;
-    let power_median = roster_swing_power_median(repo.load_season_roster_swing_powers(args.season)?)?;
     let mut eyes = repo.load_season_roster_batting_eyes(args.season)?;
     ensure!(!eyes.is_empty(), "no roster batters for the batting-eye median");
     ensure!(eyes.iter().all(|eye| eye.is_finite()), "invalid roster batting eye");
@@ -1093,7 +1088,6 @@ pub(super) fn run_batting_eye_timing(
                     repo,
                     game.clone(),
                     Box::new(RealRng::from_seed(derived_seed(seed, game.id))),
-                    power_median,
                     Some(args.max_pitches),
                     false,
                 )
@@ -1141,7 +1135,6 @@ pub(super) fn run_batting_eye_timing(
         "live_median_batting_eye": live_median,
         "live_observation_noise_floor_mm": live_floor_mm,
         "simulation_settings": simulation.settings(),
-        "roster_swing_power_median": power_median,
         "pooled_by_strikes": report(&pooled),
         "by_batter": batter_rows,
         "reports": reports,

@@ -1,4 +1,3 @@
-use crate::domain::game_service::LIVE_COLLISION_POWER_RETAINED_FRACTION;
 use crate::domain::resolver::batting_resolver::{
     SCHEDULED_BAT_TRANSFER_SCALE, SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION,
     SCHEDULED_TIMING_BAT_CONTROL_RETENTION,
@@ -103,7 +102,14 @@ pub fn save_language(language: &str) -> anyhow::Result<()> {
 pub struct SimulationConfig {
     pub swing_speed_bonus_ms: f64,
     pub swing_speed_cap_ms: f64,
-    pub collision_power_retained_fraction: f64,
+    // Accept the retired setting in existing TOML files and saved JSON.
+    #[doc(hidden)]
+    #[serde(
+        rename = "collision_power_retained_fraction",
+        skip_serializing,
+        deserialize_with = "ignore_retired_setting"
+    )]
+    pub ignored_collision_power_retention: (),
     pub bat_transfer_scale: f64,
     pub swing_execution: String,
     pub observe_pitch_timing: bool,
@@ -122,12 +128,16 @@ pub struct SimulationConfig {
     pub scheduled_game_seed: Option<u64>,
 }
 
+fn ignore_retired_setting<'de, D: serde::Deserializer<'de>>(value: D) -> Result<(), D::Error> {
+    serde::de::IgnoredAny::deserialize(value).map(drop)
+}
+
 impl Default for SimulationConfig {
     fn default() -> Self {
         Self {
             swing_speed_bonus_ms: 0.0,
             swing_speed_cap_ms: 34.0,
-            collision_power_retained_fraction: LIVE_COLLISION_POWER_RETAINED_FRACTION,
+            ignored_collision_power_retention: (),
             bat_transfer_scale: SCHEDULED_BAT_TRANSFER_SCALE,
             swing_execution: "mixture".into(),
             observe_pitch_timing: true,
@@ -176,10 +186,6 @@ impl SimulationConfig {
     }
 
     pub(crate) fn validate_collision_settings(&self) -> anyhow::Result<()> {
-        ensure!(
-            (0.0..=1.0).contains(&self.collision_power_retained_fraction),
-            "simulation.collision_power_retained_fraction must be between 0 and 1"
-        );
         ensure!(
             self.bat_transfer_scale > 0.0 && self.bat_transfer_scale <= 1.0,
             "simulation.bat_transfer_scale must be greater than 0 and at most 1"
@@ -287,7 +293,12 @@ mod tests {
         let settings = config.legacy_simulation().unwrap();
         assert!(!settings.catcher_blocking);
         assert!(!settings.observe_pitch_timing);
-        assert_eq!(settings.collision_power_retained_fraction, 0.375);
+        assert!(
+            serde_json::to_value(&settings)
+                .unwrap()
+                .get("collision_power_retained_fraction")
+                .is_none()
+        );
         assert_eq!(settings.bat_transfer_scale, 0.99);
         assert_eq!(
             settings.bat_control_correction_retentions().unwrap(),
@@ -321,9 +332,6 @@ mod tests {
             "swing_speed_bonus_ms = inf",
             "swing_speed_cap_ms = 0.0",
             "swing_speed_cap_ms = nan",
-            "collision_power_retained_fraction = -0.01",
-            "collision_power_retained_fraction = 1.01",
-            "collision_power_retained_fraction = nan",
             "bat_transfer_scale = 0.0",
             "bat_transfer_scale = 1.01",
             "bat_transfer_scale = nan",

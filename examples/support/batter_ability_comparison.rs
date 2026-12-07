@@ -2,14 +2,14 @@ use super::{Args, BattingResult, GameSchedule, RealRng, derived_seed};
 use anyhow::{Context, Result, ensure};
 use saberbb::{
     domain::{
-        game_service::{ScheduledGameSimulation, roster_swing_power_median},
+        game_service::ScheduledGameSimulation,
         resolver::{batting_resolver::SwingContactType, pitching_resolver::StrikeZoneDimensions},
         shared::{
             game_state::{BatterAbilityReplay, with_batter_ability_audit},
             player::BatterInfo,
         },
     },
-    repositories::game_repository::{GamePlayerReader, GameScheduleReader, SqlGameRepository},
+    repositories::game_repository::{GamePlayerReader, SqlGameRepository},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -68,8 +68,6 @@ pub(super) fn run(
     };
     let roster = [load(ids[0])?, load(ids[1])?];
     let simulation = ScheduledGameSimulation::new(repo.replay_simulation_settings()?)?;
-    let power_median =
-        roster_swing_power_median(repo.load_season_roster_swing_powers(args.season)?)?;
     let live = roster.map(|batter| BatterInfo {
         swing_speed: simulation.live_swing_speed_ms(batter.swing_speed),
         ..batter
@@ -85,7 +83,6 @@ pub(super) fn run(
                 simulation.simulate_with_pregame(
                     game.clone(),
                     Box::new(RealRng::from_seed(derived_seed(seed, game.id))),
-                    power_median,
                     Some(args.max_pitches),
                     false,
                     history,
