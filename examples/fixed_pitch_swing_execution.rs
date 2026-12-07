@@ -1,4 +1,4 @@
-//! Compare execution models on a known center fastball with a fixed center aim.
+//! Compare execution models or pitch locations when the batter knows the pitch.
 use anyhow::Result;
 use clap::Parser;
 use saberbb::domain::{
@@ -6,7 +6,8 @@ use saberbb::domain::{
     resolver::{
         batting_resolver::{
             SwingContactType, SwingExecutionModel, calculate_batted_ball_with_metrics,
-            calculate_swing_execution_error, evaluate_swing_contact, with_swing_execution_model,
+            calculate_swing_execution_error, calculate_vertical_contact_deflection,
+            evaluate_swing_contact, launch_speed_terms, with_swing_execution_model,
         },
         pitching_resolver::PitchDisplacement,
     },
@@ -27,6 +28,9 @@ struct Args {
     swings: u32,
     #[arg(long, default_value_t = 42)]
     seed: u64,
+    /// Compare pitch locations with paired swings and isolate the attack-angle adjustment.
+    #[arg(long)]
+    location_sweep: bool,
 }
 
 fn quantiles(mut values: Vec<f64>) -> Option<[f64; 3]> {
@@ -37,8 +41,117 @@ fn quantiles(mut values: Vec<f64>) -> Option<[f64; 3]> {
     Some([0.50, 0.90, 0.99].map(|p| values[(p * (values.len() - 1) as f64).round() as usize]))
 }
 
+fn batter(bat_control: f64) -> BatterInfo {
+    BatterInfo {
+        batting_side: RL::Right,
+        batter_type: BatterType::ClassicAnalyst,
+        zone_aptitude: ZoneAptitude::Balanced,
+        hot_zone_scale: 0.0,
+        batting_eye: 0.0,
+        swing_speed: 33.0,
+        swing_power: 1.0,
+        attack_angle: 10.0,
+        bat_control,
+        swing_timing: None,
+        consistency: 0.0,
+    }
+}
+
+fn location_sweep(args: &Args) -> serde_json::Value {
+    const SPEED_MS: f64 = 42.0;
+    let locations = [
+        ("center", 0.0, 0.0),
+        ("side_edge", 0.9, 0.0),
+        ("high_edge", 0.0, 0.9),
+        ("low_edge", 0.0, -0.9),
+        ("low_corner", 0.9, -0.9),
+        ("below_zone", 0.0, -1.6),
+        ("well_below_zone", 0.0, -2.0),
+    ];
+    let mut results = Vec::new();
+    for bat_control in [0.0, 1.0, 2.0] {
+        let batter = batter(bat_control);
+        for (name, x, y) in locations {
+            let row = with_swing_execution_model(SwingExecutionModel::Gaussian, || {
+                let location = BallLocation { x, y };
+                let displacement = PitchDisplacement::default();
+                let mut execution_rng = RealRng::from_seed(args.seed);
+                let mut contacts = 0;
+                let mut solid = 0;
+                let mut solid_launch_angles = Vec::new();
+                let mut solid_angles_fixed_attack = Vec::new();
+                let mut target = 0;
+                let mut target_fixed_attack = 0;
+                for index in 0..args.swings {
+                    let mut outcome_rng =
+                        RealRng::from_seed((args.seed ^ (1 << 63)).wrapping_add(u64::from(index)));
+                    let error =
+                        calculate_swing_execution_error(&mut execution_rng, &batter, &location);
+                    let contact =
+                        evaluate_swing_contact(&mut outcome_rng, &batter, &displacement, &error);
+                    if contact.adjusted_contact_type == SwingContactType::SwungAndMiss {
+                        continue;
+                    }
+                    contacts += 1;
+                    let deflection = calculate_vertical_contact_deflection(contact.offset_z_m);
+                    let angle = contact.attack_angle_deg + deflection;
+                    let fixed_attack_angle = batter.attack_angle + deflection;
+                    if contact.adjusted_contact_type == SwingContactType::SolidContact {
+                        solid += 1;
+                        solid_launch_angles.push(angle);
+                        solid_angles_fixed_attack.push(fixed_attack_angle);
+                    }
+                    let speed = launch_speed_terms(
+                        SPEED_MS,
+                        batter.swing_speed,
+                        batter.swing_power,
+                        contact.timing_impact_x_m,
+                        contact.thickness_offset_m,
+                        contact.length_offset_m,
+                    )
+                    .exit_speed_ms();
+                    if (45.0..50.0).contains(&speed) {
+                        target += u32::from((30.0..40.0).contains(&angle));
+                        target_fixed_attack +=
+                            u32::from((30.0..40.0).contains(&fixed_attack_angle));
+                    }
+                }
+                json!({
+                    "location": name,
+                    "x": x,
+                    "y": y,
+                    "bat_control": bat_control,
+                    "contacts": contacts,
+                    "solid_contacts": solid,
+                    "solid_launch_angle_deg": quantiles(solid_launch_angles),
+                    "solid_launch_angle_fixed_attack_deg": quantiles(solid_angles_fixed_attack),
+                    "launch_window_contacts": target,
+                    "launch_window_contacts_fixed_attack": target_fixed_attack,
+                })
+            });
+            results.push(row);
+        }
+    }
+    json!({
+        "seed": args.seed,
+        "swings_per_row": args.swings,
+        "pitch_type": "FourSeamFastball",
+        "pitch_speed_ms": SPEED_MS,
+        "execution_model": "gaussian",
+        "pitch_read": "known location, speed and movement; zero initial displacement",
+        "launch_window": {"exit_speed_ms": [45, 50], "vertical_angle_deg": [30, 40]},
+        "fixed_attack": "The same realized contact and exit speed with attack angle fixed to the batter's center-pitch angle.",
+        "quantiles": [0.50, 0.90, 0.99],
+        "results": results,
+    })
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
+    if args.location_sweep {
+        println!("{}", serde_json::to_string_pretty(&location_sweep(&args))?);
+        return Ok(());
+    }
     let center = BallLocation { x: 0.0, y: 0.0 };
     let pitch = PitchedBall {
         pitch_type: PitchType::FourSeamFastball,
@@ -60,19 +173,7 @@ fn main() -> Result<()> {
     let displacement = PitchDisplacement::default();
     let mut results = Vec::new();
     for bat_control in [0.0, 1.0, 2.0] {
-        let batter = BatterInfo {
-            batting_side: RL::Right,
-            batter_type: BatterType::ClassicAnalyst,
-            zone_aptitude: ZoneAptitude::Balanced,
-            hot_zone_scale: 0.0,
-            batting_eye: 0.0,
-            swing_speed: 33.0,
-            swing_power: 1.0,
-            attack_angle: 10.0,
-            bat_control,
-            swing_timing: None,
-            consistency: 0.0,
-        };
+        let batter = batter(bat_control);
         for (name, model) in [
             ("legacy", SwingExecutionModel::Legacy),
             ("gaussian", SwingExecutionModel::Gaussian),
