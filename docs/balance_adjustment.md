@@ -2279,3 +2279,31 @@ cargo run --release --example offense_season_check -- --season 2026 --games 360 
 Set SABERBB_DB first. Compare the same input hash/schedule/seeds with the previous
 `final_pickup_timing_360.json`. Outcomes may change; this is a timing correction,
 not offensive-balance calibration. See the [fallback correction and tests](diagnostics/final_pickup_timing.md#reachable-fallback-correction).
+
+## Paired batter ability comparison
+
+Use the database containing both players, or make a compact copy with
+`tools/diagnostics/export_preseason_db.py`. The comparison reads the roster,
+simulation settings and regular-season schedule, then generates fresh seeded
+games. It reads recorded pregame history when available. Use a preseason copy
+to start with empty history. For a played database, the statistics cache must
+be current. Game results stay in memory.
+
+```sh
+export SABERBB_DB="/path/to/saberbb.db"
+cargo run --release --example offense_season_check -- --season 2026 --paired-batter-abilities 909 938 > paired_batter_abilities_2026.json
+```
+
+Within each batter's swings, replace swing speed, bat control and attack angle
+one at a time with the other batter's value. Every replay starts from the same
+pitch and pre-swing random state, with the same swing decision, batting intent,
+count, defense and runners. Swing speed uses the active bonus and cap. The
+bat-control swap keeps the recipient's swing timing, including its legacy
+fallback. This measures the effect during the swing and the resulting play.
+Swing decisions and subsequent pitches remain fixed.
+
+Rows report pitch and swing counts by plate-height band and seed. Compare
+`hard_air_balls / swings` for fair balls at least 45 m/s and 25° to under 45°,
+and `non_home_run_hits / (fair_balls - home_runs)` for hits on other fair balls.
+Use the same denominator and the same batter when comparing swaps. These
+per-pitch results do not estimate alternate season totals.

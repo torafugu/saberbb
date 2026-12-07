@@ -99,6 +99,8 @@ pub use intent_aim_audit::{
     with_pitch_bat_timing_audit, with_pitch_timing_audit, with_predicted_contact_correction_audit,
     with_two_strike_bat_control_correction_audit,
 };
+mod batter_ability_audit;
+pub use batter_ability_audit::{BatterAbilityPitch, BatterAbilityReplay, with_batter_ability_audit};
 mod paired_contact;
 use paired_contact::PairedSwing;
 pub use paired_contact::{FenceAudit, PairedContactPlay, with_paired_contact_fielding};
@@ -1899,6 +1901,14 @@ impl GameState {
         } else {
             let batting_intent_decision = batting_intent_decision();
             let intent = batting_intent_decision.selected_intent;
+            self.record_batter_ability_trials(
+                &active_batter,
+                pitched_ball,
+                &pitch_displacement,
+                &batting_factor,
+                intent,
+                hit_and_run,
+            )?;
             let (swing_contact, paired_swing) = self.evaluate_swing_contact(
                 &batter,
                 (&pitched_ball, &expected_ball),
@@ -1927,12 +1937,8 @@ impl GameState {
                 self.game_result.player_contact_states.push(contact_state);
             }
 
-            if hit_and_run
-                && let Some(runner) = self.inning_state.runners.runner_1st
-            {
-                self.inning_state.runners.hit_and_run_head_start =
-                    (pitched_ball.flight_time + 0.30 - runner.skills.start_reaction.max(0.0))
-                        .clamp(0.0, 0.90);
+            if hit_and_run {
+                self.prepare_hit_and_run_head_start(pitched_ball.flight_time);
             }
             let swing_result = self.resolve_swing(
                 pitcher_id,
@@ -2065,6 +2071,27 @@ impl GameState {
         self.add_count(point);
     }
 
+    fn prepare_hit_and_run_head_start(&mut self, flight_time: f64) {
+        if let Some(runner) = self.inning_state.runners.runner_1st {
+            self.inning_state.runners.hit_and_run_head_start =
+                (flight_time + 0.30 - runner.skills.start_reaction.max(0.0)).clamp(0.0, 0.90);
+        }
+    }
+
+    fn sample_swing_error(
+        rng: &mut dyn RandomProvider,
+        batter: &BatterInfo,
+        location: &BallLocation,
+        intent: BattedBallIntent,
+    ) -> crate::domain::resolver::batting_resolver::SwingExecutionError {
+        let mut error = calculate_swing_execution_error(rng, batter, location);
+        let attack_delta_deg = LINE_DRIVE_ATTACK_DELTA_DEG.get();
+        if intent == BattedBallIntent::LineDrive && attack_delta_deg != 0.0 {
+            error.actual_attack_angle_deg += attack_delta_deg;
+        }
+        error
+    }
+
     fn evaluate_swing_contact(
         &mut self,
         batter: &BatterInfo,
@@ -2080,16 +2107,12 @@ impl GameState {
             self.inning_state.strike,
         );
 
-        let mut swing_error = calculate_swing_execution_error(
+        let mut swing_error = Self::sample_swing_error(
             self.rng.as_mut(),
             batter,
             &pitched_ball.actual_location,
+            intent,
         );
-
-        let attack_delta_deg = LINE_DRIVE_ATTACK_DELTA_DEG.get();
-        if intent == BattedBallIntent::LineDrive && attack_delta_deg != 0.0 {
-            swing_error.actual_attack_angle_deg += attack_delta_deg;
-        }
 
         self.record_intent_aim_trials(
             intent,

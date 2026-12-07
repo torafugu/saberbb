@@ -45,6 +45,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::PathBuf};
 
+#[path = "support/batter_ability_comparison.rs"]
+mod batter_ability_comparison;
 #[path = "support/batted_ball_hit_conversion.rs"]
 mod batted_ball_hit_conversion;
 #[path = "support/batting_balance_comparison.rs"]
@@ -143,6 +145,9 @@ mod vertical_contact_replay;
 struct Args {
     #[arg(long)]
     season: u16,
+    /// Swap swing speed, bat control and attack angle separately on each of two batters' pitches.
+    #[arg(long, num_args = 2, action = clap::ArgAction::Set, value_names = ["BATTER_ID", "OTHER_BATTER_ID"])]
+    paired_batter_abilities: Vec<i64>,
     /// Replay one batter's simulated swings at alternate speeds on the same pitches.
     #[arg(long, conflicts_with_all = [
         "vertical_contact_sweep", "vertical_contact_comparison", "vertical_contact_paired_fielding",
@@ -1280,6 +1285,10 @@ fn schedules(
         WHERE g.season=?1 AND (?3 IS NULL OR
             (SELECT team_id FROM player_info WHERE id=?3) IN (g.away_team_id,g.home_team_id))
         AND (NOT ?4 OR g.game_type='Regular')
+        AND (?5 IS NULL OR EXISTS (
+            SELECT 1 FROM player_info p
+            WHERE p.id IN (?5, ?6) AND p.team_id IN (g.away_team_id, g.home_team_id)
+        ))
         ORDER BY g.round_seq,g.seq,g.id LIMIT ?2")?;
     let mut rows = query.query(rusqlite::params![
         args.season,
@@ -1298,11 +1307,14 @@ fn schedules(
             || args.outfield_depth_policy_comparison
             || args.infield_position_audit
             || args.infield_position_comparison
+            || !args.paired_batter_abilities.is_empty()
             || !args.single_profile_batter_ids.is_empty()
             || !args.batted_ball_hit_conversion_batter_ids.is_empty()
             || args.bat_control_correction_comparison
             || args.bat_transfer_comparison
-            || args.outfield_air_direction_comparison
+            || args.outfield_air_direction_comparison,
+        args.paired_batter_abilities.first(),
+        args.paired_batter_abilities.get(1),
     ])?;
     let mut teams = BTreeMap::<u16, Team>::new();
     let mut games = Vec::new();
@@ -1486,6 +1498,18 @@ fn run(args: Args) -> Result<()> {
     let games = schedules(&conn, &repo, &args)?;
     let input_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&games)?));
     I18nManager::init("en-US");
+    if let [first, second] = args.paired_batter_abilities.as_slice() {
+        let report = batter_ability_comparison::run(
+            &args,
+            &games,
+            &conn,
+            &repo,
+            [*first, *second],
+            &input_hash,
+        )?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
     let comparison = if args.pitch_timing_noise_floor_comparison {
         Some(scheduled_batting_comparison::Comparison::PitchTimingNoiseFloor)
     } else if args.outfield_alignment_audit {
