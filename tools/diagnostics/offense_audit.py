@@ -333,7 +333,7 @@ def home_run_pitch_window_audit(conn, season):
     ev, vla = (45, 50), (30, 40)
     batting_columns = {row['name'] for row in conn.execute('PRAGMA table_info(player_game_batting)')}
     saved_count = 'b.decision_count_status' if 'decision_count_status' in batting_columns else 'NULL'
-    plays = [dict(row) for row in conn.execute(f'''
+    count_ctes = f'''
         WITH completed AS (
             SELECT g.id, g.stadium_id FROM game g WHERE g.season=? AND {COMPLETED_REGULAR_SQL}
         ), pre_pitch_counts AS (
@@ -343,9 +343,14 @@ def home_run_pitch_window_audit(conn, season):
             FROM count c JOIN completed g ON g.id=c.game_id
             WINDOW half AS (PARTITION BY c.game_id,c.inning_seq,c.inning_tb ORDER BY c.seq)
         )
+    '''
+    count_status = f'''COALESCE(NULLIF({saved_count}, ''),
+        CASE WHEN c.balls BETWEEN 0 AND 3 AND c.strikes BETWEEN 0 AND 2
+             THEN printf('C%d%d',c.balls,c.strikes) END)'''
+    plays = [dict(row) for row in conn.execute(f'''
+        {count_ctes}
         SELECT b.game_id, b.count_seq, g.stadium_id, b.batter_id, b.pitcher_id,
-               COALESCE(NULLIF({saved_count}, ''), CASE WHEN c.balls BETWEEN 0 AND 3 AND c.strikes BETWEEN 0 AND 2
-                   THEN printf('C%d%d',c.balls,c.strikes) END) AS pre_pitch_count,
+               {count_status} AS pre_pitch_count,
                p.pitch_type, p.speed AS pitch_speed_ms, p.spin_rate AS pitch_spin_rpm,
                p.spin_angle AS pitch_spin_angle_deg, p.spin_efficiency AS pitch_spin_efficiency,
                p.aim_zone, p.aim_location_x, p.aim_location_y,
@@ -417,7 +422,86 @@ def home_run_pitch_window_audit(conn, season):
         groups={name: [dict(zip(fields, values), **line(outcomes))
                        for values, outcomes in counts[name].items()]
                 for name, fields in dimensions.items()},
+        pitch_exposure=home_run_pitch_exposure(conn.execute(f'''
+            {count_ctes}
+            SELECT p.game_id, p.count_seq, p.pitcher_id, p.pitch_type,
+                   p.actual_location_x, p.actual_location_y, {count_status} AS pre_pitch_count
+            FROM completed g JOIN player_game_pitching p ON p.game_id=g.id
+            LEFT JOIN pre_pitch_counts c ON c.game_id=p.game_id AND c.seq=p.count_seq
+            LEFT JOIN player_game_batting b
+                ON b.game_id=p.game_id AND b.count_seq=p.count_seq AND b.pitcher_id=p.pitcher_id
+        ''', (season,)), plays),
         plays=plays,
+    )
+
+
+def pitch_location_tile(value):
+    if not observed_number(value):
+        return None
+    if value < -1:
+        return -2
+    if value > 1:
+        return 2
+    return bisect_right((-1 / 3, 1 / 3), value) - 1
+
+
+def home_run_pitch_exposure(pitches, plays):
+    targets = {(row['game_id'], row['count_seq'], row['pitcher_id']): row['result']
+               for row in plays}
+    dimensions = {
+        'by_pitch_type': ('pitch_type',),
+        'by_count': ('pitch_type', 'pre_pitch_count'),
+        'by_zone': ('pitch_type', 'actual_pitch_zone'),
+        'by_count_and_zone': ('pitch_type', 'pre_pitch_count', 'actual_pitch_zone'),
+        'by_location': ('pitch_type', 'x_tile', 'y_tile'),
+        'by_count_and_location': ('pitch_type', 'pre_pitch_count', 'x_tile', 'y_tile'),
+    }
+    groups = {name: defaultdict(Counter) for name in dimensions}
+    coverage = Counter()
+    for row in pitches:
+        pid = (row['game_id'], row['count_seq'], row['pitcher_id'])
+        target = targets.get(pid)
+        x, y = (pitch_location_tile(row[key]) for key in ('actual_location_x', 'actual_location_y'))
+        zone = None if x is None or y is None else (
+            'out_of_zone' if abs(x) == 2 or abs(y) == 2 else 'in_zone'
+        )
+        values = dict(pitch_type=row['pitch_type'], pre_pitch_count=row['pre_pitch_count'],
+                      actual_pitch_zone=zone, x_tile=x, y_tile=y)
+        coverage['pitches'] += 1
+        coverage['missing_pre_pitch_counts'] += row['pre_pitch_count'] is None
+        coverage['missing_actual_locations'] += zone is None
+        coverage['target_contacts'] += target is not None
+        coverage['target_home_runs'] += target == 'HomeRun'
+        for name, fields in dimensions.items():
+            counts = groups[name][tuple(values[field] for field in fields)]
+            counts['pitches'] += 1
+            counts['target_contacts'] += target is not None
+            counts['target_home_runs'] += target == 'HomeRun'
+
+    def line(counts):
+        n, contacts, hr = (counts[k] for k in ('pitches', 'target_contacts', 'target_home_runs'))
+        return dict(pitches=n, target_contacts=contacts, target_home_runs=hr,
+                    target_contacts_per_1000_pitches=1000 * contacts / n if n else None,
+                    target_home_runs_per_contact=rate(hr, contacts),
+                    target_home_runs_per_1000_pitches=1000 * hr / n if n else None)
+
+    coverage['unlinked_target_contacts'] = len(plays) - coverage['target_contacts']
+    coverage['unlinked_target_home_runs'] = (
+        sum(row['result'] == 'HomeRun' for row in plays) - coverage['target_home_runs']
+    )
+    return dict(
+        definitions=dict(
+            pitches='All saved pitching rows in completed regular-season games, including takes, misses and fouls.',
+            target='Fair contacts in the specified speed and angle bands, joined to their pitching row by game, sequence and pitcher.',
+            location='Normalized plate coordinates. Tiles -2 and 2 are outside the zone, -1/0/1 divide the zone at -1/3 and 1/3.',
+            missing='Unknown count or location is grouped as null. Target contacts without a pitching row are reported in coverage.',
+        ),
+        overall=line(coverage),
+        coverage={key: coverage[key] for key in ('missing_pre_pitch_counts', 'missing_actual_locations',
+                                                'unlinked_target_contacts', 'unlinked_target_home_runs')},
+        **{name: [dict(zip(fields, key), **line(counts))
+                  for key, counts in sorted(groups[name].items(), key=lambda item: str(item[0]))]
+           for name, fields in dimensions.items()},
     )
 
 
@@ -1643,7 +1727,7 @@ def main():
     target.add_argument('--league-batting', action='store_true',
                         help='Compare the --top qualified batting-average leaders with the league')
     target.add_argument('--home-run-pitch-window', action='store_true',
-                        help='Export pitches and fair contact outcomes at 45–50 m/s and 30–40 degrees')
+                        help='Export fair contacts at 45–50 m/s and 30–40 degrees and compare with all pitches')
     options = parser.parse_args()
     if options.top < 1:
         parser.error('--top must be positive')
