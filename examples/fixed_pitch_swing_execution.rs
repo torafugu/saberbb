@@ -5,10 +5,10 @@ use saberbb::domain::{
     random_provider::RealRng,
     resolver::{
         batting_resolver::{
-            CONTACT_LENGTH_LIMIT_M, SwingContactType, SwingExecutionError, SwingExecutionModel,
-            calculate_batted_ball_with_metrics, calculate_swing_execution_error,
-            calculate_vertical_contact_deflection, evaluate_swing_contact, launch_speed_terms,
-            with_swing_execution_model,
+            CONTACT_LENGTH_LIMIT_M, SwingContactType, SwingExecutionModel,
+            apply_swing_ground_clearance, calculate_batted_ball_with_metrics,
+            calculate_swing_execution_error, calculate_vertical_contact_deflection,
+            evaluate_swing_contact, launch_speed_terms, with_swing_execution_model,
         },
         pitching_resolver::{PitchDisplacement, StrikeZoneDimensions},
     },
@@ -69,7 +69,6 @@ fn low_pitch_transfer_weight(y: f64) -> f64 {
 }
 
 const GROUND_CLEARANCE_LOOKBACK_MS: [u32; 4] = [0, 5, 10, 15];
-const BARREL_RADIUS_M: f64 = 0.034;
 
 #[derive(Clone, Copy, Default)]
 struct GroundClearanceCounts {
@@ -77,29 +76,6 @@ struct GroundClearanceCounts {
     contacts: u32,
     solid_contacts: u32,
     launch_window_contacts: u32,
-}
-
-fn with_ground_clearance(
-    mut error: SwingExecutionError,
-    ball_height_m: f64,
-    bat_speed_ms: f64,
-    lookback_ms: u32,
-) -> SwingExecutionError {
-    // Approximate a straight path at the realized attack angle over the last
-    // few milliseconds. The barrel tip cannot pass below the ground surface.
-    let tip_drop_m =
-        CONTACT_LENGTH_LIMIT_M * error.actual_bat_angle_deg.to_radians().sin().max(0.0);
-    let upward_travel_m = bat_speed_ms
-        * error.actual_attack_angle_deg.to_radians().sin().max(0.0)
-        * f64::from(lookback_ms)
-        / 1_000.0;
-    let minimum_barrel_height_m = BARREL_RADIUS_M + tip_drop_m + upward_travel_m;
-    // This trial has zero pitch-reading displacement. The vertical offset
-    // is ball height minus barrel height, so raising the barrel caps it.
-    error.additional_z_m = error
-        .additional_z_m
-        .min(ball_height_m - minimum_barrel_height_m);
-    error
 }
 
 fn location_sweep(args: &Args) -> serde_json::Value {
@@ -146,9 +122,11 @@ fn location_sweep(args: &Args) -> serde_json::Value {
                     for (counts, lookback_ms) in
                         clearance.iter_mut().zip(GROUND_CLEARANCE_LOOKBACK_MS)
                     {
-                        let adjusted = with_ground_clearance(
-                            error,
-                            ball_height_m,
+                        let mut adjusted = error;
+                        apply_swing_ground_clearance(
+                            &mut adjusted,
+                            &displacement,
+                            location,
                             batter.swing_speed,
                             lookback_ms,
                         );
@@ -264,7 +242,6 @@ fn location_sweep(args: &Args) -> serde_json::Value {
         "launch_window": {"exit_speed_ms": [45, 50], "vertical_angle_deg": [30, 40]},
         "fixed_attack": "The same realized contact and exit speed with attack angle fixed to the batter's center-pitch angle.",
         "ground_clearance_trial": {
-            "barrel_radius_m": BARREL_RADIUS_M,
             "sweet_spot_to_tip_m": CONTACT_LENGTH_LIMIT_M,
             "definition": "Keep the barrel tip above ground over an approximate straight pre-contact path, adjusting the realized height before testing contact.",
         },

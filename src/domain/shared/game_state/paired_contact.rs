@@ -7,7 +7,7 @@ use crate::domain::{
     random_provider::RandomProvider,
     resolver::{
         batting_resolver::{
-            SwingContactResult, SwingExecutionError, evaluate_swing_contact,
+            SwingContactResult, SwingExecutionError, evaluate_swing_contact_at_pitch,
             pre_trial_exit_speed_ms,
         },
         pitching_resolver::PitchDisplacement,
@@ -169,7 +169,13 @@ impl PairedSwing {
         }
         swing_error.additional_z_m += f64::from(shift) / 1000.0;
         let contact =
-            evaluate_swing_contact(fork_rng(rng)?.as_mut(), batter, displacement, &swing_error);
+            evaluate_swing_contact_at_pitch(
+            fork_rng(rng)?.as_mut(),
+            batter,
+            pitch.actual_location,
+            displacement,
+            swing_error,
+        );
         Ok(Some(Self {
             baseline_contact_z_mm,
             baseline_ev_ms,
