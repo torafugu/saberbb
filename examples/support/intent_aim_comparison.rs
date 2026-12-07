@@ -1071,7 +1071,7 @@ pub(super) fn run_batting_eye_timing(
         .then_some(DEFAULT_PITCH_TIMING_OBSERVATION_NOISE_FLOOR_MM);
     let floor_fractions = [0.35, 0.45, 0.55];
     let floor_sweep = args.pitch_timing_noise_floor_sweep;
-    let compression_scales = [1.25, 0.75];
+    let compression_scales = [1.25, 0.75, 0.50, 0.375];
     let compression_sweep = args.batting_eye_compression_sweep;
     let rating_offset = -GAME_BATTING_EYE_REDUCTION;
     let trials = if floor_sweep {
@@ -1168,16 +1168,25 @@ pub(super) fn run_batting_eye_timing(
     };
     let batter_rows = by_batter.iter().map(|(&id, (eye, counts))| {
         let mut row = json!({"batter_id": id, "live_batting_eye": eye, "by_strikes": report(counts)});
-        if floor_sweep {
+        let observation_sigma_without_familiarity_mm = |rating| {
+            live_floor_mm.map(|floor| (pitch_timing_observation_sigma_m(rating) * 1000.0).max(floor))
+        };
+        if floor_sweep || compression_sweep {
             row["live_observation_sigma_mm"] = json!(
-                live_floor_mm.map(|floor| (pitch_timing_observation_sigma_m(*eye) * 1000.0).max(floor))
+                observation_sigma_without_familiarity_mm(*eye)
             );
         }
         if compression_sweep {
-            row["compressed_batting_eyes"] = json!(compression_scales.map(|scale| json!({
-                "scale": scale,
-                "timing_batting_eye": compress_centered_ability(*eye - rating_offset, scale) + rating_offset,
-            })));
+            row["compressed_batting_eyes"] = json!(compression_scales.map(|scale| {
+                let timing_batting_eye =
+                    compress_centered_ability(*eye - rating_offset, scale) + rating_offset;
+                json!({
+                    "scale": scale,
+                    "timing_batting_eye": timing_batting_eye,
+                    "observation_sigma_without_familiarity_mm":
+                        observation_sigma_without_familiarity_mm(timing_batting_eye),
+                })
+            }));
         }
         row
     }).collect::<Vec<_>>();
