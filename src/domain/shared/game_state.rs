@@ -7,7 +7,7 @@ use crate::domain::random_provider::RandomProvider;
 use crate::domain::resolver::batting_resolver::{
     BattingFactor, CountStatus, SwingContactResult, SwingContactType, adapt_to_pitch_at_count,
     calculate_batted_ball_with_metrics, calculate_batting_factor, calculate_swing_execution_error,
-    calculate_swing_decision, evaluate_swing_contact, pre_trial_exit_speed_ms,
+    calculate_swing_decision, evaluate_swing_contact_at_pitch, pre_trial_exit_speed_ms,
     select_swing_execution,
 };
 use crate::domain::resolver::fielding_physics::{
@@ -2121,8 +2121,13 @@ impl GameState {
             swing_error.additional_z_m += contact_policy_offset_m;
         }
         self.record_popup_zone(batter, *pitched_ball, &displacement, swing_error, intent)?;
-        let contact =
-            evaluate_swing_contact(self.rng.as_mut(), batter, &displacement, &swing_error);
+        let contact = evaluate_swing_contact_at_pitch(
+            self.rng.as_mut(),
+            batter,
+            pitched_ball.actual_location,
+            &displacement,
+            swing_error,
+        );
         Ok((contact, paired_swing))
     }
 

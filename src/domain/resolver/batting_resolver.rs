@@ -2,7 +2,7 @@ use super::batting_calibration::{BAT_CONTROL_CORRECTION_MIDPOINT, uncorrected_fr
 use crate::domain::shared::flight_drag::{self, FlightDragModel};
 use crate::domain::shared::flight_reference;
 use crate::domain::random_provider::RandomProvider;
-use crate::domain::resolver::pitching_resolver::PitchDisplacement;
+use crate::domain::resolver::pitching_resolver::{PitchDisplacement, StrikeZoneDimensions};
 use crate::domain::shared::ball::{
     BallLocation, BattedBall, FOUL_DEGREE, MAGNUS_COEFF, OutboundResult, PitchedBall,
 };
@@ -715,6 +715,51 @@ pub fn evaluate_swing_contact(
         swing_execution_error,
         CONTACT_GEOMETRY_SCALE.get(),
     )
+}
+
+/// Clamp the realized swing so the tip clears the ground along a short linear
+/// approximation of the bat path before contact.
+pub fn apply_swing_ground_clearance(
+    swing_error: &mut SwingExecutionError,
+    displacement: &PitchDisplacement,
+    location: BallLocation,
+    bat_speed_ms: f64,
+    lookback_ms: u32,
+) {
+    const BARREL_RADIUS_M: f64 = 0.034;
+    let zone = StrikeZoneDimensions::default();
+    let ball_height_m = zone.center_height_m + location.y * zone.half_height_m;
+    let tip_drop_m =
+        CONTACT_LENGTH_LIMIT_M * swing_error.actual_bat_angle_deg.to_radians().sin().max(0.0);
+    let upward_travel_m = bat_speed_ms
+        * swing_error.actual_attack_angle_deg.to_radians().sin().max(0.0)
+        * f64::from(lookback_ms) / 1_000.0;
+    let minimum_barrel_height_m = BARREL_RADIUS_M + tip_drop_m + upward_travel_m;
+
+    // Vertical error is ball height minus barrel height. Cap the total,
+    // including the uncorrected part of the batter's pitch read.
+    swing_error.additional_z_m = swing_error
+        .additional_z_m
+        .min(ball_height_m - minimum_barrel_height_m - displacement.vertical_offset_m);
+}
+
+/// Evaluate a realized swing at a pitch with a known height at the plate.
+pub(crate) fn evaluate_swing_contact_at_pitch(
+    rng: &mut dyn RandomProvider,
+    batter: &BatterInfo,
+    location: BallLocation,
+    displacement: &PitchDisplacement,
+    mut swing_error: SwingExecutionError,
+) -> SwingContactResult {
+    const GROUND_CLEARANCE_LOOKBACK_MS: u32 = 15;
+    apply_swing_ground_clearance(
+        &mut swing_error,
+        displacement,
+        location,
+        batter.swing_speed,
+        GROUND_CLEARANCE_LOOKBACK_MS,
+    );
+    evaluate_swing_contact(rng, batter, displacement, &swing_error)
 }
 
 struct SwingContactGeometry {
@@ -1875,6 +1920,38 @@ mod tests {
     use crate::domain::util::Vector3D;
 
     type TestResult = Result<(), GameError>;
+
+    #[test]
+    fn ground_clearance_limits_reach_without_changing_an_in_zone_swing() {
+        let hitter = batter(RL::Right);
+        let displacement = PitchDisplacement {
+            vertical_offset_m: 0.006,
+            ..Default::default()
+        };
+        let clear = SwingExecutionError {
+            actual_bat_angle_deg: 60.0,
+            actual_attack_angle_deg: 20.5,
+            ..Default::default()
+        };
+        let center = evaluate_swing_contact_at_pitch(
+            &mut FixedRng::new(0.5),
+            &hitter,
+            BallLocation { x: 0.0, y: 0.0 },
+            &displacement,
+            clear,
+        );
+        assert_eq!(center.adjusted_contact_type, SwingContactType::SolidContact);
+        assert_eq!(center.offset_z_m, displacement.vertical_offset_m);
+
+        let low = evaluate_swing_contact_at_pitch(
+            &mut FixedRng::new(0.5),
+            &hitter,
+            BallLocation { x: 0.0, y: -2.15 },
+            &displacement,
+            clear,
+        );
+        assert_eq!(low.adjusted_contact_type, SwingContactType::SwungAndMiss);
+    }
 
     #[test]
     fn airborne_strength_and_axis_are_independent_on_planar_topspin() {

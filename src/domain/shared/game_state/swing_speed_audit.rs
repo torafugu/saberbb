@@ -4,7 +4,7 @@ use crate::domain::{
         batting_resolver::{
             ContactProtectionTrial, SwingContactResult, SwingContactType, SwingExecutionError,
             apply_contact_protection_trial, calculate_batted_ball_with_length_loss,
-            evaluate_swing_contact, replay_fence_flight,
+            evaluate_swing_contact_at_pitch, replay_fence_flight,
         },
         fielding_physics::CatchType,
         pitching_resolver::PitchDisplacement,
@@ -182,7 +182,13 @@ impl GameState {
         if correction_m != 0.0 {
             error.additional_z_m += correction_m;
         }
-        let contact = evaluate_swing_contact(rng.as_mut(), batter, displacement, &error);
+        let contact = evaluate_swing_contact_at_pitch(
+            rng.as_mut(),
+            batter,
+            pitch.actual_location,
+            displacement,
+            error,
+        );
         let (flight, exit_speed_retention) =
             if contact.adjusted_contact_type == SwingContactType::SwungAndMiss {
                 (None, None)

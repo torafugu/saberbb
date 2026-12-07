@@ -4,7 +4,7 @@ use crate::domain::{
         batting_resolver::{
             SwingContactType, SwingExecutionError, VERTICAL_COLLISION_RADIUS_M,
             calculate_batted_ball_with_metrics, calculate_trajectory,
-            calculate_vertical_contact_deflection, contact_normal_hla_deg, evaluate_swing_contact,
+            calculate_vertical_contact_deflection, contact_normal_hla_deg, evaluate_swing_contact_at_pitch,
             vertical_contact_ranges_at_x, vertical_offset_boundary_to_exceed_deflection,
             wrap_hla_deg,
         },
@@ -324,7 +324,13 @@ impl GameState {
                               retentions: &[u8]|
              -> Result<PopupZonePlay, GameError> {
                 let mut rng = self.rng.fork().ok_or(GameError::PairedContactRng)?;
-                let contact = evaluate_swing_contact(rng.as_mut(), batter, displacement, &error);
+                let contact = evaluate_swing_contact_at_pitch(
+                    rng.as_mut(),
+                    batter,
+                    pitch.actual_location,
+                    displacement,
+                    error,
+                );
                 let mut play = PopupZonePlay {
                     x_m: contact.offset_x_m,
                     z_m: contact.offset_z_m,
