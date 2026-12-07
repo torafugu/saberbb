@@ -371,6 +371,11 @@ struct Args {
     /// Isolate spatial and timing execution in four same-swing bat-control comparisons.
     #[arg(long, requires = "paired_bat_control_live", conflicts_with = "paired_bat_control_two_strike")]
     paired_bat_control_axes: bool,
+    /// Compress swing timing on the same pitches for correction, execution, and both.
+    #[arg(long, requires = "paired_bat_control_live", conflicts_with_all = [
+        "paired_bat_control_two_strike", "paired_bat_control_axes"
+    ])]
+    paired_swing_timing_compression: bool,
     /// Compare small execution changes on two-strike swings at outer, middle-to-high strikes.
     #[arg(long, requires_all = ["paired_bat_control_axes", "paired_bat_control_batter_id"])]
     paired_bat_control_outer_two_strike: bool,
@@ -2430,6 +2435,17 @@ mod tests {
         let live = args.into_iter().chain(["--paired-bat-control-live"]);
         assert!(Args::try_parse_from(live.clone()).unwrap().paired_bat_control_axes);
         assert!(Args::try_parse_from(live.chain(["--paired-bat-control-two-strike"])).is_err());
+    }
+
+    #[test]
+    fn swing_timing_compression_requires_live_replay_and_excludes_other_trials() {
+        let args = ["check", "--season", "2026", "--paired-bat-control", "--paired-swing-timing-compression"];
+        assert!(Args::try_parse_from(args).is_err());
+        let live = args.into_iter().chain(["--paired-bat-control-live"]);
+        assert!(Args::try_parse_from(live.clone()).unwrap().paired_swing_timing_compression);
+        for conflicting in ["--paired-bat-control-axes", "--paired-bat-control-two-strike"] {
+            assert!(Args::try_parse_from(live.clone().chain([conflicting])).is_err());
+        }
     }
 
     #[test]

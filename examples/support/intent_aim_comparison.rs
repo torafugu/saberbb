@@ -21,13 +21,14 @@ use saberbb::domain::{
         game::{BattingResult, GameResult},
         game_state::{
             DoubleFenceObservation, IntentAimOffsets, IntentAimPlay, IntentAimSwing,
-            LineDriveAttackTimingTrial, PitchBatTimingTrial, PitchTimingTrial, SwingReplay, with_attack_angle_audit,
+            LineDriveAttackTimingTrial, PitchBatTimingTrial, PitchTimingTrial, SwingReplay,
+            SwingTimingCompressionTrial, with_attack_angle_audit,
             BatControlAxesTrial, with_bat_control_audit, with_bat_control_axes_audit, with_contact_approach_audit,
             with_contact_first_speed_audit,
             with_contact_length_audit, with_downward_timing_height_audit, with_intent_aim_audit,
             with_intent_aim_trial, with_line_drive_attack_timing_audit,
             with_pitch_bat_timing_audit, with_pitch_timing_audit, with_predicted_contact_correction_audit,
-            with_two_strike_bat_control_correction_audit,
+            with_swing_timing_compression_audit, with_two_strike_bat_control_correction_audit,
         },
     },
     strategy::batting_strategy::{BattedBallIntent, BattingStrategySettings},
@@ -921,6 +922,23 @@ pub(super) fn run_bat_control(
             |fractions, run| with_two_strike_bat_control_correction_audit(fractions, run),
             simulate,
         )?
+    } else if args.paired_swing_timing_compression {
+        let scale = Some(0.50);
+        let trials = [(None, None), (scale, None), (None, scale), (scale, scale)]
+            .map(|(correction_scale, execution_scale)| SwingTimingCompressionTrial {
+                correction_scale,
+                execution_scale,
+            });
+        run_paired_attribute(
+            args,
+            games,
+            args.paired_bat_control_batter_id,
+            &trials,
+            "swing_timing_compression",
+            false,
+            |trials, run| with_swing_timing_compression_audit(trials, run),
+            simulate,
+        )?
     } else if args.paired_bat_control_axes {
         let delta = if args.paired_bat_control_outer_two_strike {
             -0.25
@@ -1300,7 +1318,9 @@ where
                     BattedBallIntent::ContactFirst => 1,
                     BattedBallIntent::LineDrive => 2,
                 };
-                let mut batter = ((attack_angle || args.paired_bat_control_two_strike) && batter_id.is_none())
+                let mut batter = (batter_id.is_none()
+                    && (attack_angle || args.paired_bat_control_two_strike
+                        || args.paired_swing_timing_compression))
                     .then(|| by_batter.entry(swing.batter_id).or_default());
                 for (index, play) in swing.plays.into_iter().enumerate() {
                     let batter = batter.as_deref_mut().map(|counts| &mut counts[index]);
@@ -1331,6 +1351,8 @@ where
         "Replay the selected batter's swings with two strikes at outer, middle-to-high strikes. Coordinates are batter-relative: 1/3 < x <= 1 and -1/3 <= y <= 1. Reduce position control or swing timing by 0.25 points, individually and together. Pitch, swing decision, intent, pregame history and starting RNG are shared. Transitions pair each trial ruling with its baseline ruling. Later pitches follow the baseline."
     } else if args.paired_bat_control_two_strike {
         "Replay the same two-strike swings, pitches, intent and starting RNG state. Each arm changes only the part of pitch-displacement correction above 50%. The live baseline determines later pitches."
+    } else if args.paired_swing_timing_compression {
+        "Replay the same swings with zero-centered asinh compression of swing_timing for pitch timing correction, swing execution timing jitter, or both. Null scales use the live rating. Each arm shares pitch, swing decision, intent, and starting RNG state. The live game determines later pitches."
     } else if args.paired_bat_control_axes {
         "Replay the same swings with swing_timing reduced by one point, bat_control reduced by one point, or both. Timing changes displacement correction and execution noise in time. Spatial execution changes horizontal and vertical correction, execution noise, and bat angle. The pitch prediction, swing decision, intent, and continuing game follow the live baseline. Contact geometry is recomputed, so timing can still change where the ball meets the bat."
     } else if args.line_drive_attack_timing {
@@ -1346,7 +1368,9 @@ where
         "pooled": report(&pooled),
         "reports": reports,
     });
-    if args.paired_bat_control_two_strike && batter_id.is_none() {
+    if (args.paired_bat_control_two_strike || args.paired_swing_timing_compression)
+        && batter_id.is_none()
+    {
         output["by_batter"] = json!(by_batter.iter().map(|(&id, counts)| {
             json!({"batter_id": id, "arms": report(counts)})
         }).collect::<Vec<_>>());

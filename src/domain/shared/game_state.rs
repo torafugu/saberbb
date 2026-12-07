@@ -93,11 +93,12 @@ mod intent_aim_audit;
 pub use intent_aim_audit::{
     BatControlAxesTrial, with_bat_control_axes_audit,
     BattingEyeTimingReplay, IntentAimOffsets, IntentAimPlay, IntentAimSwing, LineDriveAttackTimingTrial,
-    PitchBatTimingTrial, PitchTimingTrial, TwoStrikePitch, with_attack_angle_audit, with_bat_control_audit,
+    PitchBatTimingTrial, PitchTimingTrial, SwingTimingCompressionTrial, TwoStrikePitch,
+    with_attack_angle_audit, with_bat_control_audit,
     with_contact_approach_audit, with_contact_first_speed_audit, with_contact_length_audit,
     with_downward_timing_height_audit, with_intent_aim_audit, with_line_drive_attack_timing_audit,
     with_pitch_bat_timing_audit, with_pitch_timing_audit, with_predicted_contact_correction_audit,
-    with_two_strike_bat_control_correction_audit,
+    with_swing_timing_compression_audit, with_two_strike_bat_control_correction_audit,
 };
 mod batter_ability_audit;
 pub use batter_ability_audit::{BatterAbilityPitch, BatterAbilityReplay, with_batter_ability_audit};

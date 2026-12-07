@@ -17,6 +17,7 @@ use crate::domain::{
         swing_prediction::collect_input,
     },
     strategy::batting_strategy::BattedBallIntent,
+    util::compress_centered_ability,
 };
 use serde::Serialize;
 use std::cell::{Cell, RefCell};
@@ -87,6 +88,7 @@ enum Trial {
     ContactFirstSpeed(f64),
     LengthLoss(f64),
     BatControl(BatControlAxesTrial),
+    SwingTimingCompression(SwingTimingCompressionTrial),
     PitchTiming(Option<PitchTimingTrial>),
     TwoStrikeBatControlCorrection(f64),
     AttackAngle(f64),
@@ -100,6 +102,12 @@ enum Trial {
 pub struct BatControlAxesTrial {
     pub spatial_delta: f64,
     pub timing_delta: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct SwingTimingCompressionTrial {
+    pub correction_scale: Option<f64>,
+    pub execution_scale: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -126,6 +134,7 @@ struct ReplayInputs {
     vertical_bat_control_delta: f64,
     bat_control_delta: f64,
     bat_control_timing_delta: f64,
+    swing_timing_compression: SwingTimingCompressionTrial,
     timing_offset_override_sec: Option<f64>,
     two_strike_bat_control_retention: Option<f64>,
     downward_timing_height_scale: f64,
@@ -143,6 +152,7 @@ impl Trial {
             vertical_bat_control_delta: 0.0,
             bat_control_delta: 0.0,
             bat_control_timing_delta: 0.0,
+            swing_timing_compression: SwingTimingCompressionTrial::default(),
             timing_offset_override_sec: None,
             two_strike_bat_control_retention: None,
             downward_timing_height_scale: 1.0,
@@ -165,6 +175,7 @@ impl Trial {
                 inputs.bat_control_delta = trial.spatial_delta;
                 inputs.bat_control_timing_delta = trial.timing_delta;
             }
+            Self::SwingTimingCompression(trial) => inputs.swing_timing_compression = trial,
             Self::PitchTiming(_) => {}
             Self::TwoStrikeBatControlCorrection(retained) => {
                 inputs.two_strike_bat_control_retention = Some(retained);
@@ -399,6 +410,18 @@ pub fn with_bat_control_axes_audit<T>(
     run: impl FnOnce() -> T,
 ) -> (T, Vec<IntentAimSwing>) {
     with_trials(trials.iter().copied().map(Trial::BatControl).collect(), false, run)
+}
+
+/// Replay the timing correction and timing jitter with independent rating compression.
+pub fn with_swing_timing_compression_audit<T>(
+    trials: &[SwingTimingCompressionTrial],
+    run: impl FnOnce() -> T,
+) -> (T, Vec<IntentAimSwing>) {
+    with_trials(
+        trials.iter().copied().map(Trial::SwingTimingCompression).collect(),
+        false,
+        run,
+    )
 }
 
 /// Replay the same swings with alternate pitch timing estimates.
@@ -693,6 +716,19 @@ impl GameState {
                             geometry.with_rescaled_offsets(*swing_error, batter, &trial_batter),
                         )
                     };
+                let compressed_batter = |scale| BatterInfo {
+                    swing_timing: Some(compress_centered_ability(batter.swing_timing(), scale)),
+                    ..*batter
+                };
+                if let Some(scale) = inputs.swing_timing_compression.correction_scale {
+                    displacement.timing_offset_sec =
+                        adapt(raw_displacement, &compressed_batter(scale)).timing_offset_sec;
+                }
+                if let Some(scale) = inputs.swing_timing_compression.execution_scale {
+                    error.additional_timing_sec = swing_error
+                        .with_rescaled_offsets(*swing_error, batter, &compressed_batter(scale))
+                        .additional_timing_sec;
+                }
                 if let Some(retained) = inputs.two_strike_bat_control_retention {
                     displacement = with_two_strike_bat_control_correction_trial(retained, || {
                         adapt(raw_displacement, batter)
