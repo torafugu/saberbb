@@ -725,9 +725,8 @@ impl GameState {
                         adapt(raw_displacement, &compressed_batter(scale)).timing_offset_sec;
                 }
                 if let Some(scale) = inputs.swing_timing_compression.execution_scale {
-                    error.additional_timing_sec = swing_error
-                        .with_rescaled_offsets(*swing_error, batter, &compressed_batter(scale))
-                        .additional_timing_sec;
+                    error.additional_timing_sec =
+                        swing_error.timing_offset_with_compression(batter.swing_timing(), scale);
                 }
                 if let Some(retained) = inputs.two_strike_bat_control_retention {
                     displacement = with_two_strike_bat_control_correction_trial(retained, || {

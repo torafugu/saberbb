@@ -12,7 +12,7 @@ use crate::domain::shared::player::{BatterInfo, PitchType, PitcherInfo};
 use crate::domain::shared::stadium::Stadium;
 use crate::domain::strategy::batting_strategy::SwingExecution;
 use crate::domain::strategy::pitching_strategy::{TargetZone, TargetZoneSimilarity};
-use crate::domain::util::{GRAVITY, PolarPosition, sigmoid};
+use crate::domain::util::{GRAVITY, PolarPosition, compress_centered_ability, sigmoid};
 
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
@@ -421,6 +421,8 @@ pub enum SwingExecutionModel {
 thread_local! {
     static SWING_EXECUTION_MODEL: std::cell::Cell<SwingExecutionModel> =
         const { std::cell::Cell::new(SwingExecutionModel::Legacy) };
+    static SWING_TIMING_EXECUTION_COMPRESSION_SCALE: std::cell::Cell<Option<f64>> =
+        const { std::cell::Cell::new(None) };
     static FAST_SWING_MAX_ERROR_SCALE: std::cell::Cell<f64> =
         const { std::cell::Cell::new(1.0) };
     static COLLISION_POWER_TRIAL: std::cell::Cell<Option<(f64, f64)>> =
@@ -471,6 +473,26 @@ pub fn with_swing_execution_model<T>(model: SwingExecutionModel, run: impl FnOnc
     run()
 }
 
+/// Set the rating compression used by the stochastic timing error for this game.
+pub(crate) fn with_swing_timing_execution_compression<T>(
+    scale: Option<f64>,
+    run: impl FnOnce() -> T,
+) -> T {
+    struct Restore(Option<f64>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SWING_TIMING_EXECUTION_COMPRESSION_SCALE.set(self.0);
+        }
+    }
+    let _restore = Restore(SWING_TIMING_EXECUTION_COMPRESSION_SCALE.replace(scale));
+    run()
+}
+
+fn timing_execution_scale(rating: f64, compression_scale: Option<f64>) -> f64 {
+    let rating = compression_scale.map_or(rating, |scale| compress_centered_ability(rating, scale));
+    swing_execution_scale(rating)
+}
+
 fn swing_execution_scale(ability: f64) -> f64 {
     let residual = 1.0 - sigmoid(ability - BAT_CONTROL_CORRECTION_MIDPOINT);
     // Keep an execution floor even when the batter can correct most prediction errors.
@@ -497,12 +519,19 @@ impl SwingExecutionError {
     ) -> Self {
         let ratio =
             swing_execution_scale(trial.bat_control) / swing_execution_scale(original.bat_control);
-        let timing_ratio =
-            swing_execution_scale(trial.swing_timing()) / swing_execution_scale(original.swing_timing());
+        let scale = SWING_TIMING_EXECUTION_COMPRESSION_SCALE.get();
+        let timing_ratio = timing_execution_scale(trial.swing_timing(), scale)
+            / timing_execution_scale(original.swing_timing(), scale);
         self.additional_timing_sec = source.additional_timing_sec * timing_ratio;
         self.additional_x_m = source.additional_x_m * ratio;
         self.additional_z_m = source.additional_z_m * ratio;
         self
+    }
+
+    pub(crate) fn timing_offset_with_compression(self, rating: f64, scale: f64) -> f64 {
+        let live_scale = SWING_TIMING_EXECUTION_COMPRESSION_SCALE.get();
+        self.additional_timing_sec * (timing_execution_scale(rating, Some(scale))
+            / timing_execution_scale(rating, live_scale))
     }
 }
 
@@ -555,7 +584,10 @@ pub fn calculate_swing_execution_error(
         1.0
     };
     let mut spatial_scale = swing_execution_scale(batter.bat_control) * width;
-    let mut timing_scale = swing_execution_scale(batter.swing_timing()) * width;
+    let mut timing_scale = timing_execution_scale(
+        batter.swing_timing(),
+        SWING_TIMING_EXECUTION_COMPRESSION_SCALE.get(),
+    ) * width;
     let max_fast_scale = FAST_SWING_MAX_ERROR_SCALE.get();
     if max_fast_scale != 1.0 {
         let fraction = ((batter.swing_speed - FAST_SWING_ERROR_START_MS)
@@ -2148,6 +2180,47 @@ mod tests {
                 assert!((half.swing_term_ms - midpoint).abs() < 1e-12);
                 assert_eq!(terms(power).exit_speed_ms(), baseline.exit_speed_ms());
             }
+        }
+    }
+
+    #[test]
+    fn swing_timing_compression_matches_the_paired_execution_trial() {
+        use crate::domain::random_provider::RealRng;
+
+        let hitter = BatterInfo {
+            swing_timing: Some(1.98),
+            ..batter(RL::Right)
+        };
+        let location = BallLocation { x: 0.4, y: -0.3 };
+        for model in [SwingExecutionModel::Gaussian, SwingExecutionModel::Mixture] {
+            with_swing_execution_model(model, || {
+                let mut baseline_rng = RealRng::from_seed(42);
+                let mut trial_rng = RealRng::from_seed(42);
+                let baseline = calculate_swing_execution_error(&mut baseline_rng, &hitter, &location);
+                let expected = baseline.timing_offset_with_compression(hitter.swing_timing(), 0.5);
+                let trial = with_swing_timing_execution_compression(Some(0.5), || {
+                    let trial = calculate_swing_execution_error(&mut trial_rng, &hitter, &location);
+                    assert_eq!(
+                        trial.timing_offset_with_compression(hitter.swing_timing(), 0.5),
+                        trial.additional_timing_sec
+                    );
+                    trial
+                });
+                assert!(trial.additional_timing_sec.abs() > baseline.additional_timing_sec.abs());
+                assert!((trial.additional_timing_sec - expected).abs() < 1e-12);
+                assert_eq!(
+                    SwingExecutionError {
+                        additional_timing_sec: baseline.additional_timing_sec,
+                        ..trial
+                    },
+                    baseline
+                );
+                assert_eq!(baseline_rng.random(), trial_rng.random());
+                assert_eq!(
+                    calculate_swing_execution_error(&mut RealRng::from_seed(42), &hitter, &location),
+                    baseline
+                );
+            });
         }
     }
 

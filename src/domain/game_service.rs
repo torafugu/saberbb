@@ -8,7 +8,7 @@ use crate::domain::random_provider::RandomProvider;
 use crate::domain::resolver::batting_calibration::with_calibrated_batting;
 use crate::domain::resolver::batting_resolver::{
     SwingExecutionModel, with_scheduled_bat_control_correction,
-    with_scheduled_bat_transfer, with_swing_execution_model,
+    with_scheduled_bat_transfer, with_swing_execution_model, with_swing_timing_execution_compression,
 };
 use crate::domain::resolver::fielding_resolver::with_scheduled_outfield_air_direction;
 use crate::domain::resolver::pitching_resolver::PitchLocationSettings;
@@ -178,6 +178,7 @@ impl ScheduledGameSimulation {
                 record_contact_states,
                 Some(&lineup_source),
                 self.execution_model,
+                settings.swing_timing_execution_compression_scale,
                 self.pitch_location_settings,
                 settings.pitch_execution_fatigue,
                 settings.pitch_border_1_2,
@@ -357,6 +358,7 @@ pub fn simulate_game_with_pregame(
         record_contact_states,
         lineup_source,
         settings.swing_execution_model()?,
+        settings.swing_timing_execution_compression_scale,
         PitchLocationSettings::default(),
         false,
         false,
@@ -378,6 +380,7 @@ fn simulate_staffed_game(
     record_contact_states: bool,
     lineup_source: Option<&GameSchedule>,
     execution_model: SwingExecutionModel,
+    swing_timing_execution_compression_scale: Option<f64>,
     pitch_location_settings: PitchLocationSettings,
     execution_fatigue: bool,
     pitch_border_1_2: bool,
@@ -450,7 +453,9 @@ fn simulate_staffed_game(
         })
     };
     with_scheduled_bat_control_correction(bat_control_correction_retentions, || {
-        with_calibrated_batting(run)
+        with_swing_timing_execution_compression(swing_timing_execution_compression_scale, || {
+            with_calibrated_batting(run)
+        })
     })
 }
 
