@@ -395,6 +395,9 @@ struct Args {
     /// Sweep small observation-noise floors on the same scheduled swings.
     #[arg(long, requires = "paired_batting_eye_timing")]
     pitch_timing_noise_floor_sweep: bool,
+    /// Compare zero-centered batting-eye compression on the same scheduled swings.
+    #[arg(long, requires = "paired_batting_eye_timing", conflicts_with = "pitch_timing_noise_floor_sweep")]
+    batting_eye_compression_sweep: bool,
     /// Replay full regular-season games with observation-noise floors at 0, 18.9 and 23.1 mm.
     #[arg(long)]
     pitch_timing_noise_floor_comparison: bool,
@@ -1622,6 +1625,8 @@ fn run(args: Args) -> Result<()> {
     } else if args.paired_batting_eye_timing {
         let key = if args.pitch_timing_noise_floor_sweep {
             "paired_pitch_timing_noise_floor"
+        } else if args.batting_eye_compression_sweep {
+            "paired_batting_eye_compression"
         } else {
             "paired_batting_eye_timing"
         };
@@ -2216,8 +2221,12 @@ mod tests {
         let flags = ["check", "--season", "2026", "--paired-batting-eye-timing"];
         assert!(Args::try_parse_from(flags).unwrap().paired_batting_eye_timing);
         let sweep = "--pitch-timing-noise-floor-sweep";
+        let compression = "--batting-eye-compression-sweep";
         assert!(Args::try_parse_from(["check", "--season", "2026", sweep]).is_err());
+        assert!(Args::try_parse_from(["check", "--season", "2026", compression]).is_err());
         assert!(Args::try_parse_from(flags.into_iter().chain([sweep])).unwrap().pitch_timing_noise_floor_sweep);
+        assert!(Args::try_parse_from(flags.into_iter().chain([compression])).unwrap().batting_eye_compression_sweep);
+        assert!(Args::try_parse_from(flags.into_iter().chain([sweep, compression])).is_err());
         assert!(Args::try_parse_from(flags.into_iter().chain(["--paired-bat-control"])).is_err());
         assert!(Args::try_parse_from(flags.into_iter().chain(["--legacy-flight-drag"])).is_err());
     }

@@ -1767,6 +1767,13 @@ impl GameState {
             let mut rng = self.rng.fork().ok_or(GameError::PairedContactRng)?;
             let (eye, observation) = match trial {
                 PitchTimingTrial::MedianEye(eye) => (eye, observation),
+                PitchTimingTrial::CenteredEye { scale, rating_offset } => (
+                    crate::domain::util::compress_centered_ability(
+                        batter.batting_eye - rating_offset,
+                        scale,
+                    ) + rating_offset,
+                    observation,
+                ),
                 PitchTimingTrial::ObservationNoiseFloorM(floor) => (
                     batter.batting_eye,
                     PitchTimingObservation { position_noise_floor_m: floor, ..observation },
