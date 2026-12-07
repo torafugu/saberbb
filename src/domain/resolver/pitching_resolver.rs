@@ -6,7 +6,7 @@ use crate::domain::shared::pitcher_fatigue::PitchExecutionFatigue;
 use crate::domain::shared::player::{CatcherInfo, PitchType, PitcherInfo, RL};
 use crate::domain::strategy::pitching_strategy::{PitchCall, default_location_distribution};
 use crate::domain::util::GRAVITY;
-use crate::domain::util::sigmoid;
+use crate::domain::util::{compress_centered_ability, sigmoid};
 use crate::error::AppError;
 use serde::{Deserialize, Serialize};
 
@@ -29,10 +29,23 @@ const TRACKING_START_SEC: f64 = 0.020;
 const TRACKING_ADJUSTMENT_LEAD_SEC: f64 = 0.100;
 const REFERENCE_PITCH_SPIN_RPM: f64 = 2300.0;
 
+#[derive(Clone, Copy)]
+pub(crate) struct PitchTimingEyeCompression {
+    pub(crate) scale: f64,
+    pub(crate) rating_offset: f64,
+}
+
+impl PitchTimingEyeCompression {
+    pub(crate) fn apply(self, batting_eye: f64) -> f64 {
+        compress_centered_ability(batting_eye - self.rating_offset, self.scale) + self.rating_offset
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct PitchTimingObservation {
     pub(crate) enabled: bool,
     pub(crate) track_break: bool,
+    pub(crate) batting_eye_override: Option<f64>,
     pub(crate) position_noise_floor_m: f64,
     pub(crate) pitch_familiarity: f64,
 }
@@ -48,6 +61,7 @@ impl PitchTimingObservation {
         Self {
             enabled,
             track_break: true,
+            batting_eye_override: None,
             position_noise_floor_m: OBSERVATION_NOISE_FLOOR_M.get(),
             pitch_familiarity: 0.0,
         }
@@ -415,7 +429,7 @@ pub(crate) fn calculate_pitch_offset_with_timing(
         rng,
         pitched_ball,
         expected_ball,
-        batting_eye,
+        observation.batting_eye_override.unwrap_or(batting_eye),
         base_four_seam_speed,
         observation,
     ) + location_bias.timing_bias_sec;
@@ -1560,6 +1574,49 @@ mod tests {
 
         actual.flight_time = TIMING_OBSERVATION_TIMES_SEC[1];
         assert!(observed_pitch_timing_offset(&actual, &expected, 0.0, [0.0; 2], 0.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn compressed_batting_eye_changes_only_pitch_timing() {
+        let expected = pitched_ball(40.0, 2300.0, 0.0, 1.0, 0.0, 17.0, 0.0);
+        let mut actual = pitched_ball(35.0, 1800.0, 30.0, 1.0, 0.0, 17.0, 0.0);
+        actual.flight_time = calculate_flight_time(actual.speed, actual.release_point.y);
+        let matchup = MatchupContext { throw_side: RL::Right, batting_side: RL::Right };
+        let bias = calculate_location_bias(actual.actual_location);
+        let eye = 2.1 - 0.25;
+        let timing_eye = PitchTimingEyeCompression { scale: 0.5, rating_offset: -0.25 }.apply(eye);
+        assert_near(timing_eye, 0.5 * 4.2_f64.asinh() - 0.25);
+
+        for observe in [false, true] {
+            let calculate = |eye, batting_eye_override| {
+                let mut rng = RealRng::from_seed(17);
+                let offset = calculate_pitch_offset_with_timing(
+                    &mut rng,
+                    &actual,
+                    &expected,
+                    &matchup,
+                    &bias,
+                    eye,
+                    TEST_BASE_FOUR_SEAM_SPEED,
+                    PitchTimingObservation {
+                        batting_eye_override,
+                        pitch_familiarity: 0.15,
+                        ..PitchTimingObservation::for_game(observe)
+                    },
+                );
+                (offset, rng.random())
+            };
+            let (baseline, baseline_rng) = calculate(eye, None);
+            let (compressed, compressed_rng) = calculate(eye, Some(timing_eye));
+            let (lower_eye, _) = calculate(timing_eye, None);
+            assert_ne!(compressed.timing_offset_sec, baseline.timing_offset_sec);
+            assert_eq!(compressed.timing_offset_sec, lower_eye.timing_offset_sec);
+            assert_eq!(
+                compressed,
+                PitchDisplacement { timing_offset_sec: compressed.timing_offset_sec, ..baseline }
+            );
+            assert_eq!(compressed_rng, baseline_rng);
+        }
     }
 
     #[test]

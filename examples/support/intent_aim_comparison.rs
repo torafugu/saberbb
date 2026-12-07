@@ -1178,7 +1178,7 @@ pub(super) fn run_batting_eye_timing(
     }
     ensure!(!by_batter.is_empty(), "no live swings for batting-eye timing");
     let intervention = if floor_sweep {
-        "Each trial replaces the live floor and limits how low the batter-specific position uncertainty can go. The floor applies to both simulated position error and the estimator's assumed uncertainty. The batting-eye rating and the legacy timing fallback use their normal values."
+        "Each trial replaces the live floor and limits how low the batter-specific position uncertainty can go. The floor applies to both simulated position error and the estimator's assumed uncertainty. Each trial keeps the configured batting-eye timing rating and the legacy timing fallback."
     } else if compression_sweep {
         "Each trial applies scale * asinh(roster batting eye / scale) before adding the usual rating offset. The compressed rating is used only in pitch timing. Spatial tracking and the observation noise floor use their normal settings."
     } else {
@@ -1190,8 +1190,13 @@ pub(super) fn run_batting_eye_timing(
             live_floor_mm.map(|floor| (pitch_timing_observation_sigma_m(rating) * 1000.0).max(floor))
         };
         if floor_sweep || compression_sweep {
+            let timing_eye = simulation.settings().batting_eye_timing_compression_scale
+                .map_or(*eye, |scale| {
+                    compress_centered_ability(*eye - rating_offset, scale) + rating_offset
+                });
+            row["live_timing_batting_eye"] = json!(timing_eye);
             row["live_observation_sigma_mm"] = json!(
-                observation_sigma_without_familiarity_mm(*eye)
+                observation_sigma_without_familiarity_mm(timing_eye)
             );
         }
         if compression_sweep {

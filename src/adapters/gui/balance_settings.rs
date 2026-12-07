@@ -99,6 +99,12 @@ const BATTING: &[Field] = &[
         kind: Toggle,
     },
     Field {
+        key: "batting_eye_timing_compression_scale",
+        ja: "投球到達時刻の推定に使う選球眼の圧縮尺度（空欄で無効）",
+        en: "Pitch timing batting-eye compression scale (blank to disable)",
+        kind: OptionalNumber,
+    },
+    Field {
         key: "swing_speed_bonus_ms",
         ja: "スイング速度の加算（m/s）",
         en: "Swing speed bonus (m/s)",
@@ -340,6 +346,7 @@ mod tests {
         let settings = SimulationConfig {
             batter_pitch_adaptation: PitchAdaptationMode::Familiarity,
             swing_timing_execution_compression_scale: Some(0.5),
+            batting_eye_timing_compression_scale: Some(0.5),
             scheduled_game_seed: Some(u64::MAX),
             ..Default::default()
         };

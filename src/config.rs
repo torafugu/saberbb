@@ -114,6 +114,7 @@ pub struct SimulationConfig {
     pub swing_execution: String,
     pub swing_timing_execution_compression_scale: Option<f64>,
     pub observe_pitch_timing: bool,
+    pub batting_eye_timing_compression_scale: Option<f64>,
     pub batter_pitch_adaptation: PitchAdaptationMode,
     pub bat_control_upper_spatial_retention: f64,
     pub bat_control_upper_timing_retention: f64,
@@ -143,6 +144,7 @@ impl Default for SimulationConfig {
             swing_execution: "mixture".into(),
             swing_timing_execution_compression_scale: None,
             observe_pitch_timing: true,
+            batting_eye_timing_compression_scale: None,
             batter_pitch_adaptation: PitchAdaptationMode::Off,
             bat_control_upper_spatial_retention: SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION,
             bat_control_upper_timing_retention: SCHEDULED_TIMING_BAT_CONTROL_RETENTION,
@@ -192,6 +194,15 @@ impl SimulationConfig {
         Ok([spatial, timing])
     }
 
+    pub(crate) fn batting_eye_timing_compression_scale(&self) -> anyhow::Result<Option<f64>> {
+        let scale = self.batting_eye_timing_compression_scale;
+        ensure!(
+            scale.is_none_or(|scale| scale.is_finite() && scale > 0.0),
+            "simulation.batting_eye_timing_compression_scale must be finite and positive"
+        );
+        Ok(scale)
+    }
+
     pub(crate) fn validate_collision_settings(&self) -> anyhow::Result<()> {
         ensure!(
             self.bat_transfer_scale > 0.0 && self.bat_transfer_scale <= 1.0,
@@ -203,6 +214,7 @@ impl SimulationConfig {
     pub(crate) fn validate(&self) -> anyhow::Result<()> {
         self.swing_execution_model()?;
         self.validate_collision_settings()?;
+        self.batting_eye_timing_compression_scale()?;
         self.bat_control_correction_retentions()?;
         ensure!(
             self.swing_speed_bonus_ms.is_finite() && self.swing_speed_bonus_ms >= 0.0,
@@ -296,10 +308,11 @@ mod tests {
 
     #[test]
     fn simulation_overrides_survive_serialization() {
-        let config = read("language = 'ja-JP'\n[simulation]\ncatcher_blocking = false\nobserve_pitch_timing = false\ncollision_power_retained_fraction = 0.375\nbat_transfer_scale = 0.99\nbat_control_upper_spatial_retention = 0.5\nbat_control_upper_timing_retention = 1.0\nswing_execution = 'gaussian'\nswing_timing_execution_compression_scale = 0.5\npitch_control_cap = 1.5\nscheduled_game_seed = 42").unwrap();
+        let config = read("language = 'ja-JP'\n[simulation]\ncatcher_blocking = false\nobserve_pitch_timing = false\nbatting_eye_timing_compression_scale = 0.5\ncollision_power_retained_fraction = 0.375\nbat_transfer_scale = 0.99\nbat_control_upper_spatial_retention = 0.5\nbat_control_upper_timing_retention = 1.0\nswing_execution = 'gaussian'\nswing_timing_execution_compression_scale = 0.5\npitch_control_cap = 1.5\nscheduled_game_seed = 42").unwrap();
         let settings = config.legacy_simulation().unwrap();
         assert!(!settings.catcher_blocking);
         assert!(!settings.observe_pitch_timing);
+        assert_eq!(settings.batting_eye_timing_compression_scale, Some(0.5));
         assert!(
             serde_json::to_value(&settings)
                 .unwrap()
@@ -339,6 +352,10 @@ mod tests {
             "swing_timing_execution_compression_scale = -0.5",
             "swing_timing_execution_compression_scale = inf",
             "swing_timing_execution_compression_scale = nan",
+            "batting_eye_timing_compression_scale = 0.0",
+            "batting_eye_timing_compression_scale = -0.5",
+            "batting_eye_timing_compression_scale = inf",
+            "batting_eye_timing_compression_scale = nan",
             "catcher_blocking = 1",
             "swing_speed_bonus_ms = -1.0",
             "swing_speed_bonus_ms = inf",
