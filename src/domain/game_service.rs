@@ -11,7 +11,7 @@ use crate::domain::resolver::batting_resolver::{
     with_scheduled_bat_transfer, with_swing_execution_model, with_swing_timing_execution_compression,
 };
 use crate::domain::resolver::fielding_resolver::with_scheduled_outfield_air_direction;
-use crate::domain::resolver::pitching_resolver::PitchLocationSettings;
+use crate::domain::resolver::pitching_resolver::{PitchLocationSettings, PitchTimingEyeCompression};
 use crate::domain::seeded_diagnostic::derived_seed;
 use crate::domain::shared::game::{GameResult, GameSchedule, TB};
 use crate::domain::shared::player::Position;
@@ -76,6 +76,7 @@ pub struct ScheduledGameSimulation {
     execution_model: SwingExecutionModel,
     pitch_location_settings: PitchLocationSettings,
     edge_scale: PitchAroundZeroTwoEdgeScale,
+    pitch_timing_eye_compression: Option<PitchTimingEyeCompression>,
     bat_control_correction_retentions: [f64; 2],
 }
 
@@ -83,6 +84,11 @@ impl ScheduledGameSimulation {
     pub fn new(settings: SimulationConfig) -> Result<Self> {
         let execution_model = settings.swing_execution_model()?;
         settings.validate_collision_settings()?;
+        let pitch_timing_eye_compression = settings.batting_eye_timing_compression_scale()?
+            .map(|scale| PitchTimingEyeCompression {
+                scale,
+                rating_offset: -GAME_BATTING_EYE_REDUCTION,
+            });
         let bat_control_correction_retentions = settings.bat_control_correction_retentions()?;
         let pitch_location_error_floor = settings.pitch_location_error_floor;
         let pitch_location_irreducible_error = settings.pitch_location_irreducible_error;
@@ -102,6 +108,7 @@ impl ScheduledGameSimulation {
             execution_model,
             pitch_location_settings,
             edge_scale,
+            pitch_timing_eye_compression,
             bat_control_correction_retentions,
         })
     }
@@ -185,6 +192,7 @@ impl ScheduledGameSimulation {
                 settings.pitch_third_base_risk_weight,
                 settings.catcher_blocking,
                 settings.observe_pitch_timing,
+                self.pitch_timing_eye_compression,
                 settings.batter_pitch_adaptation,
                 self.bat_control_correction_retentions,
             )
@@ -365,6 +373,8 @@ pub fn simulate_game_with_pregame(
         0.0,
         false,
         settings.observe_pitch_timing,
+        settings.batting_eye_timing_compression_scale()?
+            .map(|scale| PitchTimingEyeCompression { scale, rating_offset: 0.0 }),
         settings.batter_pitch_adaptation,
         settings.bat_control_correction_retentions()?,
     )
@@ -387,6 +397,7 @@ fn simulate_staffed_game(
     third_base_pitch_risk_weight: f64,
     catcher_blocking: bool,
     observe_pitch_timing: bool,
+    pitch_timing_eye_compression: Option<PitchTimingEyeCompression>,
     batter_pitch_adaptation: PitchAdaptationMode,
     bat_control_correction_retentions: [f64; 2],
 ) -> Result<GameResult> {
@@ -407,6 +418,7 @@ fn simulate_staffed_game(
     state.third_base_pitch_risk_weight = third_base_pitch_risk_weight;
     state.catcher_blocking = catcher_blocking;
     state.observe_pitch_timing = observe_pitch_timing;
+    state.pitch_timing_eye_compression = pitch_timing_eye_compression;
     state.batter_pitch_adaptation = batter_pitch_adaptation;
     if lineup_source.is_some() {
         ensure!(

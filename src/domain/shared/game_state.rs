@@ -21,7 +21,8 @@ use crate::domain::resolver::fielding_resolver::{
 };
 use crate::domain::resolver::fielding_timing::DefenseTimeCalculator;
 use crate::domain::resolver::pitching_resolver::{
-    MatchupContext, PitchDisplacement, PitchLocationSettings, PitchTimingObservation,
+    MatchupContext, PitchDisplacement, PitchLocationSettings, PitchTimingEyeCompression,
+    PitchTimingObservation,
     calculate_ball_movement, calculate_hanging_pitch_effect,
     calculate_location_bias, calculate_pitch_offset_with_timing, create_expected_pitch,
     create_pitch_for_call_with_execution, low_pitch_block_probability,
@@ -643,6 +644,7 @@ pub struct GameState {
     pub(crate) third_base_pitch_risk_weight: f64,
     pub(crate) catcher_blocking: bool,
     pub(crate) observe_pitch_timing: bool,
+    pub(crate) pitch_timing_eye_compression: Option<PitchTimingEyeCompression>,
     pub(crate) batter_pitch_adaptation: PitchAdaptationMode,
     batter_pitch_history: HashMap<(i64, i64), BatterPitchHistory>,
     pub away_manager:Option<super::batting_personnel::Manager>,
@@ -709,6 +711,7 @@ impl GameState {
             third_base_pitch_risk_weight: 0.0,
             catcher_blocking: false,
             observe_pitch_timing: false,
+            pitch_timing_eye_compression: None,
             batter_pitch_adaptation: PitchAdaptationMode::Off,
             batter_pitch_history: HashMap::new(),
             away_manager:game_schedule.away_team.manager.clone(),home_manager:game_schedule.home_team.manager.clone(),
@@ -1760,25 +1763,29 @@ impl GameState {
         let location_bias = calculate_location_bias(pitched_ball.actual_location);
 
         let observation = PitchTimingObservation {
+            batting_eye_override: self.pitch_timing_eye_compression
+                .map(|compression| compression.apply(batter.batting_eye)),
             pitch_familiarity,
             ..PitchTimingObservation::for_game(self.observe_pitch_timing)
         };
         // Fork before either timing draw to reuse the same observation-noise samples.
         let trial_timings = intent_aim_audit::replay_pitch_timing(|trial| {
             let mut rng = self.rng.fork().ok_or(GameError::PairedContactRng)?;
-            let (eye, observation) = match trial {
-                PitchTimingTrial::MedianEye(eye) => (eye, observation),
-                PitchTimingTrial::CenteredEye { scale, rating_offset } => (
-                    crate::domain::util::compress_centered_ability(
-                        batter.batting_eye - rating_offset,
-                        scale,
-                    ) + rating_offset,
-                    observation,
-                ),
-                PitchTimingTrial::ObservationNoiseFloorM(floor) => (
-                    batter.batting_eye,
-                    PitchTimingObservation { position_noise_floor_m: floor, ..observation },
-                ),
+            let observation = match trial {
+                PitchTimingTrial::MedianEye(eye) => PitchTimingObservation {
+                    batting_eye_override: Some(eye),
+                    ..observation
+                },
+                PitchTimingTrial::CenteredEye { scale, rating_offset } => PitchTimingObservation {
+                    batting_eye_override: Some(
+                        PitchTimingEyeCompression { scale, rating_offset }.apply(batter.batting_eye)
+                    ),
+                    ..observation
+                },
+                PitchTimingTrial::ObservationNoiseFloorM(floor) => PitchTimingObservation {
+                    position_noise_floor_m: floor,
+                    ..observation
+                },
             };
             Ok(calculate_pitch_offset_with_timing(
                 rng.as_mut(),
@@ -1786,7 +1793,7 @@ impl GameState {
                 &expected_ball,
                 &matchup,
                 &location_bias,
-                eye,
+                batter.batting_eye,
                 self.base_four_seam_speed,
                 observation,
             ).timing_offset_sec)

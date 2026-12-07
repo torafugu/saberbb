@@ -256,6 +256,7 @@ impl GameState {
             third_base_pitch_risk_weight: self.third_base_pitch_risk_weight,
             catcher_blocking: self.catcher_blocking,
             observe_pitch_timing: self.observe_pitch_timing,
+            pitch_timing_eye_compression: self.pitch_timing_eye_compression,
             batter_pitch_adaptation: self.batter_pitch_adaptation,
             batter_pitch_history: self.batter_pitch_history.clone(),
             record_contact_states: false,
