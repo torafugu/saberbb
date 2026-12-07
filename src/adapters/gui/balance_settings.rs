@@ -105,12 +105,6 @@ const BATTING: &[Field] = &[
         kind: Number,
     },
     Field {
-        key: "collision_power_retained_fraction",
-        ja: "打球衝突時のパワー差の残存割合",
-        en: "Collision power difference retained",
-        kind: Number,
-    },
-    Field {
         key: "bat_transfer_scale",
         ja: "打球へのバット速度寄与の倍率",
         en: "Bat contribution to exit speed",

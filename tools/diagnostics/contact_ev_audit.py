@@ -102,7 +102,9 @@ def collision_terms(row, factors, median_power, retained):
     if row['pitch_speed'] <= 0:
         return None
     power = sigmoid(row['power'])
-    if retained != 1:
+    if retained is None:
+        power = 0.25 + 0.50 * power
+    elif retained != 1:
         center = sigmoid(median_power)
         power = center + retained * (power - center)
     depth = row['depth']
@@ -149,7 +151,7 @@ def intent_counts(rows):
 
 def profile(rows, median_power):
     geometries = []
-    models = {'uncompressed': 1.0}
+    models = {'fixed_power_curve': None, 'uncompressed': 1.0}
     if median_power is not None:
         models['roster_median_25pct'] = 0.25
     matched = {model: [] for model in models}

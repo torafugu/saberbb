@@ -142,7 +142,6 @@ impl Scouting {
         games: &[GameSchedule],
         repo: &SqlGameRepository,
         simulation: &ScheduledGameSimulation,
-        power_median: f64,
     ) -> Result<Self> {
         let seed = (20261203..)
             .find(|seed| !args.seeds.contains(seed))
@@ -154,7 +153,6 @@ impl Scouting {
                     repo,
                     game.clone(),
                     Box::new(RealRng::from_seed(derived_seed(seed, game.id))),
-                    power_median,
                     Some(args.max_pitches),
                     false,
                 )

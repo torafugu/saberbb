@@ -9,14 +9,11 @@ use super::{
 use anyhow::{Context, Result, ensure};
 use saberbb::{
     domain::{
-        game_service::{
-            LIVE_COLLISION_POWER_RETAINED_FRACTION, ScheduledGameSimulation,
-            roster_swing_power_median,
-        },
+        game_service::{ScheduledGameSimulation, roster_swing_power_median},
         random_provider::RealRng,
         resolver::{
             batting_resolver::{
-                with_bat_control_correction_trial, with_bat_transfer_trial,
+                with_bat_control_correction_trial, with_bat_transfer_trial, with_collision_power_trial,
                 SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION, SCHEDULED_TIMING_BAT_CONTROL_RETENTION,
                 with_bat_control_correction_axes_trial,
                 with_two_strike_bat_control_correction_trial,
@@ -389,15 +386,15 @@ pub(super) fn run(
         ),
         Comparison::CollisionPower => (
             args.bat_transfer_batter_id,
-            &[LIVE_COLLISION_POWER_RETAINED_FRACTION, 0.375, 0.5, 0.75],
+            &[0.25, 0.375, 0.5, 0.75],
             "collision_power_retained_fraction",
-            "Each arm changes the retained difference between each batter's collision coefficient and the roster-median coefficient. The ordinary scheduled game uses the other configured settings.",
+            "Replays the historical roster-relative model. Each arm changes the retained difference between each batter's collision coefficient and the roster-median coefficient. Other settings come from the database.",
         ),
         Comparison::HomeRunBalance => (
             args.bat_transfer_batter_id,
             &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
             "home_run_balance_arm",
-            "Compare collision-power retention of 0.75 and 1.0 at bat transfer scales of 0.98, 0.99, and 1.0.",
+            "Replay historical collision-power retention of 0.75 and 1.0 at bat transfer scales of 0.98, 0.99, and 1.0.",
         ),
         Comparison::OutfieldAirDirection => (
             args.outfield_air_direction_batter_id,
@@ -502,7 +499,9 @@ pub(super) fn run(
             "the timing floor comparison and hit conversion audit require simulation.observe_pitch_timing=true"
         );
     }
-    let power_median = roster_swing_power_median(repo.load_season_roster_swing_powers(args.season)?)?;
+    let historical_power_median = matches!(comparison, Comparison::CollisionPower | Comparison::HomeRunBalance)
+        .then(|| roster_swing_power_median(repo.load_season_roster_swing_powers(args.season)?))
+        .transpose()?;
     let roster = matches!(
         comparison,
         Comparison::TwoStrikeBatControlCorrection
@@ -550,7 +549,7 @@ pub(super) fn run(
     }
     let is_depth_policy = matches!(comparison, Comparison::OutfieldDepthPolicy);
     let scouting = if is_depth_policy || matches!(comparison, Comparison::OutfieldAlignment) {
-        Some(outfield_alignment::Scouting::run(args, games, repo, &simulation, power_median)?)
+        Some(outfield_alignment::Scouting::run(args, games, repo, &simulation)?)
     } else {
         None
     };
@@ -570,20 +569,17 @@ pub(super) fn run(
     let new_center_policy = || policy_batters.as_ref()
         .map(|batters| center_field_depth::PolicyAudit::new(batters));
     for &factor in factors {
-        let arm_simulation = match comparison {
-            Comparison::HomeRunBalance => {
-                let (power, transfer) = HOME_RUN_ARMS[factor as usize];
-                let mut settings = simulation.settings().clone();
-                settings.collision_power_retained_fraction = power;
-                settings.bat_transfer_scale = transfer;
-                Some(ScheduledGameSimulation::new(settings)?)
-            }
-            Comparison::CollisionPower => {
-                let mut settings = simulation.settings().clone();
-                settings.collision_power_retained_fraction = factor;
-                Some(ScheduledGameSimulation::new(settings)?)
-            }
+        let historical_retention = match comparison {
+            Comparison::HomeRunBalance => Some(HOME_RUN_ARMS[factor as usize].0),
+            Comparison::CollisionPower => Some(factor),
             _ => None,
+        };
+        let arm_simulation = if matches!(comparison, Comparison::HomeRunBalance) {
+            let mut settings = simulation.settings().clone();
+            settings.bat_transfer_scale = HOME_RUN_ARMS[factor as usize].1;
+            Some(ScheduledGameSimulation::new(settings)?)
+        } else {
+            None
         };
         let game_simulation = arm_simulation.as_ref().unwrap_or(&simulation);
         let correction_axes = matches!(comparison, Comparison::BatControlCorrectionAxes)
@@ -684,12 +680,13 @@ pub(super) fn run(
                             repo,
                             game.clone(),
                             Box::new(RealRng::from_seed(derived_seed(seed, game.id))),
-                            power_median,
                             Some(args.max_pitches),
                             false,
                         )
                     };
-                    if let Some(deep_batters) = deep_batters_for_arm {
+                    if let Some((median, retained)) = historical_power_median.zip(historical_retention) {
+                        with_collision_power_trial(median, retained, play_game)
+                    } else if let Some(deep_batters) = deep_batters_for_arm {
                         with_batter_outfield_depth_trial(Arc::clone(deep_batters), play_game)
                     } else {
                         comparison.simulate(factor, play_game)
@@ -935,7 +932,7 @@ pub(super) fn run(
         }
         if matches!(comparison, Comparison::HomeRunBalance) {
             arm["collision_power_retained_fraction"] =
-                json!(game_simulation.settings().collision_power_retained_fraction);
+                json!(historical_retention);
             arm["bat_transfer_scale"] = json!(game_simulation.settings().bat_transfer_scale);
         }
         if report_ba_drivers {
@@ -1014,8 +1011,6 @@ pub(super) fn run(
         "inputs_sha256": input_hash,
         "engine_source_sha256": saberbb::domain::seeded_diagnostic::ENGINE,
         "simulation_settings": simulation.settings(),
-        "roster_swing_power_median": power_median,
-        "collision_power_retained_fraction": simulation.settings().collision_power_retained_fraction,
         "scheduled_bat_transfer_scale": simulation.settings().bat_transfer_scale,
         "scheduled_default_upper_spatial_bat_control_retention": SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION,
         "scheduled_default_upper_timing_bat_control_retention": SCHEDULED_TIMING_BAT_CONTROL_RETENTION,
@@ -1028,6 +1023,9 @@ pub(super) fn run(
         ),
         "arms": arms,
     });
+    if let Some(median) = historical_power_median {
+        report["roster_swing_power_median"] = json!(median);
+    }
     if let Some(scouting) = scouting.filter(|_| is_depth_policy) {
         report["outfield_scouting"] = scouting.report(&tracked_ids);
     }

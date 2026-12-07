@@ -7,7 +7,7 @@ use crate::domain::random_provider::RealRng;
 use crate::domain::random_provider::RandomProvider;
 use crate::domain::resolver::batting_calibration::with_calibrated_batting;
 use crate::domain::resolver::batting_resolver::{
-    SwingExecutionModel, with_collision_power_trial, with_scheduled_bat_control_correction,
+    SwingExecutionModel, with_scheduled_bat_control_correction,
     with_scheduled_bat_transfer, with_swing_execution_model,
 };
 use crate::domain::resolver::fielding_resolver::with_scheduled_outfield_air_direction;
@@ -34,7 +34,6 @@ use tracing::info;
 pub const GAME_SWING_SPEED_BONUS_MS: f64 = 2.0;
 pub const GAME_BATTING_EYE_REDUCTION: f64 = 0.25;
 const OPENING_LINEUP_SWING_SPEED_CAP_MS: f64 = 35.5;
-pub const LIVE_COLLISION_POWER_RETAINED_FRACTION: f64 = 0.25;
 
 struct LiveSwingSpeed {
     bonus_ms: f64,
@@ -128,7 +127,6 @@ impl ScheduledGameSimulation {
         repo: &impl GameScheduleReader,
         schedule: GameSchedule,
         rng: Box<dyn RandomProvider>,
-        roster_power_median: f64,
         pitch_budget: Option<u32>,
         record_contact_states: bool,
     ) -> Result<GameResult> {
@@ -141,7 +139,6 @@ impl ScheduledGameSimulation {
         self.simulate_with_pregame(
             schedule,
             rng,
-            roster_power_median,
             pitch_budget,
             record_contact_states,
             &pregame,
@@ -153,7 +150,6 @@ impl ScheduledGameSimulation {
         &self,
         mut schedule: GameSchedule,
         rng: Box<dyn RandomProvider>,
-        roster_power_median: f64,
         pitch_budget: Option<u32>,
         record_contact_states: bool,
         pregame: &ReplayPregame,
@@ -192,15 +188,9 @@ impl ScheduledGameSimulation {
                 self.bat_control_correction_retentions,
             )
         };
-        with_collision_power_trial(
-            roster_power_median,
-            settings.collision_power_retained_fraction,
-            || {
-                with_scheduled_bat_transfer(settings.bat_transfer_scale, || {
-                    with_scheduled_outfield_air_direction(|| self.edge_scale.with(simulate))
-                })
-            },
-        )
+        with_scheduled_bat_transfer(settings.bat_transfer_scale, || {
+            with_scheduled_outfield_air_direction(|| self.edge_scale.with(simulate))
+        })
     }
 }
 
@@ -225,7 +215,6 @@ impl<R: GameRoundRepository> GameService<R> {
         info!(
             swing_speed_bonus_ms = settings.swing_speed_bonus_ms,
             swing_speed_cap_ms = settings.swing_speed_cap_ms,
-            collision_power_retained_fraction = settings.collision_power_retained_fraction,
             bat_transfer_scale = settings.bat_transfer_scale,
             execution_model = ?simulation.execution_model,
             observe_pitch_timing = settings.observe_pitch_timing,
@@ -248,22 +237,10 @@ impl<R: GameRoundRepository> GameService<R> {
             .load_game_schedules_to_process()
             .context(t!("error", "function" => "load_game_schedules_to_process"))?;
 
-        let mut medians = BTreeMap::new();
-        for game in &game_schedules {
-            if let std::collections::btree_map::Entry::Vacant(entry) = medians.entry(game.season) {
-                let median = roster_swing_power_median(
-                    self.repo.load_season_roster_swing_powers(game.season)?,
-                )
-                .with_context(|| format!("Calculating roster swing-power median for {}", game.season))?;
-                entry.insert(median);
-            }
-        }
-
         // TODO: Check postponement
         for game_schedule in game_schedules {
             info!("new game started");
 
-            let median = medians[&game_schedule.season];
             let rng = match master_seed {
                 Some(seed) => RealRng::from_seed(derived_seed(seed, game_schedule.id)),
                 None => RealRng::new(),
@@ -272,7 +249,6 @@ impl<R: GameRoundRepository> GameService<R> {
                 &self.repo,
                 game_schedule,
                 Box::new(rng),
-                median,
                 None,
                 record_contact_states,
             )?;
@@ -1078,7 +1054,6 @@ mod tests {
                     &repo,
                     schedule.clone(),
                     Box::new(RealRng::from_seed(73)),
-                    0.0,
                     Some(5000),
                     false,
                 )
@@ -1133,7 +1108,6 @@ mod tests {
                     &repo,
                     game_schedule.clone(),
                     Box::new(RealRng::from_seed(73)),
-                    0.0,
                     Some(5000),
                     false,
                 )
