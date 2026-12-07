@@ -57,12 +57,23 @@ fn batter(bat_control: f64) -> BatterInfo {
     }
 }
 
+const LOW_PITCH_LOSS_START_Y: f64 = -1.0 / 3.0;
+const LOW_PITCH_LOSS_FULL_Y: f64 = -2.0;
+const LOW_PITCH_SWING_TRANSFER_LOSSES: [f64; 3] = [0.05, 0.10, 0.15];
+
+fn low_pitch_transfer_weight(y: f64) -> f64 {
+    let depth = ((LOW_PITCH_LOSS_START_Y - y) / (LOW_PITCH_LOSS_START_Y - LOW_PITCH_LOSS_FULL_Y))
+        .clamp(0.0, 1.0);
+    depth * depth * (3.0 - 2.0 * depth)
+}
+
 fn location_sweep(args: &Args) -> serde_json::Value {
     const SPEED_MS: f64 = 42.0;
     let locations = [
         ("center", 0.0, 0.0),
         ("side_edge", 0.9, 0.0),
         ("high_edge", 0.0, 0.9),
+        ("low_loss_start", 0.0, LOW_PITCH_LOSS_START_Y),
         ("low_edge", 0.0, -0.9),
         ("low_corner", 0.9, -0.9),
         ("below_zone", 0.0, -1.6),
@@ -82,6 +93,9 @@ fn location_sweep(args: &Args) -> serde_json::Value {
                 let mut solid_angles_fixed_attack = Vec::new();
                 let mut target = 0;
                 let mut target_fixed_attack = 0;
+                let transfer_losses = LOW_PITCH_SWING_TRANSFER_LOSSES
+                    .map(|max_loss| low_pitch_transfer_weight(y) * max_loss);
+                let mut target_reduced_transfer = [0_u32; LOW_PITCH_SWING_TRANSFER_LOSSES.len()];
                 for index in 0..args.swings {
                     let mut outcome_rng =
                         RealRng::from_seed((args.seed ^ (1 << 63)).wrapping_add(u64::from(index)));
@@ -101,19 +115,27 @@ fn location_sweep(args: &Args) -> serde_json::Value {
                         solid_launch_angles.push(angle);
                         solid_angles_fixed_attack.push(fixed_attack_angle);
                     }
-                    let speed = launch_speed_terms(
+                    let mut speed_terms = launch_speed_terms(
                         SPEED_MS,
                         batter.swing_speed,
                         batter.swing_power,
                         contact.timing_impact_x_m,
                         contact.thickness_offset_m,
                         contact.length_offset_m,
-                    )
-                    .exit_speed_ms();
-                    if (45.0..50.0).contains(&speed) {
+                    );
+                    if (45.0..50.0).contains(&speed_terms.exit_speed_ms()) {
                         target += u32::from((30.0..40.0).contains(&angle));
                         target_fixed_attack +=
                             u32::from((30.0..40.0).contains(&fixed_attack_angle));
+                    }
+                    if (30.0..40.0).contains(&angle) {
+                        let swing_term_ms = speed_terms.swing_term_ms;
+                        for (count, loss) in target_reduced_transfer.iter_mut().zip(transfer_losses)
+                        {
+                            speed_terms.swing_term_ms = swing_term_ms * (1.0 - loss);
+                            *count +=
+                                u32::from((45.0..50.0).contains(&speed_terms.exit_speed_ms()));
+                        }
                     }
                 }
                 json!({
@@ -127,6 +149,13 @@ fn location_sweep(args: &Args) -> serde_json::Value {
                     "solid_launch_angle_fixed_attack_deg": quantiles(solid_angles_fixed_attack),
                     "launch_window_contacts": target,
                     "launch_window_contacts_fixed_attack": target_fixed_attack,
+                    "low_pitch_transfer_trial": LOW_PITCH_SWING_TRANSFER_LOSSES
+                        .into_iter().zip(transfer_losses).zip(target_reduced_transfer)
+                        .map(|((max_swing_term_loss, applied_swing_term_loss), launch_window_contacts)| {
+                            json!({ "max_swing_term_loss": max_swing_term_loss,
+                                    "applied_swing_term_loss": applied_swing_term_loss,
+                                    "launch_window_contacts": launch_window_contacts })
+                        }).collect::<Vec<_>>(),
                 })
             });
             results.push(row);
@@ -141,6 +170,11 @@ fn location_sweep(args: &Args) -> serde_json::Value {
         "pitch_read": "known location, speed and movement; zero initial displacement",
         "launch_window": {"exit_speed_ms": [45, 50], "vertical_angle_deg": [30, 40]},
         "fixed_attack": "The same realized contact and exit speed with attack angle fixed to the batter's center-pitch angle.",
+        "low_pitch_transfer_trial": {
+            "start_y": LOW_PITCH_LOSS_START_Y,
+            "full_loss_y": LOW_PITCH_LOSS_FULL_Y,
+            "definition": "Smoothly reduce the swing contribution to exit speed from the onset to the full-loss height; retain the realized contact and attack angle.",
+        },
         "quantiles": [0.50, 0.90, 0.99],
         "results": results,
     })
