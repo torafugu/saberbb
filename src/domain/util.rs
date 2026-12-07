@@ -71,6 +71,29 @@ pub fn sigmoid(x: f64) -> f64 {
     1.0 / (1.0 + (-x).exp())
 }
 
+/// Compress a zero-centered ability symmetrically, with unit slope at zero.
+pub fn compress_centered_ability(rating: f64, scale: f64) -> f64 {
+    assert!(scale.is_finite() && scale > 0.0);
+    scale * (rating / scale).asinh()
+}
+
+#[cfg(test)]
+mod centered_ability_tests {
+    use super::compress_centered_ability;
+
+    #[test]
+    fn compression_preserves_zero_and_reduces_marginal_effects_away_from_it() {
+        let compress = |rating| compress_centered_ability(rating, 0.75);
+        assert_eq!(compress(0.0), 0.0);
+        assert_eq!(compress(-1.25), -compress(1.25));
+        let step = 0.001;
+        let near_zero_gain = compress(step) / step;
+        let high_gain = (compress(1.25 + step) - compress(1.25)) / step;
+        assert!((near_zero_gain - 1.0).abs() < 1e-6);
+        assert!(high_gain > 0.0 && high_gain < near_zero_gain);
+    }
+}
+
 pub fn is_base_occupied(bases_occupied: u8, base: BaseCode) -> bool {
     (bases_occupied & (1 << base as u8)) != 0
 }

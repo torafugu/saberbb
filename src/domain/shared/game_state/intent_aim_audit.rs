@@ -69,6 +69,7 @@ pub struct BattingEyeTimingReplay {
 pub enum PitchTimingTrial {
     MedianEye(f64),
     ObservationNoiseFloorM(f64),
+    CenteredEye { scale: f64, rating_offset: f64 },
 }
 
 #[derive(Clone, Copy, Debug)]

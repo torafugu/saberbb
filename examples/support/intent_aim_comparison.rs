@@ -31,6 +31,7 @@ use saberbb::domain::{
         },
     },
     strategy::batting_strategy::{BattedBallIntent, BattingStrategySettings},
+    util::compress_centered_ability,
 };
 use saberbb::repositories::game_repository::SqlGameRepository;
 use serde_json::{Value, json};
@@ -1022,6 +1023,8 @@ impl EyeTimingCounts {
     fn report(&self) -> Value {
         let mut report = self.outcomes.report(false, false);
         let [before, adapted, executed] = &self.offsets_ms;
+        report["singles"] = json!(self.outcomes.bat_control_contact_outcomes.singles);
+        report["doubles"] = json!(self.outcomes.bat_control_contact_outcomes.doubles);
         report["whiff_rate"] = json!((self.outcomes.swings > 0)
             .then(|| self.outcomes.whiffs as f64 / self.outcomes.swings as f64));
         report["timing_error_ms"] = json!({
@@ -1068,8 +1071,15 @@ pub(super) fn run_batting_eye_timing(
         .then_some(DEFAULT_PITCH_TIMING_OBSERVATION_NOISE_FLOOR_MM);
     let floor_fractions = [0.35, 0.45, 0.55];
     let floor_sweep = args.pitch_timing_noise_floor_sweep;
+    let compression_scales = [1.25, 0.75];
+    let compression_sweep = args.batting_eye_compression_sweep;
+    let rating_offset = -GAME_BATTING_EYE_REDUCTION;
     let trials = if floor_sweep {
         floor_fractions.map(|fraction| PitchTimingTrial::ObservationNoiseFloorM(fraction * median_sigma_m)).to_vec()
+    } else if compression_sweep {
+        compression_scales
+            .map(|scale| PitchTimingTrial::CenteredEye { scale, rating_offset })
+            .to_vec()
     } else {
         vec![PitchTimingTrial::MedianEye(live_median)]
     };
@@ -1087,6 +1097,18 @@ pub(super) fn run_batting_eye_timing(
                 "floor_trials": arms[1..].iter().zip(floor_fractions).map(|(arm, fraction)| json!({
                     "fraction_of_median_sigma": fraction,
                     "floor_mm": fraction * median_sigma_m * 1000.0,
+                    "outcomes": arm.report(),
+                    "whiffs_gained": arm.whiffs_gained,
+                    "whiffs_lost": arm.whiffs_lost,
+                    "home_runs_gained": arm.outcomes.home_runs_gained,
+                    "home_runs_lost": arm.outcomes.home_runs_lost,
+                })).collect::<Vec<_>>(),
+            })
+        } else if compression_sweep {
+            json!({
+                "live": arms[0].report(),
+                "compression_trials": arms[1..].iter().zip(compression_scales).map(|(arm, scale)| json!({
+                    "scale": scale,
                     "outcomes": arm.report(),
                     "whiffs_gained": arm.whiffs_gained,
                     "whiffs_lost": arm.whiffs_lost,
@@ -1139,6 +1161,8 @@ pub(super) fn run_batting_eye_timing(
     ensure!(!by_batter.is_empty(), "no live swings for batting-eye timing");
     let intervention = if floor_sweep {
         "Each trial replaces the live floor and limits how low the batter-specific position uncertainty can go. The floor applies to both simulated position error and the estimator's assumed uncertainty. The batting-eye rating and the legacy timing fallback use their normal values."
+    } else if compression_sweep {
+        "Each trial applies scale * asinh(roster batting eye / scale) before adding the usual rating offset. The compressed rating is used only in pitch timing. Spatial tracking and the observation noise floor use their normal settings."
     } else {
         "The median arm changes batting eye only in pitch timing."
     };
@@ -1148,6 +1172,12 @@ pub(super) fn run_batting_eye_timing(
             row["live_observation_sigma_mm"] = json!(
                 live_floor_mm.map(|floor| (pitch_timing_observation_sigma_m(*eye) * 1000.0).max(floor))
             );
+        }
+        if compression_sweep {
+            row["compressed_batting_eyes"] = json!(compression_scales.map(|scale| json!({
+                "scale": scale,
+                "timing_batting_eye": compress_centered_ability(*eye - rating_offset, scale) + rating_offset,
+            })));
         }
         row
     }).collect::<Vec<_>>();
@@ -1164,6 +1194,8 @@ pub(super) fn run_batting_eye_timing(
     });
     if floor_sweep {
         result["median_observation_sigma_mm"] = json!(median_sigma_m * 1000.0);
+    } else if compression_sweep {
+        result["rating_offset"] = json!(rating_offset);
     }
     Ok(result)
 }
