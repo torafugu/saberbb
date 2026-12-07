@@ -371,6 +371,9 @@ struct Args {
     /// Isolate spatial and timing execution in four same-swing bat-control comparisons.
     #[arg(long, requires = "paired_bat_control_live", conflicts_with = "paired_bat_control_two_strike")]
     paired_bat_control_axes: bool,
+    /// Compare small execution changes on two-strike swings at outer, middle-to-high strikes.
+    #[arg(long, requires_all = ["paired_bat_control_axes", "paired_bat_control_batter_id"])]
+    paired_bat_control_outer_two_strike: bool,
     /// Replay scheduled swings with roster-median batting eye only in pitch timing.
     #[arg(long, conflicts_with_all = [
         "paired_bat_control", "paired_attack_angle", "batting_balance_comparison",
@@ -2418,6 +2421,21 @@ mod tests {
         let live = args.into_iter().chain(["--paired-bat-control-live"]);
         assert!(Args::try_parse_from(live.clone()).unwrap().paired_bat_control_axes);
         assert!(Args::try_parse_from(live.chain(["--paired-bat-control-two-strike"])).is_err());
+    }
+
+    #[test]
+    fn outer_two_strike_replay_requires_axes_and_a_selected_batter() {
+        let base = [
+            "check", "--season", "2026", "--paired-bat-control", "--paired-bat-control-live",
+            "--paired-bat-control-outer-two-strike",
+        ];
+        let axes = ["--paired-bat-control-axes"];
+        let batter = ["--paired-bat-control-batter-id", "909"];
+        assert!(Args::try_parse_from(base.into_iter().chain(axes)).is_err());
+        assert!(Args::try_parse_from(base.into_iter().chain(batter)).is_err());
+        let args = Args::try_parse_from(base.into_iter().chain(axes).chain(batter)).unwrap();
+        assert!(args.paired_bat_control_outer_two_strike);
+        assert_eq!(args.paired_bat_control_batter_id, Some(909));
     }
 
     #[test]
