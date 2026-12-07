@@ -1,7 +1,7 @@
 use super::batting_calibration::{BATTING_EYE_TIMING_MIDPOINT, uncorrected_fraction};
 use crate::domain::random_provider::{RandomProvider, choose_item_weighted};
-use crate::domain::shared::batter_pitch_history::BatterPitchHistory;
 use crate::domain::shared::ball::{BallLocation, BallMovement, BallZone, PitchedBall};
+use crate::domain::shared::batter_pitch_history::BatterPitchHistory;
 use crate::domain::shared::pitcher_fatigue::PitchExecutionFatigue;
 use crate::domain::shared::player::{CatcherInfo, PitchType, PitcherInfo, RL};
 use crate::domain::strategy::pitching_strategy::{PitchCall, default_location_distribution};
@@ -139,6 +139,7 @@ pub fn create_pitch(
         hanging_pitch_effect,
         base_four_seam_speed,
         None,
+        None,
     )
 }
 
@@ -148,6 +149,7 @@ pub(crate) fn create_expected_pitch(
     hanging_pitch_effect: Option<f64>,
     base_four_seam_speed: f64,
     history: Option<&BatterPitchHistory>,
+    previous: Option<PitchType>,
 ) -> Result<PitchedBall, AppError> {
     let mut pitch = sample_repertoire_pitch(
         rng,
@@ -155,16 +157,11 @@ pub(crate) fn create_expected_pitch(
         hanging_pitch_effect,
         base_four_seam_speed,
         history,
+        previous,
     )?;
     // Use the stock pitch-generation means as the batter's reference repertoire.
-    let (speed_ratio, spin_ratio, spin_angle, spin_efficiency) = match pitch.pitch_type {
-        PitchType::FourSeamFastball => (1.00, 1.00, 0.0, 0.95),
-        PitchType::Cutter => (0.95, 0.98, -45.0, 0.80),
-        PitchType::Curveball => (0.85, 1.15, 150.0, 0.85),
-        PitchType::Slider => (0.90, 1.10, -90.0, 0.85),
-        PitchType::Changeup => (0.90, 0.70, 30.0, 0.80),
-        PitchType::Splitter => (0.90, 0.45, 0.0, 0.20),
-    };
+    let (speed_ratio, spin_ratio, spin_angle, spin_efficiency) =
+        reference_pitch_profile(pitch.pitch_type);
     let relative_spin_angle = if pitcher.throw_side == RL::Left {
         -spin_angle
     } else {
@@ -178,12 +175,25 @@ pub(crate) fn create_expected_pitch(
     Ok(pitch)
 }
 
+/// Stock speed and spin used by the batter's prior and the pitch-call evaluator.
+pub(crate) fn reference_pitch_profile(pitch_type: PitchType) -> (f64, f64, f64, f64) {
+    match pitch_type {
+        PitchType::FourSeamFastball => (1.00, 1.00, 0.0, 0.95),
+        PitchType::Cutter => (0.95, 0.98, -45.0, 0.80),
+        PitchType::Curveball => (0.85, 1.15, 150.0, 0.85),
+        PitchType::Slider => (0.90, 1.10, -90.0, 0.85),
+        PitchType::Changeup => (0.90, 0.70, 30.0, 0.80),
+        PitchType::Splitter => (0.90, 0.45, 0.0, 0.20),
+    }
+}
+
 fn sample_repertoire_pitch(
     rng: &mut dyn RandomProvider,
     pitcher: &PitcherInfo,
     hanging_pitch_effect: Option<f64>,
     base_four_seam_speed: f64,
     history: Option<&BatterPitchHistory>,
+    previous: Option<PitchType>,
 ) -> Result<PitchedBall, AppError> {
     let pitch_effect = if let Some(effect) = hanging_pitch_effect {
         effect
@@ -194,7 +204,8 @@ fn sample_repertoire_pitch(
     let pitch_call = if let Some(history) = history {
         let mut repertoire = pitcher.pitch_skill_distribution();
         for item in &mut repertoire {
-            item.weight = history.prediction_weight(item.name.pitch_type, item.weight);
+            item.weight =
+                history.contextual_prediction_weight(item.name.pitch_type, item.weight, previous);
         }
         let calls = pitcher.pitch_calling_distribution(repertoire, default_location_distribution());
         *choose_item_weighted(rng, &calls)?
@@ -1214,14 +1225,85 @@ mod tests {
         let pitcher = pitcher_info();
         let mut history = BatterPitchHistory::default();
         for _ in 0..20 {
-            history.record(PitchType::Slider);
+            history.record(PitchType::Slider, None);
         }
         let mut rng = FixedRng::new(0.5);
-        let baseline = create_expected_pitch(&mut rng, &pitcher, Some(1.0), 41.67, None).unwrap();
+        let baseline =
+            create_expected_pitch(&mut rng, &pitcher, Some(1.0), 41.67, None, None).unwrap();
         let adapted =
-            create_expected_pitch(&mut rng, &pitcher, Some(1.0), 41.67, Some(&history)).unwrap();
+            create_expected_pitch(&mut rng, &pitcher, Some(1.0), 41.67, Some(&history), None)
+                .unwrap();
         assert_eq!(baseline.pitch_type, PitchType::FourSeamFastball);
         assert_eq!(adapted.pitch_type, PitchType::Slider);
+    }
+
+    #[test]
+    fn a_curveball_leaves_a_later_and_lower_read_on_the_same_fastball() {
+        use crate::domain::test_support::pitcher_info;
+
+        let fastball = PitchType::FourSeamFastball;
+        let curve = PitchType::Curveball;
+        let mut pitcher = pitcher_info();
+        pitcher.pitch_skills[0].velocity = 1.0;
+        pitcher.pitch_skills[0].usage = 0.0;
+        pitcher.pitch_skills[1].pitch_type = curve;
+        pitcher.pitch_skills[1].velocity = 0.85;
+        pitcher.pitch_skills[1].usage = 0.0;
+        let predict = |draw, history, previous| {
+            create_expected_pitch(
+                &mut FixedRng::new(draw),
+                &pitcher,
+                Some(1.0),
+                41.67,
+                history,
+                previous,
+            )
+            .unwrap()
+        };
+        let actual = predict(0.1, None, None);
+        assert_eq!(actual.pitch_type, fastball);
+
+        let mut history = BatterPitchHistory::default();
+        history.record(fastball, None);
+        history.record(curve, None);
+        let bias = calculate_location_bias(actual.actual_location);
+        let matchup = MatchupContext {
+            throw_side: RL::Right,
+            batting_side: RL::Right,
+        };
+        let after = |previous| {
+            (0..100).fold([0.0, 0.0], |[timing, height], step| {
+                let guess = predict(
+                    (f64::from(step) + 0.5) / 100.0,
+                    Some(&history),
+                    Some(previous),
+                );
+                let offset = calculate_pitch_offset_with_timing(
+                    &mut FixedRng::new(0.0),
+                    &actual,
+                    &guess,
+                    &matchup,
+                    &bias,
+                    0.0,
+                    41.67,
+                    PitchTimingObservation::for_game(true),
+                );
+                [
+                    timing + offset.timing_offset_sec,
+                    height + offset.vertical_offset_m,
+                ]
+            })
+        };
+        let after_fastball = after(fastball);
+        let after_curve = after(curve);
+        assert!(
+            after_curve[0] > after_fastball[0],
+            "{after_curve:?} vs {after_fastball:?}"
+        );
+        assert!(
+            after_curve[1] > after_fastball[1],
+            "{after_curve:?} vs {after_fastball:?}"
+        );
     }
 
     #[test]
@@ -1236,6 +1318,7 @@ mod tests {
                 pitcher,
                 Some(execution),
                 41.67,
+                None,
                 None,
             )
             .unwrap()

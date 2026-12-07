@@ -40,8 +40,8 @@ use crate::domain::strategy::baserunning_strategy::{ExtraBaseTendency, HIT_AND_R
 use crate::domain::strategy::batting_strategy::{BattedBallIntent, BattingStrategy, BattingStrategySettings, SwingExecution, decide_batting_intent};
 use crate::domain::strategy::pitching_strategy::pitchout::PitchoutPolicy;
 use crate::domain::strategy::pitching_strategy::{
-    PitchCall, PitchEvaluationContext, catcher_preferences, pitcher_preferences,
-    reconcile_pitch_call_proposals, scale_pitch_around_zero_two_edge, select_pitching_strategy,
+    PitchCall, PitchEvaluationContext, catcher_preferences, negotiate_pitch_call,
+    pitcher_preferences, scale_pitch_around_zero_two_edge, select_pitching_strategy,
 };
 use crate::domain::util::{PolarPosition, calculate_polar_distance, sigmoid};
 use crate::error::AppError;
@@ -1660,6 +1660,13 @@ impl GameState {
             );
         }
         let previous_call = previous_call.filter(|call| !call.target_zone.is_pitchout());
+        let matchup_key = (batter_id, pitcher_id);
+        let history = self.batter_pitch_history.get(&matchup_key);
+        let empty_history = BatterPitchHistory::default();
+        let prediction = self
+            .batter_pitch_adaptation
+            .learns_prediction()
+            .then_some(history.unwrap_or(&empty_history));
         let score_diff = if self.is_top() {
             i16::from(self.home_total_point) - i16::from(self.away_total_point)
         } else {
@@ -1686,15 +1693,20 @@ impl GameState {
                     self.pitch_location_settings.error_std_dev(pitcher.control)
                         * fatigue.location_error_scale(),
                 );
-            let pitcher_proposals = context.pitcher_proposals(&pitcher_preferences, 3, 2);
+            let context = if let Some(history) = prediction {
+                context.with_batter_prediction(history, count)
+            } else {
+                context
+            };
+            let pitcher_proposals =
+                context.pitcher_proposals(&pitcher_preferences, pitcher.pitch_skills.len(), 2);
             let catcher_proposals = context.catcher_proposals(&catcher_preferences, 4);
-            let decision = reconcile_pitch_call_proposals(
-                &pitcher_proposals,
-                &catcher_proposals,
-                &pitcher_preferences,
-                &catcher_preferences,
+            let decision = negotiate_pitch_call(
+                [&pitcher_proposals, &catcher_proposals],
+                [&pitcher_preferences, &catcher_preferences],
                 &context,
                 0.5,
+                Some(self.rng.as_mut()),
             )
             .ok_or(GameError::NoPitchCall)?;
             crate::domain::strategy::pitching_strategy::audit::record(
@@ -1719,19 +1731,13 @@ impl GameState {
             self.pitch_location_settings,
             fatigue,
         )?;
-        let matchup_key = (batter_id, pitcher_id);
-        let history = self.batter_pitch_history.get(&matchup_key);
-        let prediction = if self.batter_pitch_adaptation.learns_prediction() {
-            history
-        } else {
-            None
-        };
         let expected_ball = create_expected_pitch(
             self.rng.as_mut(),
             pitcher,
             hanging_pitch_effect,
             self.base_four_seam_speed,
             prediction,
+            previous_call.map(|call| call.pitch_type),
         )?;
         let pitch_familiarity = if self.batter_pitch_adaptation.learns_familiarity() {
             history.map_or(0.0, |history| history.familiarity(pitched_ball.pitch_type))
@@ -1977,7 +1983,10 @@ impl GameState {
             self.batter_pitch_history
                 .entry(matchup_key)
                 .or_default()
-                .record(pitched_ball.pitch_type);
+                .record(
+                    pitched_ball.pitch_type,
+                    previous_call.map(|call| call.pitch_type),
+                );
         }
         Ok(())
     }

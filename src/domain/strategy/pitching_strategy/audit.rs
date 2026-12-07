@@ -26,6 +26,7 @@ struct ScoreGaps {
     samples: u64,
     total: f64,
     pitch_usage: f64,
+    pitch_sequence: f64,
     pitch_type_strategy: f64,
     arsenal_preference: f64,
     location_strategy: f64,
@@ -43,6 +44,7 @@ impl ScoreGaps {
         self.samples += 1;
         self.total += winner.score - outside.score;
         self.pitch_usage += difference(|t| t.pitch_usage);
+        self.pitch_sequence += difference(|t| t.pitch_sequence);
         self.pitch_type_strategy += difference(|t| t.pitch_type_strategy);
         self.arsenal_preference += difference(|t| t.arsenal_preference);
         self.location_strategy += difference(|t| t.location_strategy);
@@ -59,6 +61,7 @@ struct ScoredCall {
 }
 
 struct Observation {
+    selected_pitch_type: String,
     selected_out: bool,
     in_shortlist: [bool; 2],
     winner: ScoredCall,
@@ -119,6 +122,7 @@ struct Bucket {
     winner_minus_best_out_finalist_score_sums: ScoreGaps,
     outcomes: Outcomes,
     selected_out_outcomes: Outcomes,
+    selected_by_pitch_type: BTreeMap<String, u64>,
 }
 
 impl Bucket {
@@ -132,6 +136,10 @@ impl Bucket {
     fn record(&mut self, pitch: &Observation) {
         let counts = &mut self.counts;
         counts.pitches += 1;
+        *self
+            .selected_by_pitch_type
+            .entry(pitch.selected_pitch_type.clone())
+            .or_default() += 1;
         counts.out_selected += u64::from(pitch.selected_out);
         counts.out_in_pitcher_shortlist += u64::from(pitch.in_shortlist[0]);
         counts.out_in_catcher_shortlist += u64::from(pitch.in_shortlist[1]);
@@ -211,6 +219,7 @@ pub(crate) fn record(
             .iter()
             .flat_map(|list| list.iter().map(|p| p.pitch_call));
         let observation = Observation {
+            selected_pitch_type: format!("{:?}", decision.pitch_call.pitch_type),
             selected_out: decision.pitch_call.margin == Margin::Out,
             in_shortlist: shortlists
                 .map(|list| list.iter().any(|p| p.pitch_call.margin == Margin::Out)),
