@@ -34,7 +34,7 @@ use saberbb::domain::{
 };
 use saberbb::repositories::game_repository::SqlGameRepository;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "intent_aim_infield.rs"]
 mod intent_aim_infield;
@@ -235,6 +235,19 @@ fn outcome_stage(play: SwingReplay) -> &'static str {
             Some(_) => "fair_non_hit",
             None => "fair_unresolved",
         },
+    }
+}
+
+fn paired_hit_outcome(play: SwingReplay) -> &'static str {
+    match play.outcome {
+        Some(BattingResult::Single) => "single",
+        Some(BattingResult::Double) => "double",
+        Some(BattingResult::Triple) => "triple",
+        Some(BattingResult::HomeRun) => "home_run",
+        Some(BattingResult::Out | BattingResult::DoublePlay) => "out",
+        Some(BattingResult::FieldersChoice) => "fielders_choice",
+        Some(BattingResult::ReachedOnError) => "reached_on_error",
+        _ => outcome_stage(play),
     }
 }
 
@@ -721,6 +734,8 @@ struct PairedAttributeCounts {
     home_runs_lost: u64,
     #[serde(skip)]
     bat_control_contact_outcomes: BatControlContactOutcomes,
+    #[serde(skip)]
+    outcome_transitions: BTreeMap<&'static str, BTreeMap<&'static str, u64>>,
 }
 
 #[derive(Default, serde::Serialize)]
@@ -906,8 +921,16 @@ pub(super) fn run_bat_control(
             simulate,
         )?
     } else if args.paired_bat_control_axes {
-        let trials = [(0.0, 0.0), (0.0, -1.0), (-1.0, 0.0), (-1.0, -1.0)]
-            .map(|(spatial_delta, timing_delta)| BatControlAxesTrial { spatial_delta, timing_delta });
+        let delta = if args.paired_bat_control_outer_two_strike {
+            -0.25
+        } else {
+            -1.0
+        };
+        let trials = [(0.0, 0.0), (0.0, delta), (delta, 0.0), (delta, delta)]
+            .map(|(spatial_delta, timing_delta)| BatControlAxesTrial {
+                spatial_delta,
+                timing_delta,
+            });
         run_paired_attribute(
             args,
             games,
@@ -1189,6 +1212,9 @@ where
                         report["home_runs_lost"] = json!(group.home_runs_lost);
                         report["contact_outcomes"] = json!(group.bat_control_contact_outcomes);
                     }
+                    if args.paired_bat_control_outer_two_strike {
+                        report["outcome_transitions"] = json!(group.outcome_transitions);
+                    }
                     report
                 };
                 json!({
@@ -1205,8 +1231,27 @@ where
             let result = result.with_context(|| {
                 format!("{trial_key} replay failed in game {}, seed {seed}", game.id)
             })?;
+            let target_swings = args.paired_bat_control_outer_two_strike.then(|| {
+                result
+                    .player_battings
+                    .iter()
+                    .filter(|b| {
+                        Some(b.batter_id) == batter_id
+                            && b.swing_decision.as_ref().is_some_and(|decision| {
+                                decision.swung
+                                    && decision.count_status.is_strike_two()
+                                    && decision.location_x > 1.0 / 3.0
+                                    && decision.location_x <= 1.0
+                                    && (-1.0 / 3.0..=1.0).contains(&decision.location_y)
+                            })
+                    })
+                    .map(|b| b.count_seq)
+                    .collect::<BTreeSet<_>>()
+            });
             visit_paired(&result, swings, N, args.paired_bat_control_two_strike, |swing| {
-                if batter_id.is_some_and(|id| swing.batter_id != id) {
+                if batter_id.is_some_and(|id| swing.batter_id != id)
+                    || target_swings.as_ref().is_some_and(|seqs| !seqs.contains(&swing.count_seq))
+                {
                     return;
                 }
                 let baseline = swing.plays[0].batting;
@@ -1222,8 +1267,17 @@ where
                         .into_iter()
                         .flatten()
                     {
-                        counts[0].observe(baseline, play.batting);
-                        counts[group].observe(baseline, play.batting);
+                        for cohort in [0, group] {
+                            let counts = &mut counts[cohort];
+                            counts.observe(baseline, play.batting);
+                            if args.paired_bat_control_outer_two_strike {
+                                *counts.outcome_transitions
+                                    .entry(paired_hit_outcome(baseline))
+                                    .or_default()
+                                    .entry(paired_hit_outcome(play.batting))
+                                    .or_default() += 1;
+                            }
+                        }
                     }
                 }
             })?;
@@ -1232,7 +1286,9 @@ where
         reports.push(json!({"seed": seed.to_string(), "arms": report(&per_seed)}));
     }
     ensure!(pooled[0][0].swings > 0, "no live swings for {trial_key}");
-    let definition = if args.paired_bat_control_two_strike {
+    let definition = if args.paired_bat_control_outer_two_strike {
+        "Replay the selected batter's swings with two strikes at outer, middle-to-high strikes. Coordinates are batter-relative: 1/3 < x <= 1 and -1/3 <= y <= 1. Reduce position control or swing timing by 0.25 points, individually and together. Pitch, swing decision, intent, pregame history and starting RNG are shared. Transitions pair each trial ruling with its baseline ruling. Later pitches follow the baseline."
+    } else if args.paired_bat_control_two_strike {
         "Replay the same two-strike swings, pitches, intent and starting RNG state. Each arm changes only the part of pitch-displacement correction above 50%. The live baseline determines later pitches."
     } else if args.paired_bat_control_axes {
         "Replay the same swings with swing_timing reduced by one point, bat_control reduced by one point, or both. Timing changes displacement correction and execution noise in time. Spatial execution changes horizontal and vertical correction, execution noise, and bat angle. The pitch prediction, swing decision, intent, and continuing game follow the live baseline. Contact geometry is recomputed, so timing can still change where the ball meets the bat."
