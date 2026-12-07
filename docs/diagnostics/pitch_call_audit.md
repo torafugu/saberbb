@@ -22,11 +22,14 @@ decisions. The audit uses no additional random draws.
   call in the full candidate set. The shortlist counts record whether any
   such call survives on each side and in the final union. All these counts
   use pitches as the unit, regardless of how many candidates a pitch has.
+- `selected_by_pitch_type` counts the selected calls by pitch type. Sum the
+  count buckets for one pitcher to get that pitcher's overall usage.
 - `out_selected` counts pitches whose selected call aims outside the zone.
 - `out_scores_above_winner_without_shortlist` counts pitches where a full-set
   outside call scores strictly above the selected call after averaging the
   pitcher and catcher scores. This helps distinguish shortlist losses from
-  score losses. Equal scores are excluded.
+  score losses. A higher score can also lose the live selection draw when
+  multiple pitch types reached the final union. Equal scores are excluded.
 - Both `winner_minus_best_out…score_sums` blocks use positive values for an
   advantage to the actual winner. Divide each sum by its block's `samples`
   to get the mean difference. `margin_preference` is already included in

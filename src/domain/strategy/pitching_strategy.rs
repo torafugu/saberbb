@@ -1,5 +1,8 @@
+use crate::domain::random_provider::{RandomProvider, choose_item_weighted};
 use crate::domain::resolver::batting_resolver::CountStatus;
+use crate::domain::resolver::pitching_resolver::reference_pitch_profile;
 use crate::domain::shared::ball::{BallLocation, BallZone};
+use crate::domain::shared::batter_pitch_history::BatterPitchHistory;
 use crate::domain::shared::game_state::InningState;
 use crate::domain::shared::player::{
     BatterInfo, CatcherCallingStyle, PitchType, PitcherCharacter, PitcherInfo,
@@ -12,10 +15,10 @@ use crate::domain::util::sigmoid;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+pub mod pitchout;
 use std::str::FromStr;
 use strum_macros::{AsRefStr, EnumIter};
 
-pub mod pitchout;
 pub mod audit;
 
 const WIDE_AIM_FACTOR: f64 = 3.0;
@@ -148,6 +151,7 @@ pub struct PitchEvaluationContext<'a> {
     third_base_risk: Option<(f64, f64)>, // (score weight, location error std dev)
     estimates: HashMap<PitchType, PitchTypeEstimate>,
     pitch_profiles: HashMap<PitchType, (f64, f64)>, // velocity, usage weight
+    sequence_values: HashMap<PitchType, f64>,
 }
 
 impl<'a> PitchEvaluationContext<'a> {
@@ -165,12 +169,72 @@ impl<'a> PitchEvaluationContext<'a> {
             border_aims: false,
             third_base_risk: None,
             estimates: estimate_pitch_types(pitcher, batter),
+            sequence_values: HashMap::new(),
             pitch_profiles: pitcher
                 .pitch_skill_distribution()
                 .into_iter()
                 .map(|item| (item.name.pitch_type, (item.name.velocity, item.weight)))
                 .collect(),
         }
+    }
+
+    pub(crate) fn with_batter_prediction(
+        mut self,
+        history: &BatterPitchHistory,
+        count: CountStatus,
+    ) -> Self {
+        // Use roster order for reproducible floating-point reductions.
+        let repertoire = self.pitcher.pitch_skill_distribution();
+        let previous = self.previous_call.map(|call| call.pitch_type);
+        let weights = |after| {
+            repertoire
+                .iter()
+                .map(|item| {
+                    history.contextual_prediction_weight(item.name.pitch_type, item.weight, after)
+                })
+                .collect::<Vec<_>>()
+        };
+        let baseline = weights(None);
+        let current = weights(previous);
+        let shapes: Vec<_> = repertoire
+            .iter()
+            .map(|item| {
+                let (speed, spin, angle, efficiency) =
+                    reference_pitch_profile(item.name.pitch_type);
+                let (side, vertical) = angle.to_radians().sin_cos();
+                let magnus = spin * efficiency * speed.powi(2);
+                [speed, side * magnus, vertical * magnus]
+            })
+            .collect();
+        let misread = |actual: [f64; 3], predicted: &[f64]| {
+            shapes
+                .iter()
+                .zip(predicted)
+                .map(|(guess, weight)| {
+                    let speed = (actual[0] - guess[0]).abs() / 0.15;
+                    let break_difference = (actual[1] - guess[1]).hypot(actual[2] - guess[2]) / 1.6;
+                    weight * (0.5 * (speed + break_difference)).min(1.0)
+                })
+                .sum::<f64>()
+                / predicted.iter().sum::<f64>()
+        };
+        let continuation = if count.is_strike_two() { 0.15 } else { 0.30 };
+        for (item, shape) in repertoire.iter().zip(&shapes) {
+            let after = weights(Some(item.name.pitch_type));
+            // Judge how well showing this pitch sets up the next pitch from the
+            // pitcher's usual mix. Discount future value when the PA may end now.
+            let setup = repertoire
+                .iter()
+                .zip(&shapes)
+                .map(|(next, next_shape)| {
+                    next.weight * (misread(*next_shape, &after) - misread(*next_shape, &baseline))
+                })
+                .sum::<f64>();
+            let immediate = misread(*shape, &current) - misread(*shape, &baseline);
+            self.sequence_values
+                .insert(item.name.pitch_type, 0.6 * immediate + continuation * setup);
+        }
+        self
     }
 
     pub(crate) fn with_one_two_border_aims(mut self, enabled: bool, count: CountStatus) -> Self {
@@ -253,6 +317,7 @@ pub fn evaluate_pitch_call(
 #[derive(Clone, Copy)]
 struct CallScoreTerms {
     pitch_usage: f64,
+    pitch_sequence: f64,
     pitch_type_strategy: f64,
     arsenal_preference: f64,
     location_strategy: f64,
@@ -264,6 +329,7 @@ struct CallScoreTerms {
 impl CallScoreTerms {
     fn score(self) -> f64 {
         self.pitch_usage
+            + self.pitch_sequence
             + self.pitch_type_strategy
             + self.arsenal_preference
             + self.location_strategy
@@ -289,6 +355,11 @@ fn evaluate_pitch_call_with_terms(
         .map(|preferred| 0.5 * preferred.strength.clamp(0.0, 1.0));
     let terms = CallScoreTerms {
         pitch_usage: usage_weight.max(1e-9).ln(),
+        pitch_sequence: context
+            .sequence_values
+            .get(&call.pitch_type)
+            .copied()
+            .unwrap_or_default(),
         pitch_type_strategy: pitch_type_strategy_score(context.strategy, estimate),
         arsenal_preference: arsenal_preference_score(
             preferences,
@@ -392,6 +463,11 @@ fn shortlist_pitch_types(
             let strategy_score = pitch_type_strategy_score(strategy, estimate);
 
             let score = usage_score
+                + context
+                    .sequence_values
+                    .get(&pitch_type)
+                    .copied()
+                    .unwrap_or_default()
                 + strategy_score
                 + arsenal_preference_score(preferences, pitch_type, usage_weight, previous_call);
             // Coarse risk and speed-change estimates help prune pitch types.
@@ -492,6 +568,22 @@ pub fn reconcile_pitch_call_proposals(
     context: &PitchEvaluationContext<'_>,
     catcher_weight: f64,
 ) -> Option<PitchCallDecision> {
+    negotiate_pitch_call(
+        [pitcher_proposals, catcher_proposals],
+        [pitcher_preferences, catcher_preferences],
+        context,
+        catcher_weight,
+        None,
+    )
+}
+
+pub(crate) fn negotiate_pitch_call(
+    [pitcher_proposals, catcher_proposals]: [&[PitchCallProposal]; 2],
+    [pitcher_preferences, catcher_preferences]: [&PitchingPreferences; 2],
+    context: &PitchEvaluationContext<'_>,
+    catcher_weight: f64,
+    rng: Option<&mut dyn RandomProvider>,
+) -> Option<PitchCallDecision> {
     let pitcher_calls: HashSet<_> = pitcher_proposals.iter().map(|p| p.pitch_call).collect();
     let catcher_calls: HashSet<_> = catcher_proposals.iter().map(|p| p.pitch_call).collect();
     let mut seen = HashSet::new();
@@ -511,8 +603,12 @@ pub fn reconcile_pitch_call_proposals(
         pitcher_evaluations.push(pitcher);
         catcher_evaluations.push(catcher);
     }
-    let mut decision =
-        combine_evaluated_pitch_calls(&pitcher_evaluations, &catcher_evaluations, catcher_weight)?;
+    let mut decision = combine_evaluated_pitch_calls(
+        &pitcher_evaluations,
+        &catcher_evaluations,
+        catcher_weight,
+        rng,
+    )?;
     if decision.reason == PitchCallDecisionReason::Agreement
         && !(pitcher_calls.contains(&decision.pitch_call)
             && catcher_calls.contains(&decision.pitch_call))
@@ -526,6 +622,7 @@ fn combine_evaluated_pitch_calls(
     pitcher_proposals: &[PitchCallProposal],
     catcher_proposals: &[PitchCallProposal],
     catcher_weight: f64,
+    rng: Option<&mut dyn RandomProvider>,
 ) -> Option<PitchCallDecision> {
     let weight = if catcher_weight.is_finite() {
         catcher_weight.clamp(0.0, 1.0)
@@ -539,24 +636,52 @@ fn combine_evaluated_pitch_calls(
     } else {
         PitchCallDecisionReason::Agreement
     };
-    let mut best: Option<PitchCallDecision> = None;
-    // The two evaluations were produced together in the same union order.
+    let is_better = |candidate: PitchCallDecision, current: PitchCallDecision| {
+        candidate.score > current.score
+            || (candidate.score == current.score && candidate.pitcher_score > current.pitcher_score)
+    };
+    let mut best = None;
+    let mut best_by_pitch: Vec<PitchCallDecision> = Vec::new();
     for (pitcher, catcher) in pitcher_proposals.iter().zip(catcher_proposals) {
-        let score = (1.0 - weight) * pitcher.score + weight * catcher.score;
-        if best.is_none_or(|current| {
-            score > current.score
-                || (score == current.score && Some(pitcher.score) > current.pitcher_score)
-        }) {
-            best = Some(PitchCallDecision {
-                pitch_call: pitcher.pitch_call,
-                score,
-                pitcher_score: Some(pitcher.score),
-                catcher_score: Some(catcher.score),
-                reason,
-            });
+        let candidate = PitchCallDecision {
+            pitch_call: pitcher.pitch_call,
+            score: (1.0 - weight) * pitcher.score + weight * catcher.score,
+            pitcher_score: Some(pitcher.score),
+            catcher_score: Some(catcher.score),
+            reason,
+        };
+        if best.is_none_or(|current| is_better(candidate, current)) {
+            best = Some(candidate);
+        }
+        if rng.is_some() {
+            if let Some(existing) = best_by_pitch
+                .iter_mut()
+                .find(|existing| existing.pitch_call.pitch_type == candidate.pitch_call.pitch_type)
+            {
+                if is_better(candidate, *existing) {
+                    *existing = candidate;
+                }
+            } else {
+                best_by_pitch.push(candidate);
+            }
         }
     }
-    best
+    let best = best?;
+    let Some(rng) = rng.filter(|_| best_by_pitch.len() > 1) else {
+        return Some(best);
+    };
+    // Each pitch gets one ticket, regardless of how many locations made the shortlist.
+    // At temperature 1, the log-usage term recovers the repertoire probabilities
+    // when the remaining call scores are equal.
+    let choices: Vec<_> = best_by_pitch
+        .into_iter()
+        .map(|candidate| ItemWeighted {
+            name: candidate,
+            weight: (candidate.score - best.score).exp(),
+        })
+        .filter(|item| item.weight > 0.0)
+        .collect();
+    choose_item_weighted(rng, &choices).ok().copied()
 }
 
 fn estimate_call_risks(
@@ -1547,6 +1672,25 @@ mod pitch_call_reconciliation_tests {
         // Balanced aptitude makes these two corner scores equal.
         let tie = select_pitch_call(&p, &c, &neutral, &neutral, &context).unwrap();
         assert_eq!(tie, p[0].pitch_call);
+    }
+
+    #[test]
+    fn live_selection_counts_each_pitch_once_and_can_call_the_lower_scored_pitch() {
+        use crate::domain::random_provider::FixedRng;
+
+        let fastball = proposal(call(TargetZone::Center), 0.0);
+        let mut curve = proposal(call(TargetZone::Center), -0.1);
+        curve.pitch_call.pitch_type = PitchType::Curveball;
+        let extra_location = proposal(call(TargetZone::LowOutside), -0.01);
+        let candidates = [fastball, extra_location, curve];
+        let selected = combine_evaluated_pitch_calls(
+            &candidates,
+            &candidates,
+            0.5,
+            Some(&mut FixedRng::new(0.6)),
+        )
+        .unwrap();
+        assert_eq!(selected.pitch_call, curve.pitch_call);
     }
 
     #[test]
