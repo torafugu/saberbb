@@ -35,4 +35,4 @@ pub mod pitcher_fatigue;
 
 pub mod injury;
 
-pub(crate) mod player_form;
+pub mod player_form;

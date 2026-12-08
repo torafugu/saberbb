@@ -198,6 +198,21 @@ and logged swing speeds by fatigue at the pitch. Each arm starts a game with the
 the database. Replays use the current rosters and settings and do not save game
 results or change the database settings.
 
+To compare player form on and off for selected batters, point `SABERBB_DB`
+at a preseason or completed season database:
+
+```sh
+cargo run --release --example offense_season_check -- --season 2026 --player-form-batters 909,938,1140 --seeds 7,42,20261108
+```
+
+Each arm uses the same game seeds and pregame history. In a preseason database,
+this history starts empty for every replay. Replays skip injuries and do not
+carry simulated results into later games. Both arms group games by the form
+scheduled in the enabled arm. The report gives the share of measured fair
+contacts in the same power window used by the batting ability diagnostics
+(EV ≥40 m/s and VLA from 20° inclusive to 50° exclusive), the fraction of those
+contacts that become home runs, and the home runs outside that window.
+
 To compare catcher usage at 45% and 60% daily fatigue retention, use the
 completed regular-season schedule:
 

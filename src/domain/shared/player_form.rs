@@ -10,8 +10,9 @@ use crate::domain::{
 use chrono::NaiveDate;
 use sha2::{Digest, Sha256};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Form {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Form {
     Hot,
     Neutral,
     Cold,
@@ -83,6 +84,17 @@ fn form_on(
     }
 }
 
+/// Batting form scheduled for this player and date, independent of whether its effects are enabled.
+pub fn batting_form_on(
+    player_id: i64,
+    season: u16,
+    date: NaiveDate,
+    seed: Option<u64>,
+    consistency: f64,
+) -> Form {
+    form_on(player_id, season, date, seed, consistency, false)
+}
+
 fn apply_batting_form(batter: &mut BatterInfo, form: Form) {
     if form == Form::Neutral {
         return;
@@ -105,27 +117,19 @@ fn apply_pitching_form(pitcher: &mut PitcherInfo, form: Form, reference_speed: f
 }
 
 pub(crate) fn apply_player_form(game: &mut GameSchedule, seed: Option<u64>) {
+    let (season, date) = (game.season, game.planned_date);
     for player in game
         .away_team
         .players
         .iter_mut()
         .chain(&mut game.home_team.players)
     {
-        let for_game = |consistency, pitching| {
-            form_on(
-                player.info.id,
-                game.season,
-                game.planned_date,
-                seed,
-                consistency,
-                pitching,
-            )
-        };
+        let id = player.info.id;
         if let Some(pitcher) = &mut player.defense_skills.pitcher {
-            let form = for_game(pitcher.consistency, true);
+            let form = form_on(id, season, date, seed, pitcher.consistency, true);
             apply_pitching_form(pitcher, form, game.base_four_seam_speed);
         } else if let Some(batter) = &mut player.offense_skills.batter {
-            let form = for_game(batter.consistency, false);
+            let form = batting_form_on(id, season, date, seed, batter.consistency);
             apply_batting_form(batter, form);
         }
     }
