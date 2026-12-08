@@ -257,7 +257,7 @@ pub fn translate(source:&str,language:Language)->String {
         "診断付き"=>"With diagnostics",
         "既存選手を削除"=>"Delete players",
         "既存試合を削除"=>"Delete games",
-        "指定年数分のシーズン日程を追加します。「既存試合を削除」を選ぶと、既存の試合データを削除して現在年から作り直します。"=>"Add season schedules for the requested number of years. Select \"Delete games\" to remove existing game data and rebuild the schedule from the current year.",
+        "指定年数分のシーズン日程を追加します。「既存試合を削除」を選ぶと、既存の試合データを削除して現在年から作り直します。「試合進行」を選ぶと、作成した日程の試合を診断なしで進めます。"=>"Add season schedules for the requested number of years. Select \"Delete games\" to remove existing game data and rebuild the schedule from the current year. Select \"Process games\" to simulate the created schedule without diagnostics.",
         "選手を作成してチームに分配し、監督がいないチームに監督を配置します。0人で監督のみ補充できます。"=>"Generate and distribute players, then assign managers to vacant teams. Use 0 to fill manager vacancies only.",
         "選択したシーズンの未処理試合をすべて進めます。「診断付き」を選ぶと詳細な接触診断データを記録します。データ容量が増えます。"=>"Process every remaining game in the selected season. Select \"With diagnostics\" to record detailed contact diagnostics. This increases database size.",
         "スケジュール済みの試合がありません"=>"No scheduled games",

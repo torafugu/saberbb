@@ -25,6 +25,15 @@ pub fn save_balance_settings(settings: &crate::config::SimulationConfig) -> Resu
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScheduledSeason { pub season: u16, pub rounds: u16 }
 
+/// Progress reported while scheduling seasons and optionally processing them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduleProgress {
+    /// A season schedule was saved.
+    Scheduled { completed: u16, total: u16 },
+    /// Games are being simulated for a created season.
+    Processing { season: u16, completed: u16, total: u16 },
+}
+
 /// Game-owned tables cleared when deleting all games, in the required cleanup order.
 const GAME_DATA_TABLES: [&str; 11] = [
     "count",
@@ -126,16 +135,22 @@ pub fn schedule_seasons(seasons: u8) -> Result<()> {
     schedule_seasons_with_progress(seasons, |_| {})
 }
 
-pub fn schedule_seasons_with_progress(seasons: u8, progress: impl FnMut(u16)) -> Result<()> {
-    schedule_seasons_with_options(seasons, false, progress)
+pub fn schedule_seasons_with_progress(seasons: u8, mut progress: impl FnMut(u16)) -> Result<()> {
+    schedule_seasons_with_options(seasons, false, false, |update| {
+        if let ScheduleProgress::Scheduled { completed, .. } = update {
+            progress(completed);
+        }
+    })
 }
 
 /// Schedule seasons, optionally deleting all existing games first so the new
-/// schedule starts from the current year.
+/// schedule starts from the current year. When `process_games` is set, simulate
+/// every game in the newly created seasons without diagnostics.
 pub fn schedule_seasons_with_options(
     seasons: u8,
     delete_existing: bool,
-    mut progress: impl FnMut(u16),
+    process_games: bool,
+    mut progress: impl FnMut(ScheduleProgress),
 ) -> Result<()> {
     if delete_existing {
         delete_games().context("deleting existing games")?;
@@ -143,7 +158,31 @@ pub fn schedule_seasons_with_options(
     let mut service = ScheduleService { repo: app_context().schedule_repository.clone() };
     for index in 0..seasons {
         service.schedule_season().with_context(|| format!("scheduling failed after {index} saved seasons"))?;
-        progress(u16::from(index) + 1);
+        progress(ScheduleProgress::Scheduled { completed: u16::from(index) + 1, total: u16::from(seasons) });
+    }
+    if process_games {
+        process_created_seasons(seasons, &mut progress)?;
+    }
+    Ok(())
+}
+
+/// Process the seasons created by the latest scheduling call. They are the
+/// highest scheduled seasons, so an earlier pending season keeps the normal
+/// Process games ordering guard.
+fn process_created_seasons(seasons: u8, progress: &mut impl FnMut(ScheduleProgress)) -> Result<()> {
+    let created = scheduled_seasons()?
+        .into_iter()
+        .rev()
+        .take(usize::from(seasons))
+        .collect::<Vec<_>>();
+    for entry in created.into_iter().rev() {
+        let season = entry.season;
+        let total = entry.rounds;
+        progress(ScheduleProgress::Processing { season, completed: 0, total });
+        process_season_with_progress(season, false, |completed| {
+            progress(ScheduleProgress::Processing { season, completed, total });
+        })
+        .with_context(|| format!("processing created season {season}"))?;
     }
     Ok(())
 }

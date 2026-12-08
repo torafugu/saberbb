@@ -352,10 +352,13 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     h.click("management-schedule").await?;
     anyhow::ensure!(
         h.html().contains("id=\"manage-schedule-delete-games\"")
+            && h.html().contains("id=\"manage-schedule-delete-games\" type=\"checkbox\" checked=true")
+            && h.html().contains("id=\"manage-schedule-process-games\"")
+            && h.html().contains("id=\"manage-schedule-process-games\" type=\"checkbox\" checked=true")
             && h.html().contains("Delete games")
             && h.html().contains("rebuild the schedule from the current year")
             && !h.html().contains("id=\"manage-generate-amount\""),
-        "schedule tab must offer the delete games option in English"
+        "schedule tab must offer the delete games and process games options checked by default in English"
     );
     h.click("nav-7").await?;
     let batting = h.html();
@@ -522,6 +525,7 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
         anyhow::ensure!(orphans==0,"{table} retained rows for deleted players");
     }
     h.click("management-schedule").await?;
+    h.input("manage-schedule-process-games","change","false").await?;
     h.input("manage-schedule-amount","input","2").await?;
     h.click("manage-schedule-run").await?;
     anyhow::ensure!(count("game")? > 0,"GUI scheduling did not save games");
@@ -566,12 +570,19 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     h.click("nav-6").await?;
     h.click("management-schedule").await?;
     h.input("manage-schedule-delete-games","change","true").await?;
+    h.input("manage-schedule-process-games","change","false").await?;
     h.input("manage-schedule-amount","input","1").await?;
     h.click("manage-schedule-run").await?;
     anyhow::ensure!(count("game")? > 0 && count("player_game_batting")? == 0,"delete games did not clear game results before scheduling");
     let year=chrono::Local::now().year() as i64;
     let season:(i64,i64,i64)=db.get_conn()?.query_row("SELECT current_season,scheduled_season,current_round_seq FROM game_season",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
     anyhow::ensure!(season==(year,year,1),"delete games did not reset the season cursor: {season:?}");
-    println!("GUI management checks passed: validation, languages, error recovery, manager-only and player generation, delete players, scheduling, delete games, processing, diagnostics, duplicate suppression, navigation survival, automatic refresh and statistics.");
+    // Process games must run the created schedule without contact diagnostics.
+    h.input("manage-schedule-delete-games","change","true").await?;
+    h.input("manage-schedule-process-games","change","true").await?;
+    h.input("manage-schedule-amount","input","1").await?;
+    h.click("manage-schedule-run").await?;
+    anyhow::ensure!(count("player_game_batting")? > 0 && count("player_game_contact_state")? == 0,"scheduling with process games did not simulate the created schedule without diagnostics");
+    println!("GUI management checks passed: validation, languages, error recovery, manager-only and player generation, delete players, scheduling, delete games, schedule processing, processing, diagnostics, duplicate suppression, navigation survival, automatic refresh and statistics.");
     Ok(())
 }

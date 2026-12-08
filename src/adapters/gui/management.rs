@@ -16,7 +16,7 @@ impl Operation {
     }
     fn description(self) -> &'static str {
         match self {
-            Self::Schedule => "指定年数分のシーズン日程を追加します。「既存試合を削除」を選ぶと、既存の試合データを削除して現在年から作り直します。",
+            Self::Schedule => "指定年数分のシーズン日程を追加します。「既存試合を削除」を選ぶと、既存の試合データを削除して現在年から作り直します。「試合進行」を選ぶと、作成した日程の試合を診断なしで進めます。",
             Self::Generate => "選手を作成してチームに分配し、監督がいないチームに監督を配置します。0人で監督のみ補充できます。",
             Self::Process => "選択したシーズンの未処理試合をすべて進めます。「診断付き」を選ぶと詳細な接触診断データを記録します。データ容量が増えます。",
         }
@@ -32,17 +32,35 @@ impl Operation {
     fn parse(self, value: &str) -> Option<u16> {
         value.parse::<u16>().ok().filter(|n| *n >= self.min() && *n <= self.max())
     }
-    fn execute(self, amount: u16, season: Option<u16>, diagnostics: bool, delete_players: bool, delete_games: bool, progress: impl FnMut(u16)) -> anyhow::Result<Option<management::GenerationReport>> {
+    fn execute(self, amount: u16, season: Option<u16>, diagnostics: bool, delete_players: bool, delete_games: bool, process_games: bool, mut progress: impl FnMut(JobProgress)) -> anyhow::Result<Option<management::GenerationReport>> {
         match self {
-            Self::Schedule => management::schedule_seasons_with_options(amount as u8, delete_games, progress)?,
-            Self::Generate => return management::generate_characters_with_options(amount, delete_players, progress).map(Some),
+            Self::Schedule => management::schedule_seasons_with_options(amount as u8, delete_games, process_games, |update| {
+                let update = match update {
+                    management::ScheduleProgress::Scheduled { completed, total } => JobProgress { operation: Self::Schedule, amount: total, completed, season: None },
+                    management::ScheduleProgress::Processing { season, completed, total } => JobProgress { operation: Self::Process, amount: total, completed, season: Some(season) },
+                };
+                progress(update);
+            })?,
+            Self::Generate => return management::generate_characters_with_options(amount, delete_players, |completed| {
+                progress(JobProgress { operation: Self::Generate, amount, completed, season: None });
+            }).map(Some),
             Self::Process => {
                 let season = season.ok_or_else(|| anyhow::anyhow!("No season selected."))?;
-                management::process_season_with_progress(season, diagnostics, progress)?;
+                management::process_season_with_progress(season, diagnostics, |completed| {
+                    progress(JobProgress { operation: Self::Process, amount, completed, season: Some(season) });
+                })?;
             }
         }
         Ok(None)
     }
+}
+
+#[derive(Clone, Copy)]
+struct JobProgress {
+    operation: Operation,
+    amount: u16,
+    completed: u16,
+    season: Option<u16>,
 }
 
 #[derive(Clone, Copy)]
@@ -53,16 +71,27 @@ struct JobRequest {
     diagnostics: bool,
     delete_players: bool,
     delete_games: bool,
+    process_games: bool,
 }
 
 #[derive(Clone, Default)]
 pub(super) struct JobState {
     pub busy: bool,
     operation: Option<Operation>,
+    phase: Option<Operation>,
     amount: u16,
     completed: u16,
     season: Option<u16>,
     outcome: Option<Result<Option<management::GenerationReport>, String>>,
+}
+
+impl JobState {
+    fn apply_progress(&mut self, update: JobProgress) {
+        self.phase = Some(update.operation);
+        self.amount = update.amount;
+        self.completed = update.completed;
+        self.season = update.season;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -90,25 +119,31 @@ pub(super) fn provide_controller(mut refresh: Signal<u32>) {
     let mut state = use_signal(JobState::default);
     let worker = use_coroutine(move |mut requests: UnboundedReceiver<JobRequest>| async move {
         while let Some(request) = requests.next().await {
-            let JobRequest { operation, amount, season, diagnostics, delete_players, delete_games } = request;
+            let JobRequest { operation, amount, season, diagnostics, delete_players, delete_games, process_games } = request;
             let (progress, mut updates) = tokio::sync::mpsc::unbounded_channel();
             let mut work = tokio::task::spawn_blocking(move || {
-                operation.execute(amount, season, diagnostics, delete_players, delete_games, |n| { let _ = progress.send(n); })
+                operation.execute(amount, season, diagnostics, delete_players, delete_games, process_games, |n| { let _ = progress.send(n); })
             });
             let result = loop {
                 tokio::select! {
-                    Some(n) = updates.recv() => state.write().completed = n,
+                    Some(update) = updates.recv() => state.write().apply_progress(update),
                     result = &mut work => break result,
                 }
             };
             // Drain messages that raced with the task completing, including the
             // last successfully saved unit before a later failure.
-            while let Ok(n) = updates.try_recv() { state.write().completed = n; }
+            while let Ok(update) = updates.try_recv() { state.write().apply_progress(update); }
             let outcome = match result {
                 Ok(result) => result.map_err(|e| format!("{e:#}")),
                 Err(error) => Err(format!("Worker failed: {error}")),
             };
-            if outcome.is_ok() { state.write().completed = amount; }
+            if outcome.is_ok() {
+                let mut job = state.write();
+                job.phase = Some(operation);
+                job.amount = amount;
+                job.completed = amount;
+                job.season = season;
+            }
             state.write().outcome = Some(outcome);
             state.write().busy = false;
             // A failed batch may also have saved some work. Always reload.
@@ -126,7 +161,8 @@ pub(super) fn Management(refresh: u32) -> Element {
     let balance_tab_id = "management-balance";
     let diagnostics = use_signal(|| false);
     let delete_players = use_signal(|| false);
-    let delete_games = use_signal(|| false);
+    let delete_games = use_signal(|| true);
+    let process_games = use_signal(|| true);
     let process_season = use_signal(|| None::<u16>);
     let scheduled_seasons = use_resource(use_reactive((&refresh,), |(refresh,)| async move {
         let _ = refresh;
@@ -142,9 +178,10 @@ pub(super) fn Management(refresh: u32) -> Element {
         Some(Err(error)) => (Vec::new(), Some(error.clone())),
         None => (Vec::new(), None),
     };
+    let display_operation = job.phase.or(job.operation);
     rsx! {
         p {class:"muted", {tr("リーグ全体が対象です。各処理の完了後に試合結果・成績・選手一覧を自動更新します。")}}
-        if let Some(operation) = job.operation {
+        if let Some(operation) = display_operation {
             section {class:if job.outcome.as_ref().is_some_and(|r|r.is_err()) {"error"} else {"panel job-status"},
                 role:if job.outcome.as_ref().is_some_and(|r|r.is_err()) {"alert"} else {"status"}, aria_live:"polite",
                 h3 { {tr(operation.title())} " · " {tr(if job.busy {"実行中…"} else if job.outcome.as_ref().is_some_and(|r|r.is_err()) {"処理に失敗しました"} else {"完了しました"})} }
@@ -190,7 +227,7 @@ pub(super) fn Management(refresh: u32) -> Element {
             }
         }
         if let Some(operation) = tab() {
-            OperationCard {operation, amount:amounts[operation.index()],diagnostics,delete_players,delete_games,
+            OperationCard {operation, amount:amounts[operation.index()],diagnostics,delete_players,delete_games,process_games,
                 seasons, seasons_error, season:process_season, busy:job.busy}
         } else {
             super::balance_settings::BalanceSettings {busy:job.busy}
@@ -199,7 +236,7 @@ pub(super) fn Management(refresh: u32) -> Element {
 }
 
 #[component]
-fn OperationCard(operation: Operation, mut amount: Signal<String>, mut diagnostics: Signal<bool>, mut delete_players: Signal<bool>, mut delete_games: Signal<bool>, seasons: Vec<management::ScheduledSeason>, seasons_error: Option<String>, mut season: Signal<Option<u16>>, busy: bool) -> Element {
+fn OperationCard(operation: Operation, mut amount: Signal<String>, mut diagnostics: Signal<bool>, mut delete_players: Signal<bool>, mut delete_games: Signal<bool>, mut process_games: Signal<bool>, seasons: Vec<management::ScheduledSeason>, seasons_error: Option<String>, mut season: Signal<Option<u16>>, busy: bool) -> Element {
     let controller = use_context::<Controller>();
     let selected_season = season()
         .and_then(|year| seasons.iter().find(|entry| entry.season == year).copied())
@@ -235,6 +272,11 @@ fn OperationCard(operation: Operation, mut amount: Signal<String>, mut diagnosti
                         onchange:move |event| delete_games.set(event.checked())}
                     {tr("既存試合を削除")}
                 }
+                label {class:"diagnostics-option",r#for:format!("manage-{id}-process-games"),
+                    input {id:format!("manage-{id}-process-games"),r#type:"checkbox",checked:process_games(),disabled:busy,
+                        onchange:move |event| process_games.set(event.checked())}
+                    {tr("試合進行")}
+                }
             }
             if operation == Operation::Generate {
                 label {class:"diagnostics-option",r#for:format!("manage-{id}-delete-players"),
@@ -254,10 +296,10 @@ fn OperationCard(operation: Operation, mut amount: Signal<String>, mut diagnosti
                 onclick:move |_| {
                     if operation == Operation::Process {
                         if let Some(entry) = selected_season {
-                            controller.submit(JobRequest {operation, amount:entry.rounds, season:Some(entry.season), diagnostics:diagnostics(), delete_players:delete_players(), delete_games:delete_games()});
+                            controller.submit(JobRequest {operation, amount:entry.rounds, season:Some(entry.season), diagnostics:diagnostics(), delete_players:delete_players(), delete_games:delete_games(), process_games:process_games()});
                         }
                     } else if let Some(n)=operation.parse(&amount()) {
-                        controller.submit(JobRequest {operation, amount:n, season:None, diagnostics:diagnostics(), delete_players:delete_players(), delete_games:delete_games()});
+                        controller.submit(JobRequest {operation, amount:n, season:None, diagnostics:diagnostics(), delete_players:delete_players(), delete_games:delete_games(), process_games:process_games()});
                     }
                 },
                 {tr("実行")}}
@@ -281,5 +323,12 @@ mod tests {
             for invalid in ["", "-1", "1.5", "65536", "abc"] { assert_eq!(operation.parse(invalid), None); }
         }
         for operation in [Operation::Schedule, Operation::Process] {assert_eq!(operation.parse("0"), None);}
+    }
+    #[test]
+    fn schedule_processing_phase_reports_process_games_progress() {
+        let mut state = JobState { operation: Some(Operation::Schedule), amount: 1, ..Default::default() };
+        state.apply_progress(JobProgress { operation: Operation::Process, amount: 140, completed: 12, season: Some(2026) });
+        assert_eq!(state.phase, Some(Operation::Process));
+        assert_eq!((state.amount, state.completed, state.season), (140, 12, Some(2026)));
     }
 }
