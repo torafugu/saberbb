@@ -89,6 +89,8 @@ mod popup_zone;
 mod moving_collision_audit;
 #[path = "support/pickup_timing_audit.rs"]
 mod pickup_timing_audit;
+#[path = "support/catcher_fatigue_recovery.rs"]
+mod catcher_fatigue_recovery;
 #[path = "support/position_fatigue_comparison.rs"]
 mod position_fatigue_comparison;
 #[path = "support/scheduled_batting_comparison.rs"]
@@ -153,6 +155,9 @@ struct Args {
     /// Compare fatigue penalties on and off for two batters in seeded schedule replays.
     #[arg(long, num_args = 2, action = clap::ArgAction::Set, value_names = ["BATTER_ID", "OTHER_BATTER_ID"], conflicts_with = "paired_batter_abilities")]
     position_player_fatigue_batters: Vec<i64>,
+    /// Replay catcher usage with 45% and 60% daily position-player fatigue retention.
+    #[arg(long, conflicts_with_all = ["position_player_fatigue_batters", "paired_batter_abilities"])]
+    catcher_fatigue_recovery_comparison: bool,
     /// Replay one batter's simulated swings at alternate speeds on the same pitches.
     #[arg(long, conflicts_with_all = [
         "vertical_contact_sweep", "vertical_contact_comparison", "vertical_contact_paired_fielding",
@@ -1312,7 +1317,8 @@ fn schedules(
             WHERE p.id IN (?5, ?6) AND p.team_id IN (g.away_team_id, g.home_team_id)
         ))
         AND (NOT ?7 OR (g.actual_date IS NOT NULL AND g.actual_date != '1900-01-01'))
-        ORDER BY g.round_seq,g.seq,g.id LIMIT ?2")?;
+        ORDER BY CASE WHEN ?8 THEN g.planned_date END,
+                 CASE WHEN NOT ?8 THEN g.round_seq END, g.seq, g.id LIMIT ?2")?;
     let mut rows = query.query(rusqlite::params![
         args.season,
         args.games.map(|v| v as i64).unwrap_or(-1),
@@ -1332,6 +1338,7 @@ fn schedules(
             || args.infield_position_comparison
             || !args.paired_batter_abilities.is_empty()
             || fatigue_comparison
+            || args.catcher_fatigue_recovery_comparison
             || !args.single_profile_batter_ids.is_empty()
             || !args.batted_ball_hit_conversion_batter_ids.is_empty()
             || args.bat_control_correction_comparison
@@ -1339,7 +1346,8 @@ fn schedules(
             || args.outfield_air_direction_comparison,
         target_batters.first(),
         target_batters.get(1),
-        fatigue_comparison,
+        fatigue_comparison || args.catcher_fatigue_recovery_comparison,
+        args.catcher_fatigue_recovery_comparison,
     ])?;
     let mut teams = BTreeMap::<u16, Team>::new();
     let mut games = Vec::new();
@@ -1523,6 +1531,11 @@ fn run(args: Args) -> Result<()> {
     let games = schedules(&conn, &repo, &args)?;
     let input_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&games)?));
     I18nManager::init("en-US");
+    if args.catcher_fatigue_recovery_comparison {
+        let report = catcher_fatigue_recovery::run(&args, &games, &conn, &repo, &input_hash)?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
     if let [first, second] = args.position_player_fatigue_batters.as_slice() {
         let report = position_fatigue_comparison::run(
             &args, &games, &conn, &repo, [*first, *second], &input_hash,
