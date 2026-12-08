@@ -1184,6 +1184,21 @@ Missing fielding records reduce catch coverage. The conditional double
 comparison excludes recorded ground-rule doubles, and the remaining
 double rate reflects the play and the runner.
 
+To inspect every non-home-run fair ball in the narrower EV [40, 45) m/s
+and vertical launch angle [25, 50) degree band, run the single-batter
+fielding audit against a database with completed games.
+
+```sh
+python3 tools/diagnostics/analyze_fly_fielding.py --season 2026 --batter-id 909 > fly_fielding_909.json
+```
+
+The script reads `SABERBB_DB` in read-only mode. It outputs the selected
+batter's play records and comparison counts for all other batters. The
+direction, first-bounce distance, wall contact, and saved outfield candidate
+diagnostics explain how plays were resolved. A projected first-bounce distance
+may be present on a caught fly. Missing candidate and fielding logs are
+reported as unknown where needed.
+
 Add a repeatable `--outfield-air-batter-id` to inspect why the outfielders
 could or could not catch balls in that same window.
 
