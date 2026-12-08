@@ -184,6 +184,20 @@ bat control, defensive reaction, catching, and catcher blocking also decline.
 The switch in Management → Balance Settings leaves fatigue-based lineup and
 substitution decisions active when execution penalties are disabled.
 
+To compare two batters with the fatigue penalty on and off, point `SABERBB_DB`
+at the season database. The schedule diagnostic runs both settings with each
+listed seed:
+
+```sh
+cargo run --release --example offense_season_check -- --season 2026 --position-player-fatigue-batters 938 909 --seeds 7,42,20261108
+```
+
+The diagnostic replays completed regular-season games for the selected
+batters' current teams. The report shows batting outcomes and both effective
+and logged swing speeds by fatigue at the pitch. Each arm starts a game with the same pregame history from
+the database. Replays use the current rosters and settings and do not save game
+results or change the database settings.
+
 The application continues to read UI preferences from `default-config.toml`.
 
 - macOS: `~/Library/Application Support/jp.cosmi.saberbb/default-config.toml`

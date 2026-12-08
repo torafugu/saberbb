@@ -1406,6 +1406,8 @@ mod tests {
 
     #[test]
     fn scheduled_position_player_fatigue_uses_history_and_can_be_disabled() {
+        use crate::domain::shared::game_state::with_position_fatigue_audit;
+
         let mut schedule = schedule(1);
         schedule.max_inning = 1;
         let position_fatigue = [&schedule.away_team, &schedule.home_team]
@@ -1424,15 +1426,26 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-            let result = simulation
-                .simulate_with_pregame(
-                    schedule.clone(),
-                    Box::new(RealRng::from_seed(73)),
-                    Some(5000),
-                    false,
-                    &pregame,
-                )
-                .unwrap();
+            let (result, fatigue_samples) =
+                with_position_fatigue_audit([2, 102], &pregame.position_fatigue, || {
+                    simulation.simulate_with_pregame(
+                        schedule.clone(),
+                        Box::new(RealRng::from_seed(73)),
+                        Some(5000),
+                        false,
+                        &pregame,
+                    )
+                });
+            let result = result.unwrap();
+            assert!(!fatigue_samples.is_empty());
+            for sample in &fatigue_samples {
+                assert!([2, 102].contains(&sample.batter_id));
+                assert!(sample.fatigue >= 1.20);
+                assert_eq!(sample.effective_swing_speed_ms, 32.0 * speed_factor);
+                assert!(result.player_battings.iter().any(|row| {
+                    row.count_seq == sample.count_seq && row.batter_id == sample.batter_id
+                }));
+            }
 
             let mut speeds = result
                 .player_battings
