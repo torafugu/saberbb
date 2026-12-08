@@ -79,7 +79,7 @@ pub struct SeasonPitchingLine {
     pub runs: u32,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SeasonPitchingStats {
     pub pitchers: BTreeMap<i64, SeasonPitchingLine>,
     pub season_total: SeasonPitchingLine,

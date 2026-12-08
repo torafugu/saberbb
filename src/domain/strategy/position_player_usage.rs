@@ -94,6 +94,9 @@ impl PositionPlayerPregame<'_> {
     }
 }
 
+/// Fraction of position-player fatigue that remains after one calendar day.
+pub const POSITION_PLAYER_DAILY_FATIGUE_RETENTION: f64 = 0.45;
+
 /// Load accumulated during one game, on the same scale as pregame fatigue.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct PositionPlayerWorkload {
@@ -108,7 +111,7 @@ impl PositionPlayerWorkload {
     }
 
     pub(crate) fn remaining(self, elapsed_days: i64) -> f64 {
-        self.total() * 0.45_f64.powf(elapsed_days as f64)
+        self.total() * POSITION_PLAYER_DAILY_FATIGUE_RETENTION.powf(elapsed_days as f64)
     }
 }
 

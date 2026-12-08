@@ -153,7 +153,7 @@ pub struct SqlGameRepository {
     db_client: DbClient,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ReplayPregame {
     pub pitcher_loads: BTreeMap<i64, f64>,
     pub position_fatigue: BTreeMap<i64, f64>,

@@ -198,6 +198,19 @@ and logged swing speeds by fatigue at the pitch. Each arm starts a game with the
 the database. Replays use the current rosters and settings and do not save game
 results or change the database settings.
 
+To compare catcher usage at 45% and 60% daily fatigue retention, use the
+completed regular-season schedule:
+
+```sh
+cargo run --release --example offense_season_check -- --season 2026 --catcher-fatigue-recovery-comparison --seeds 7,42,20261108
+```
+
+Both arms enable fatigue penalties and carry their own simulated position-player
+workload forward. The output reports catcher starts, defensive innings, longest
+consecutive start streaks, and next-day start rates by the starting catcher's
+prior pitch count. Use `SABERBB_DB` to select a source database. The comparison
+reads from that database and writes the report to standard output.
+
 The application continues to read UI preferences from `default-config.toml`.
 
 - macOS: `~/Library/Application Support/jp.cosmi.saberbb/default-config.toml`
