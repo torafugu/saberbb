@@ -47,6 +47,8 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 #[path = "support/batter_ability_comparison.rs"]
 mod batter_ability_comparison;
+#[path = "support/joint_batting_ability.rs"]
+mod joint_batting_ability;
 #[path = "support/batted_ball_hit_conversion.rs"]
 mod batted_ball_hit_conversion;
 #[path = "support/batting_balance_comparison.rs"]
@@ -132,7 +134,7 @@ mod vertical_contact_replay;
         "pitch_timing_noise_floor_comparison", "batted_ball_hit_conversion_batter_ids",
         "outfield_depth_comparison", "outfield_alignment_audit", "outfield_depth_policy_comparison",
         "infield_position_audit", "infield_position_comparison", "single_profile_batter_ids",
-        "scheduled_batting_balance_batter"
+        "scheduled_batting_balance_batter", "joint_batting_ability_batters"
     ])
     .conflicts_with_all([
         "paired_bat_control", "paired_attack_angle", "paired_batting_eye_timing",
@@ -161,6 +163,13 @@ struct Args {
         "balance_contact_audit_mode"
     ])]
     scheduled_batting_balance_batter: Option<i64>,
+    /// Replay fixed swings at roster-median or live power, speed, and batting eye.
+    #[arg(long, num_args = 1.., value_delimiter = ',', conflicts_with_all = [
+        "player_form_batters", "paired_batter_abilities", "position_player_fatigue_batters",
+        "catcher_fatigue_recovery_comparison", "catcher_lineup_fatigue_comparison",
+        "balance_contact_audit_mode"
+    ])]
+    joint_batting_ability_batters: Vec<i64>,
     /// Swap swing speed, bat control and attack angle separately on each of two batters' pitches.
     #[arg(long, num_args = 2, action = clap::ArgAction::Set, value_names = ["BATTER_ID", "OTHER_BATTER_ID"])]
     paired_batter_abilities: Vec<i64>,
@@ -1555,6 +1564,11 @@ fn run(args: Args) -> Result<()> {
     let games = schedules(&conn, &repo, &args)?;
     let input_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&games)?));
     I18nManager::init("en-US");
+    if !args.joint_batting_ability_batters.is_empty() {
+        let report = joint_batting_ability::run(&args, &games, &conn, &repo, &input_hash)?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
     if let Some(batter_id) = args.scheduled_batting_balance_batter {
         let report =
             scheduled_batting_balance::run(&args, &games, &conn, &repo, batter_id, &input_hash)?;
