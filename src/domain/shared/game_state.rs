@@ -57,6 +57,7 @@ use tracing::info;
 mod balk;
 mod pickoff;
 mod position_player_fatigue;
+pub use position_player_fatigue::{PositionFatiguePitch, with_position_fatigue_audit};
 mod steal;
 mod contact_first_ev_audit;
 pub use contact_first_ev_audit::{
@@ -1851,6 +1852,7 @@ impl GameState {
         swing_decision.location_x = pitched_ball.actual_location.x;
         swing_decision.location_y = pitched_ball.actual_location.y;
         let decision_count_seq = self.count_seq;
+        self.record_position_fatigue_pitch(batter_id, batter.swing_speed);
         let swing_execution = if hit_and_run
             && matches!(
                 pitched_ball.actual_location.call(batter.batting_side),

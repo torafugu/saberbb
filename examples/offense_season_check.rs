@@ -89,6 +89,8 @@ mod popup_zone;
 mod moving_collision_audit;
 #[path = "support/pickup_timing_audit.rs"]
 mod pickup_timing_audit;
+#[path = "support/position_fatigue_comparison.rs"]
+mod position_fatigue_comparison;
 #[path = "support/scheduled_batting_comparison.rs"]
 mod scheduled_batting_comparison;
 #[path = "support/selected_intent_audit.rs"]
@@ -148,6 +150,9 @@ struct Args {
     /// Swap swing speed, bat control and attack angle separately on each of two batters' pitches.
     #[arg(long, num_args = 2, action = clap::ArgAction::Set, value_names = ["BATTER_ID", "OTHER_BATTER_ID"])]
     paired_batter_abilities: Vec<i64>,
+    /// Compare fatigue penalties on and off for two batters in seeded schedule replays.
+    #[arg(long, num_args = 2, action = clap::ArgAction::Set, value_names = ["BATTER_ID", "OTHER_BATTER_ID"], conflicts_with = "paired_batter_abilities")]
+    position_player_fatigue_batters: Vec<i64>,
     /// Replay one batter's simulated swings at alternate speeds on the same pitches.
     #[arg(long, conflicts_with_all = [
         "vertical_contact_sweep", "vertical_contact_comparison", "vertical_contact_paired_fielding",
@@ -1286,6 +1291,12 @@ fn schedules(
     repo: &SqlGameRepository,
     args: &Args,
 ) -> Result<Vec<GameSchedule>> {
+    let fatigue_comparison = !args.position_player_fatigue_batters.is_empty();
+    let target_batters = if fatigue_comparison {
+        &args.position_player_fatigue_batters
+    } else {
+        &args.paired_batter_abilities
+    };
     let mut query=conn.prepare("SELECT g.id,g.season,g.round_seq,g.seq,g.planned_date,g.away_team_id,g.home_team_id,
         a.name AS away_team_name,h.name AS home_team_name,g.game_type,
         st.id AS stadium_id,st.name AS stadium_name,st.foul_pole_distance AS stadium_foul_pole_distance,
@@ -1300,6 +1311,7 @@ fn schedules(
             SELECT 1 FROM player_info p
             WHERE p.id IN (?5, ?6) AND p.team_id IN (g.away_team_id, g.home_team_id)
         ))
+        AND (NOT ?7 OR (g.actual_date IS NOT NULL AND g.actual_date != '1900-01-01'))
         ORDER BY g.round_seq,g.seq,g.id LIMIT ?2")?;
     let mut rows = query.query(rusqlite::params![
         args.season,
@@ -1319,13 +1331,15 @@ fn schedules(
             || args.infield_position_audit
             || args.infield_position_comparison
             || !args.paired_batter_abilities.is_empty()
+            || fatigue_comparison
             || !args.single_profile_batter_ids.is_empty()
             || !args.batted_ball_hit_conversion_batter_ids.is_empty()
             || args.bat_control_correction_comparison
             || args.bat_transfer_comparison
             || args.outfield_air_direction_comparison,
-        args.paired_batter_abilities.first(),
-        args.paired_batter_abilities.get(1),
+        target_batters.first(),
+        target_batters.get(1),
+        fatigue_comparison,
     ])?;
     let mut teams = BTreeMap::<u16, Team>::new();
     let mut games = Vec::new();
@@ -1509,6 +1523,13 @@ fn run(args: Args) -> Result<()> {
     let games = schedules(&conn, &repo, &args)?;
     let input_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&games)?));
     I18nManager::init("en-US");
+    if let [first, second] = args.position_player_fatigue_batters.as_slice() {
+        let report = position_fatigue_comparison::run(
+            &args, &games, &conn, &repo, [*first, *second], &input_hash,
+        )?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
     if let [first, second] = args.paired_batter_abilities.as_slice() {
         let report = batter_ability_comparison::run(
             &args,

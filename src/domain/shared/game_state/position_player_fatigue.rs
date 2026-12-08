@@ -1,5 +1,6 @@
 use super::{ActiveBatter, BatterInfo, CatcherInfo, FielderInfo, GameState, RunningSkills};
 use crate::domain::strategy::position_player_usage::position_player_fatigue;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 /// Bounded execution penalty on the same fatigue scale as lineup management.
@@ -43,7 +44,63 @@ impl ExecutionFatigue {
     }
 }
 
+pub struct PositionFatiguePitch {
+    pub count_seq: u16,
+    pub batter_id: i64,
+    pub fatigue: f64,
+    pub effective_swing_speed_ms: f64,
+}
+
+struct FatigueAudit {
+    entering: BTreeMap<i64, f64>,
+    pitches: Vec<PositionFatiguePitch>,
+}
+
+thread_local! {
+    static AUDIT: RefCell<Option<FatigueAudit>> = const { RefCell::new(None) };
+}
+
+/// Trace selected batters' workload before each pitch, including when penalties are off.
+pub fn with_position_fatigue_audit<T>(
+    batter_ids: [i64; 2],
+    entering: &BTreeMap<i64, f64>,
+    run: impl FnOnce() -> T,
+) -> (T, Vec<PositionFatiguePitch>) {
+    struct Restore(Option<FatigueAudit>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            AUDIT.replace(self.0.take());
+        }
+    }
+    let entering = batter_ids
+        .into_iter()
+        .map(|id| (id, entering.get(&id).copied().unwrap_or_default()))
+        .collect();
+    let _restore = Restore(AUDIT.replace(Some(FatigueAudit {
+        entering,
+        pitches: Vec::new(),
+    })));
+    let result = run();
+    let pitches = AUDIT.take().expect("fatigue audit is active").pitches;
+    (result, pitches)
+}
+
 impl GameState {
+    pub(super) fn record_position_fatigue_pitch(&self, batter_id: i64, swing_speed_ms: f64) {
+        AUDIT.with_borrow_mut(|slot| {
+            if let Some(audit) = slot
+                && audit.entering.contains_key(&batter_id)
+            {
+                audit.pitches.push(PositionFatiguePitch {
+                    count_seq: self.count_seq,
+                    batter_id,
+                    fatigue: position_player_fatigue(&audit.entering, &self.game_result, batter_id),
+                    effective_swing_speed_ms: swing_speed_ms,
+                });
+            }
+        });
+    }
+
     pub(crate) fn enable_position_player_execution_fatigue(
         &mut self,
         entering: &BTreeMap<i64, f64>,
