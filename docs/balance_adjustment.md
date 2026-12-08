@@ -1184,6 +1184,23 @@ Missing fielding records reduce catch coverage. The conditional double
 comparison excludes recorded ground-rule doubles, and the remaining
 double rate reflects the play and the runner.
 
+To test whether ground-ball defense or line-drive contact lift can lower
+high batting averages while preserving home runs, run the saved-settings
+comparison using the database in `SABERBB_DB`.
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --seeds 7,42,20261108 --scheduled-batting-balance-batter 909 > scheduled_batting_balance_2026.json
+```
+
+This compares the baseline, the experimental force play at first from right
+field, and a 15 mm LineDrive contact offset. Each trial starts from the same
+saved pregame history and per-game seeds. Trial results do not feed the next
+game, and injuries are omitted. The report includes league and target
+batting lines, the top qualified batting average, the maximum home-run
+count, and hit rates on hard grounders and low liners. Baseline reports include first-base
+timing and infield interception diagnostics. The trials do not change
+ordinary gameplay or write to the source database.
+
 To inspect every non-home-run fair ball in the narrower EV [40, 45) m/s
 and vertical launch angle [25, 50) degree band, run the single-batter
 fielding audit against a database with completed games.

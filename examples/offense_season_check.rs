@@ -95,6 +95,8 @@ mod catcher_fatigue_recovery;
 mod player_form_comparison;
 #[path = "support/position_fatigue_comparison.rs"]
 mod position_fatigue_comparison;
+#[path = "support/scheduled_batting_balance.rs"]
+mod scheduled_batting_balance;
 #[path = "support/scheduled_batting_comparison.rs"]
 mod scheduled_batting_comparison;
 #[path = "support/selected_intent_audit.rs"]
@@ -129,7 +131,8 @@ mod vertical_contact_replay;
     .args([
         "pitch_timing_noise_floor_comparison", "batted_ball_hit_conversion_batter_ids",
         "outfield_depth_comparison", "outfield_alignment_audit", "outfield_depth_policy_comparison",
-        "infield_position_audit", "infield_position_comparison", "single_profile_batter_ids"
+        "infield_position_audit", "infield_position_comparison", "single_profile_batter_ids",
+        "scheduled_batting_balance_batter"
     ])
     .conflicts_with_all([
         "paired_bat_control", "paired_attack_angle", "paired_batting_eye_timing",
@@ -151,6 +154,13 @@ mod vertical_contact_replay;
 struct Args {
     #[arg(long)]
     season: u16,
+    /// Compare right-field force plays and a 15 mm LineDrive offset using saved game settings.
+    #[arg(long, value_name = "BATTER_ID", conflicts_with_all = [
+        "player_form_batters", "paired_batter_abilities", "position_player_fatigue_batters",
+        "catcher_fatigue_recovery_comparison", "catcher_lineup_fatigue_comparison",
+        "balance_contact_audit_mode"
+    ])]
+    scheduled_batting_balance_batter: Option<i64>,
     /// Swap swing speed, bat control and attack angle separately on each of two batters' pitches.
     #[arg(long, num_args = 2, action = clap::ArgAction::Set, value_names = ["BATTER_ID", "OTHER_BATTER_ID"])]
     paired_batter_abilities: Vec<i64>,
@@ -1545,6 +1555,12 @@ fn run(args: Args) -> Result<()> {
     let games = schedules(&conn, &repo, &args)?;
     let input_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&games)?));
     I18nManager::init("en-US");
+    if let Some(batter_id) = args.scheduled_batting_balance_batter {
+        let report =
+            scheduled_batting_balance::run(&args, &games, &conn, &repo, batter_id, &input_hash)?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
     if !args.player_form_batters.is_empty() {
         let report = player_form_comparison::run(&args, &games, &conn, &repo, &input_hash)?;
         println!("{}", serde_json::to_string_pretty(&report)?);
