@@ -129,6 +129,7 @@ pub struct SimulationConfig {
     pub pitch_execution_fatigue: bool,
     pub position_player_execution_fatigue: bool,
     pub player_injuries: bool,
+    pub player_form: bool,
     pub scheduled_game_seed: Option<u64>,
 }
 
@@ -161,6 +162,7 @@ impl Default for SimulationConfig {
             pitch_execution_fatigue: false,
             position_player_execution_fatigue: true,
             player_injuries: true,
+            player_form: true,
             scheduled_game_seed: None,
         }
     }

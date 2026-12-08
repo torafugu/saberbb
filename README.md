@@ -257,6 +257,20 @@ most recent simulated game date, set `SABERBB_DB` and run:
 cargo run -- --injuries
 ```
 
+**Player form** is enabled for scheduled games and can be switched off in
+Management → Balance Settings. Every player alternates between hot, neutral,
+and cold stretches in calendar days. Near the standard `consistency` value of
+0.03, hot and cold stretches last 5–9 days with 2–4 neutral days in between.
+Higher consistency lengthens hot stretches and shortens cold stretches.
+
+Form changes swing speed, bat control, swing timing, and batting eye for
+batters, and velocity and control for pitchers. Each adjusted ability gets a
+smaller hot boost and a larger cold penalty as its baseline rises. Form
+affects lineup selection and game execution. Swing-speed caps still apply.
+A player's form is reproducible by player, season, date, and the scheduled
+game seed. A fixed fallback is used when the scheduled game seed is blank,
+and stored player ratings are preserved.
+
 The application continues to read UI preferences from `default-config.toml`.
 
 - macOS: `~/Library/Application Support/jp.cosmi.saberbb/default-config.toml`
