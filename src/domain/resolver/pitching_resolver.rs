@@ -29,7 +29,7 @@ const TRACKING_START_SEC: f64 = 0.020;
 const TRACKING_ADJUSTMENT_LEAD_SEC: f64 = 0.100;
 const REFERENCE_PITCH_SPIN_RPM: f64 = 2300.0;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct PitchTimingEyeCompression {
     pub(crate) scale: f64,
     pub(crate) rating_offset: f64,
