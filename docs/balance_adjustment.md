@@ -1189,6 +1189,28 @@ Missing fielding records reduce catch coverage. The conditional double
 comparison excludes recorded ground-rule doubles, and the remaining
 double rate reflects the play and the runner.
 
+To measure how swing power, swing speed and batting eye work together on
+the same pitches, use the fixed-swing ability audit with `SABERBB_DB`.
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --seeds 7,42,20261108 --joint-batting-ability-batters 909,938,995 > joint_batting_ability_2026.json
+```
+
+The eight masks use roster medians for clear bits and live values for set
+bits, in power, speed and batting-eye order. Mask 7 must reproduce the
+official swing. The pitcher, game situation, swing decision, intent, and
+random draws are held fixed. Compare outcomes per swing, including solid
+contacts, hard fair balls, home runs, and doubles. The paired results do
+not predict full-season batting averages.
+
+The timing experiment compares individual-only compression with a choice
+between it and an independent group floor. Any one of batting eye, swing
+timing, or bat control reaching its roster 80th percentile allows the
+30 mm group floor. The trial chooses whichever of the two policies gives
+the larger effective timing observation noise and applies only that one.
+Spatial tracking, swing speed, and swing power keep their live values in
+both timing arms. Ordinary gameplay uses its saved settings.
+
 To test whether ground-ball defense or line-drive contact lift can lower
 high batting averages while preserving home runs, run the saved-settings
 comparison using the database in `SABERBB_DB`.

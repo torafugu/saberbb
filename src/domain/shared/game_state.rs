@@ -104,7 +104,10 @@ pub use intent_aim_audit::{
     with_swing_timing_compression_audit, with_two_strike_bat_control_correction_audit,
 };
 mod batter_ability_audit;
-pub use batter_ability_audit::{BatterAbilityPitch, BatterAbilityReplay, with_batter_ability_audit};
+pub use batter_ability_audit::{
+    BatterAbilityPitch, BatterAbilityReplay, JointAbilityOutcome, JointAbilityReference,
+    with_batter_ability_audit, with_joint_ability_audit,
+};
 mod paired_contact;
 use paired_contact::PairedSwing;
 pub use paired_contact::{FenceAudit, PairedContactPlay, with_paired_contact_fielding};
@@ -1844,6 +1847,19 @@ impl GameState {
                 observation,
             ).timing_offset_sec)
         })?;
+        let joint_ability = batter_ability_audit::replay_joint_displacements(
+            batter_id,
+            &batter,
+            observation,
+            self.pitch_timing_eye_compression,
+            |eye, observation| {
+                let mut rng = self.rng.fork().ok_or(GameError::PairedContactRng)?;
+                Ok(calculate_pitch_offset_with_timing(
+                    rng.as_mut(), &pitched_ball, &expected_ball, &matchup, &location_bias,
+                    eye, self.base_four_seam_speed, observation,
+                ))
+            },
+        )?;
         let pitch_displacement = calculate_pitch_offset_with_timing(
             self.rng.as_mut(),
             &pitched_ball,
@@ -1966,7 +1982,7 @@ impl GameState {
             self.record_batter_ability_trials(
                 &active_batter,
                 pitched_ball,
-                &pitch_displacement,
+                (&pitch_displacement, joint_ability.as_ref()),
                 &batting_factor,
                 intent,
                 hit_and_run,
