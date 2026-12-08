@@ -1600,6 +1600,8 @@ mod tests {
                     TEST_BASE_FOUR_SEAM_SPEED,
                     PitchTimingObservation {
                         batting_eye_override,
+                        // Isolate compression: the live noise floor clamps both eye ratings.
+                        position_noise_floor_m: 0.0,
                         pitch_familiarity: 0.15,
                         ..PitchTimingObservation::for_game(observe)
                     },
