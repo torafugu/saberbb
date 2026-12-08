@@ -5,7 +5,9 @@ use saberbb::{
     domain::{
         game_service::ScheduledGameSimulation,
         shared::{game::TB, player::Position},
-        strategy::position_player_usage::POSITION_PLAYER_DAILY_FATIGUE_RETENTION,
+        strategy::position_player_usage::{
+            POSITION_PLAYER_DAILY_FATIGUE_RETENTION, with_catcher_lineup_fatigue_scale,
+        },
     },
     repositories::game_repository::SqlGameRepository,
 };
@@ -167,10 +169,20 @@ pub(super) fn run(
     settings.position_player_execution_fatigue = true;
     let simulation = ScheduledGameSimulation::new(settings)?;
     let pregame = SqlGameRepository::replay_pregame(conn, games)?;
+    let standard_retention = POSITION_PLAYER_DAILY_FATIGUE_RETENTION;
+    let conditions: &[(f64, f64)] = if args.catcher_lineup_fatigue_comparison {
+        &[
+            (standard_retention, 1.0),
+            (standard_retention, 0.50),
+            (standard_retention, 0.25),
+        ]
+    } else {
+        &[(standard_retention, 1.0), (0.60, 1.0)]
+    };
     let mut results = Vec::new();
     for &seed in &args.seeds {
         let mut arms = Vec::new();
-        for retention in [POSITION_PLAYER_DAILY_FATIGUE_RETENTION, 0.60] {
+        for &(retention, lineup_scale) in conditions {
             let mut carried = FatigueHistory::new();
             let mut teams = BTreeMap::<u16, TeamUsage>::new();
             let mut next_day: [NextDayStarts; 4] = Default::default();
@@ -178,20 +190,19 @@ pub(super) fn run(
                 let mut history = history.clone();
                 history.position_fatigue =
                     entering_fatigue(game, &carried, &history.position_fatigue, retention);
-                let result = simulation
-                    .simulate_with_pregame(
+                let result = with_catcher_lineup_fatigue_scale(lineup_scale, || {
+                    simulation.simulate_with_pregame(
                         game.clone(),
                         Box::new(RealRng::from_seed(derived_seed(seed, game.id))),
                         Some(args.max_pitches),
                         false,
                         &history,
                     )
-                    .with_context(|| {
-                        format!(
-                            "simulate game {}, seed {seed}, retention {retention}",
-                            game.id
-                        )
-                    })?;
+                })
+                .with_context(|| format!(
+                    "simulate game {}, seed {seed}, retention {retention}, lineup scale {lineup_scale}",
+                    game.id
+                ))?;
                 observe_game(
                     &mut teams,
                     &mut next_day,
@@ -215,6 +226,7 @@ pub(super) fn run(
             }
             arms.push(json!({
                 "daily_fatigue_retention": retention,
+                "catcher_lineup_fatigue_deduction_scale": lineup_scale,
                 "teams": teams.iter().map(|(&id, usage)| usage.report(id)).collect::<Vec<_>>(),
                 "next_day_starts_by_prior_starter_pitches_caught": next_day.iter().map(|band| json!({
                     "opportunities": band.opportunities,
@@ -232,6 +244,11 @@ pub(super) fn run(
         "schedule_input_sha256": input_hash,
         "engine_source_sha256": saberbb::domain::seeded_diagnostic::ENGINE,
         "simulation_settings_for_both_arms": simulation.settings(),
+        "comparison": if args.catcher_lineup_fatigue_comparison {
+            "catcher_opening_lineup_fatigue_deduction"
+        } else {
+            "daily_fatigue_retention"
+        },
         "prior_caught_pitch_band_edges": PITCH_BAND_EDGES,
         "method": "Each arm starts from the source position-player fatigue on first appearance in the schedule, then carries its own workload forward for all position players. Pregame pitcher workload, pitching stats, and batting form are frozen to source history. Current rosters and planned game dates are used.",
         "next_day_definition": "Adjacent team games whose planned dates differ by one calendar day. Each observation uses the previous game's starting catcher and the pitches received while that player was catching.",

@@ -6,7 +6,7 @@ use crate::domain::shared::{
 };
 use crate::domain::util::sigmoid;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{cell::Cell, collections::BTreeMap};
 
 pub(crate) const DEFENSIVE_CHANGE_FIRST_INNING: u8 = 4;
 pub(crate) const DEFENSIVE_CHANGE_MIN_FATIGUE: f64 = 0.80;
@@ -57,6 +57,23 @@ impl ManagerLineupStrategy {
     }
 }
 
+thread_local! {
+    static CATCHER_LINEUP_FATIGUE_SCALE: Cell<f64> = const { Cell::new(1.0) };
+}
+
+/// Temporarily scale only the opening-lineup fatigue deduction for catchers.
+pub fn with_catcher_lineup_fatigue_scale<T>(scale: f64, run: impl FnOnce() -> T) -> T {
+    struct Restore(f64);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CATCHER_LINEUP_FATIGUE_SCALE.set(self.0);
+        }
+    }
+
+    let _restore = Restore(CATCHER_LINEUP_FATIGUE_SCALE.replace(scale));
+    run()
+}
+
 /// History available before the opening lineup is selected.
 #[derive(Clone, Copy)]
 pub struct PositionPlayerPregame<'a> {
@@ -85,11 +102,16 @@ impl PositionPlayerPregame<'_> {
             ManagerLineupStrategy::ConditionFirst => (1.6, 0.25),
             _ => (1.0, 0.05),
         };
+        let catcher_scale = if position == Position::C {
+            CATCHER_LINEUP_FATIGUE_SCALE.get()
+        } else {
+            1.0
+        };
         score(
             player,
             position,
             strategy.defensive_weight(position),
-            fatigue * fatigue_scale,
+            fatigue * fatigue_scale * catcher_scale,
         ) + form_weight * form
     }
 }
@@ -257,5 +279,39 @@ impl<'a> PositionPlayers<'a> {
                     .then_with(|| b.hitter.info.id.cmp(&a.hitter.info.id))
             });
         hitter
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::test_support::player;
+
+    #[test]
+    fn catcher_lineup_trial_only_scales_catchers_pregame_fatigue_deduction() {
+        let catcher = player(7, Position::C, None);
+        let history = PositionPlayerPregame {
+            fatigue: &BTreeMap::from([(7, 0.50)]),
+            batting_form: None,
+        };
+        for strategy in ManagerLineupStrategy::ALL {
+            let baseline = history.score(strategy, &catcher, Position::C);
+            let dh = history.score(strategy, &catcher, Position::DH);
+            let replacement = replacement_score(&catcher, Position::C, 0.50);
+            let rested = PositionPlayerPregame {
+                fatigue: &BTreeMap::new(),
+                batting_form: None,
+            }
+            .score(strategy, &catcher, Position::C);
+            for scale in [0.50, 0.25] {
+                with_catcher_lineup_fatigue_scale(scale, || {
+                    let adjusted = history.score(strategy, &catcher, Position::C);
+                    assert!((rested - adjusted - scale * (rested - baseline)).abs() < 1e-12);
+                    assert_eq!(history.score(strategy, &catcher, Position::DH), dh);
+                    assert_eq!(replacement_score(&catcher, Position::C, 0.50), replacement);
+                });
+                assert_eq!(history.score(strategy, &catcher, Position::C), baseline);
+            }
+        }
     }
 }
