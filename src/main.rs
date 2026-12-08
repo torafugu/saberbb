@@ -16,6 +16,12 @@ use tracing_subscriber::EnvFilter;
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    if args.injuries {
+        anyhow::ensure!(
+            std::env::var("SABERBB_DB").is_ok_and(|path| !path.trim().is_empty()),
+            "SABERBB_DB is not set or is blank"
+        );
+    }
     if args.gui && !cfg!(feature = "desktop") {
         anyhow::bail!("GUI support is optional. Run: cargo run --features desktop -- --gui");
     }
@@ -88,6 +94,12 @@ fn main() -> Result<()> {
     }
 
     // Execute VACUUM and PRAGMA optimize
+    if args.injuries {
+        let conn = SqlDb::new()?.get_conn()?;
+        let report = saberbb::repositories::player_injuries::report(&conn)?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    }
+
     if args.maintenance {
         maintenance()?;
     }
@@ -125,6 +137,7 @@ fn reset_season(conn: &mut rusqlite::Connection, year: i32) -> Result<()> {
     )?;
     saberbb::repositories::pitcher_workload::clear(&tx)?;
     saberbb::repositories::position_player_workload::clear(&tx)?;
+    saberbb::repositories::player_injuries::clear(&tx)?;
     saberbb::repositories::stat_cache::clear(&tx)?;
     tx.execute("UPDATE game_season SET current_season = ?1", [year])?;
     tx.execute("UPDATE game_season SET scheduled_season = ?1", [year - 1])?;
@@ -171,6 +184,10 @@ struct Args {
     /// Generate players and fill all vacant team manager positions
     #[arg(short, long)]
     generate: Option<u16>,
+
+    /// Print injury history and calendar-day recovery progress as JSON
+    #[arg(long)]
+    injuries: bool,
 
     /// Rebuild saved statistics from existing pitch logs
     #[arg(long)]

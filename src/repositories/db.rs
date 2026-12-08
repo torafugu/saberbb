@@ -338,6 +338,7 @@ fn setup_database(conn: &mut Connection, migrations_dir: &Path) -> Result<()> {
     }
     super::pitcher_workload::clear(&tx)?;
     super::position_player_workload::clear(&tx)?;
+    super::player_injuries::clear(&tx)?;
     crate::repositories::stat_cache::clear(&tx)?;
     tx.commit()?;
     Ok(())

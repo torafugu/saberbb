@@ -113,6 +113,8 @@ pub struct GameResult {
     pub away_total_point: u8,
     pub home_total_point: u8,
     pub player_entries: Vec<PlayerGameEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub injuries: Vec<super::injury::PlayerInjury>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub position_player_workloads:
         BTreeMap<i64, crate::domain::strategy::position_player_usage::PositionPlayerWorkload>,
@@ -140,6 +142,7 @@ impl GameResult {
             away_total_point: 0,
             home_total_point: 0,
             player_entries,
+            injuries: Vec::new(),
             position_player_workloads: BTreeMap::new(),
             player_pitchings: Vec::new(),
             player_battings: Vec::new(),

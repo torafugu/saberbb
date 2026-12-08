@@ -1,0 +1,360 @@
+//! Postgame injury events, recovery in calendar days, and pregame availability.
+use super::{
+    game::GameResult,
+    player::{Player, Position},
+    team::Team,
+};
+use crate::domain::random_provider::RandomProvider;
+use chrono::{Days, NaiveDate};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use strum_macros::{AsRefStr, EnumString};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, AsRefStr, EnumString)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum InjuryRegion {
+    Shoulder,
+    Elbow,
+    WristHand,
+    Back,
+    Knee,
+    Hamstring,
+    AnkleFoot,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, AsRefStr, EnumString)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum InjurySeverity {
+    Mild,
+    Moderate,
+    Severe,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayerInjury {
+    pub player_id: i64,
+    pub region: InjuryRegion,
+    pub severity: InjurySeverity,
+    pub injured_on: NaiveDate,
+    /// The first calendar date on which the player has fully recovered.
+    pub eligible_on: NaiveDate,
+}
+
+impl PlayerInjury {
+    pub fn recovery_progress(&self, date: NaiveDate) -> f64 {
+        let elapsed = (date - self.injured_on).num_days() as f64;
+        let duration = (self.eligible_on - self.injured_on).num_days().max(1) as f64;
+        (elapsed / duration).clamp(0.0, 1.0)
+    }
+
+    pub(crate) fn is_active_on(&self, date: NaiveDate) -> bool {
+        self.injured_on <= date && date < self.eligible_on
+    }
+}
+
+/// Keep a playable roster when the game has no farm-system call-ups or forfeits.
+pub(crate) fn apply_availability(
+    team: &mut Team,
+    injuries: &BTreeMap<i64, PlayerInjury>,
+    date: NaiveDate,
+) {
+    if injuries.is_empty() {
+        return;
+    }
+    let mut keep = BTreeSet::new();
+    let healthy = |p: &Player| !injuries.contains_key(&p.info.id);
+    let emergency_order = |p: &&Player| (injuries[&p.info.id].eligible_on, p.info.id);
+    for position in Position::ALL.into_iter().filter(|pos| *pos != Position::DH) {
+        let at_position = |p: &&Player| p.defense_skills.position == position;
+        if !team.players.iter().filter(at_position).any(healthy)
+            && let Some(backup) = team
+                .players
+                .iter()
+                .filter(at_position)
+                .min_by_key(emergency_order)
+        {
+            keep.insert(backup.info.id);
+        }
+    }
+    let can_bat =
+        |p: &&Player| p.defense_skills.position != Position::P && p.offense_skills.batter.is_some();
+    let available_batters = team
+        .players
+        .iter()
+        .filter(can_bat)
+        .filter(|p| healthy(p) || keep.contains(&p.info.id))
+        .count();
+    if available_batters < 9 {
+        let mut extras: Vec<_> = team
+            .players
+            .iter()
+            .filter(can_bat)
+            .filter(|p| !healthy(p) && !keep.contains(&p.info.id))
+            .collect();
+        extras.sort_by_key(emergency_order);
+        keep.extend(
+            extras
+                .into_iter()
+                .take(9 - available_batters)
+                .map(|p| p.info.id),
+        );
+    }
+    team.players
+        .retain(|p| healthy(p) || keep.contains(&p.info.id));
+    for player in &mut team.players {
+        if let Some(injury) = injuries.get(&player.info.id) {
+            apply_emergency_penalty(player, injury, date);
+        }
+    }
+}
+
+fn apply_emergency_penalty(player: &mut Player, injury: &PlayerInjury, date: NaiveDate) {
+    let severity = match injury.severity {
+        InjurySeverity::Mild => 0.04,
+        InjurySeverity::Moderate => 0.08,
+        InjurySeverity::Severe => 0.14,
+    };
+    let penalty = severity * (1.0 - injury.recovery_progress(date));
+    let (arm, mobility) = match injury.region {
+        InjuryRegion::Shoulder | InjuryRegion::Elbow | InjuryRegion::WristHand => (penalty, 0.0),
+        InjuryRegion::Back => (penalty, penalty),
+        InjuryRegion::Knee | InjuryRegion::Hamstring | InjuryRegion::AnkleFoot => {
+            (0.5 * penalty, penalty)
+        }
+    };
+    if let Some(batter) = &mut player.offense_skills.batter {
+        batter.swing_speed *= 1.0 - arm;
+        batter.bat_control -= 3.0 * arm;
+    }
+    player.offense_skills.running.speed *= 1.0 - mobility;
+    let defense = &mut player.defense_skills;
+    let fielding = |info: &mut super::player::FielderInfo| {
+        info.throw_speed *= 1.0 - arm;
+        info.running_speed *= 1.0 - mobility;
+    };
+    if let Some(pitcher) = &mut defense.pitcher {
+        pitcher.control -= 3.0 * penalty;
+        for pitch in &mut pitcher.pitch_skills {
+            pitch.velocity *= 1.0 - arm;
+        }
+        fielding(&mut pitcher.fielder_info);
+    }
+    if let Some(catcher) = &mut defense.catcher {
+        fielding(&mut catcher.fielder_info);
+    }
+    for fielder in [
+        &mut defense.corner_infielder,
+        &mut defense.middle_infielder,
+        &mut defense.outfielder,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        fielding(fielder);
+    }
+}
+
+pub(crate) fn sample_game_injuries(
+    result: &GameResult,
+    teams: [&Team; 2],
+    active: &BTreeMap<i64, PlayerInjury>,
+    pitcher_loads: &BTreeMap<i64, f64>,
+    fielder_loads: &BTreeMap<i64, f64>,
+    rng: &mut dyn RandomProvider,
+) -> Vec<PlayerInjury> {
+    let mut pitches: BTreeMap<i64, u32> = BTreeMap::new();
+    for pitch in &result.player_pitchings {
+        *pitches.entry(pitch.pitcher_id).or_default() += 1;
+    }
+    let catchers: BTreeSet<_> = result
+        .player_entries
+        .iter()
+        .filter(|entry| entry.position == Position::C)
+        .map(|entry| entry.player_id)
+        .collect();
+    let mut injuries = Vec::new();
+    let mut players: Vec<_> = teams.into_iter().flat_map(|team| &team.players).collect();
+    players.sort_unstable_by_key(|player| player.info.id);
+    for player in players {
+        let id = player.info.id;
+        if active.contains_key(&id) {
+            continue;
+        }
+        let (base_risk, regions) = if let Some(pitcher) = &player.defense_skills.pitcher {
+            let Some(&pitches) = pitches.get(&id) else {
+                continue;
+            };
+            let load = pitcher_loads.get(&id).copied().unwrap_or_default();
+            (pitcher_injury_risk(pitcher, pitches, load), PITCHER_REGIONS)
+        } else {
+            let Some(work) = result.position_player_workloads.get(&id) else {
+                continue;
+            };
+            let work = work.total();
+            if work <= 0.0 {
+                continue;
+            }
+            let entering = fielder_loads.get(&id).copied().unwrap_or_default();
+            let fatigue = (entering + work).clamp(0.0, 2.0);
+            let risk = (0.0004 + 0.003 * work) * (1.0 + 0.35 * fatigue);
+            (
+                risk,
+                if catchers.contains(&id) {
+                    CATCHER_REGIONS
+                } else {
+                    FIELDER_REGIONS
+                },
+            )
+        };
+        if rng.random_bool(base_risk.clamp(0.0, 0.04)) {
+            injuries.push(sample_injury(player, result.actual_date, regions, rng));
+        }
+    }
+    injuries
+}
+
+fn pitcher_injury_risk(
+    pitcher: &super::player::PitcherInfo,
+    pitches: u32,
+    entering_load: f64,
+) -> f64 {
+    let proneness = pitcher.injury_proneness.clamp(-2.0, 2.0);
+    let reference = super::pitcher_fatigue::PitcherFatigue::reference_pitches(pitcher.stamina);
+    let fatigue = ((entering_load + f64::from(pitches)) / reference).clamp(0.0, 2.5);
+    (0.0006 + 0.000030 * f64::from(pitches)) * (0.35 * proneness).exp() * (1.0 + 0.35 * fatigue)
+}
+
+const PITCHER_REGIONS: &[(InjuryRegion, f64)] = &[
+    (InjuryRegion::Shoulder, 0.40),
+    (InjuryRegion::Elbow, 0.75),
+    (InjuryRegion::Back, 0.90),
+    (InjuryRegion::Hamstring, 1.0),
+];
+const CATCHER_REGIONS: &[(InjuryRegion, f64)] = &[
+    (InjuryRegion::Knee, 0.35),
+    (InjuryRegion::WristHand, 0.65),
+    (InjuryRegion::Back, 0.85),
+    (InjuryRegion::AnkleFoot, 1.0),
+];
+const FIELDER_REGIONS: &[(InjuryRegion, f64)] = &[
+    (InjuryRegion::Hamstring, 0.35),
+    (InjuryRegion::AnkleFoot, 0.55),
+    (InjuryRegion::Knee, 0.70),
+    (InjuryRegion::WristHand, 0.85),
+    (InjuryRegion::Shoulder, 0.95),
+    (InjuryRegion::Back, 1.0),
+];
+
+fn sample_injury(
+    player: &Player,
+    date: NaiveDate,
+    regions: &[(InjuryRegion, f64)],
+    rng: &mut dyn RandomProvider,
+) -> PlayerInjury {
+    let roll = rng.random();
+    let region = regions
+        .iter()
+        .find(|(_, limit)| roll < *limit)
+        .map_or(regions[regions.len() - 1].0, |&(region, _)| region);
+    let (severity, days) = match rng.random() {
+        roll if roll < 0.72 => (InjurySeverity::Mild, rng.gen_range(3, 7)),
+        roll if roll < 0.95 => (InjurySeverity::Moderate, rng.gen_range(8, 24)),
+        _ => (InjurySeverity::Severe, rng.gen_range(25, 65)),
+    };
+    let age_factor = if player.info.age == 0 {
+        1.0
+    } else {
+        1.0 + (f64::from(player.info.age).clamp(18.0, 45.0) - 25.0) * 0.01
+    };
+    let days = (days as f64 * age_factor / player.info.base_recovery.clamp(0.5, 1.5))
+        .round()
+        .max(2.0) as u64;
+    PlayerInjury {
+        player_id: player.info.id,
+        region,
+        severity,
+        injured_on: date,
+        eligible_on: date
+            .checked_add_days(Days::new(days))
+            .unwrap_or(NaiveDate::MAX),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::random_provider::FixedRng;
+    use crate::domain::strategy::position_player_usage::PositionPlayerWorkload;
+    use crate::domain::test_support::{player, team};
+
+    #[test]
+    fn pitcher_injury_proneness_and_workload_increase_risk() {
+        let mut pitcher = player(1, Position::P, None).pitcher().unwrap();
+        pitcher.injury_proneness = 0.0;
+        let rested = pitcher_injury_risk(&pitcher, 75, 0.0);
+        assert!(pitcher_injury_risk(&pitcher, 100, 0.0) > rested);
+        assert!(pitcher_injury_risk(&pitcher, 75, 50.0) > rested);
+        pitcher.injury_proneness = 1.0;
+        assert!(pitcher_injury_risk(&pitcher, 75, 0.0) > rested);
+    }
+
+    #[test]
+    fn injury_availability_excludes_a_player_when_there_is_cover() {
+        let date = NaiveDate::from_ymd_opt(2026, 5, 1).unwrap();
+        let injury = PlayerInjury {
+            player_id: 2,
+            region: InjuryRegion::Knee,
+            severity: InjurySeverity::Moderate,
+            injured_on: date,
+            eligible_on: date + Days::new(8),
+        };
+        let mut bare = team(1, "Home", 1);
+        let mut covered = bare.clone();
+        covered.players.push(player(20, Position::C, None));
+        let injured = BTreeMap::from([(injury.player_id, injury.clone())]);
+        let halfway = date + Days::new(4);
+        assert_eq!(injury.recovery_progress(halfway), 0.5);
+        assert!(!injury.is_active_on(injury.eligible_on));
+
+        apply_availability(&mut covered, &injured, halfway);
+        assert!(!covered.players.iter().any(|p| p.info.id == 2));
+        let speed = bare.players[1].runner().speed;
+        apply_availability(&mut bare, &injured, halfway);
+        let emergency = bare.players.iter().find(|p| p.info.id == 2).unwrap();
+        assert!(emergency.runner().speed < speed);
+    }
+
+    #[test]
+    fn postgame_events_use_the_players_recovery_rating_and_skip_existing_injuries() {
+        let date = NaiveDate::from_ymd_opt(2026, 5, 1).unwrap();
+        let mut away = team(1, "Away", 1);
+        let home = team(2, "Home", 21);
+        let mut game = GameResult::new(1, date, &[], &[]);
+        game.position_player_workloads.insert(
+            2,
+            PositionPlayerWorkload {
+                fielding: 0.4,
+                ..Default::default()
+            },
+        );
+        let draw = |away: &Team, active: &BTreeMap<i64, PlayerInjury>| {
+            sample_game_injuries(
+                &game,
+                [away, &home],
+                active,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &mut FixedRng::new(0.0),
+            )
+        };
+        let first = draw(&away, &BTreeMap::new());
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].player_id, 2);
+        assert_eq!(first[0].severity, InjurySeverity::Mild);
+        away.players[1].info.base_recovery = 0.5;
+        assert!(draw(&away, &BTreeMap::new())[0].eligible_on > first[0].eligible_on);
+        assert!(draw(&away, &BTreeMap::from([(2, first[0].clone())])).is_empty());
+    }
+}

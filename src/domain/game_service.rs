@@ -13,7 +13,8 @@ use crate::domain::resolver::batting_resolver::{
 use crate::domain::resolver::fielding_resolver::with_scheduled_outfield_air_direction;
 use crate::domain::resolver::pitching_resolver::{PitchLocationSettings, PitchTimingEyeCompression};
 use crate::domain::seeded_diagnostic::derived_seed;
-use crate::domain::shared::game::{GameResult, GameSchedule, TB};
+use crate::domain::shared::game::{GameResult, GameSchedule, GameType, TB};
+use crate::domain::shared::injury::{apply_availability, sample_game_injuries};
 use crate::domain::shared::player::Position;
 use crate::domain::shared::stats::SeasonPitchingStats;
 use crate::domain::strategy::pitcher_evaluation::PitcherAttributeWeights;
@@ -132,7 +133,7 @@ impl ScheduledGameSimulation {
     pub fn simulate(
         &self,
         repo: &impl GameScheduleReader,
-        schedule: GameSchedule,
+        mut schedule: GameSchedule,
         rng: Box<dyn RandomProvider>,
         pitch_budget: Option<u32>,
         record_contact_states: bool,
@@ -143,13 +144,37 @@ impl ScheduledGameSimulation {
             position_fatigue: repo.load_position_player_fatigue(&schedule)?,
             batting_form: repo.load_recent_batting_form(&schedule)?,
         };
-        self.simulate_with_pregame(
+        if !self.settings.player_injuries || matches!(schedule.game_type, GameType::Exhibition) {
+            return self.simulate_with_pregame(
+                schedule, rng, pitch_budget, record_contact_states, &pregame,
+            );
+        }
+
+        let active = repo.load_active_player_injuries(&schedule)?;
+        apply_availability(&mut schedule.away_team, &active, schedule.planned_date);
+        apply_availability(&mut schedule.home_team, &active, schedule.planned_date);
+        let teams = [schedule.away_team.clone(), schedule.home_team.clone()];
+        // The injury draw uses its own stream and does not shift the game RNG.
+        let mut injury_rng = rng.fork().map_or_else(RealRng::new, |mut fork| {
+            let seed = (fork.random() * (1_u64 << 53) as f64) as u64;
+            RealRng::from_seed(seed ^ 0x146B_7133_7234_54B1)
+        });
+        let mut result = self.simulate_with_pregame(
             schedule,
             rng,
             pitch_budget,
             record_contact_states,
             &pregame,
-        )
+        )?;
+        result.injuries = sample_game_injuries(
+            &result,
+            [&teams[0], &teams[1]],
+            &active,
+            &pregame.pitcher_loads,
+            &pregame.position_fatigue,
+            &mut injury_rng,
+        );
+        Ok(result)
     }
 
     /// Simulate with pregame inputs already read from a fixed snapshot.
@@ -237,6 +262,7 @@ impl<R: GameRoundRepository> GameService<R> {
             control_above_cap_scale = settings.pitch_control_above_cap_scale,
             execution_fatigue = settings.pitch_execution_fatigue,
             position_player_execution_fatigue = settings.position_player_execution_fatigue,
+            player_injuries = settings.player_injuries,
             catcher_blocking = settings.catcher_blocking,
             edge_scale = ?simulation.edge_scale,
             ?master_seed,
@@ -618,6 +644,7 @@ fn manage_pinch_hit(
 mod tests {
     use super::*;
     use crate::domain::shared::game::{GameResult, GameSchedule, GameType, TB};
+    use crate::domain::shared::injury::{InjuryRegion, InjurySeverity, PlayerInjury};
     use crate::domain::shared::player::PitcherCharacter;
     use crate::domain::shared::player::{
         ArmSlot, BatterInfo, BatterType, DefenseSkills, FielderInfo, FielderType, PitchSkill,
@@ -635,6 +662,7 @@ mod tests {
 
     struct RecordingRepo {
         schedules: Vec<GameSchedule>,
+        active_injuries: BTreeMap<i64, PlayerInjury>,
         load_error: bool,
         save_error_at: Option<usize>,
         update_error: bool,
@@ -647,6 +675,7 @@ mod tests {
         fn new(schedules: Vec<GameSchedule>) -> Self {
             Self {
                 schedules,
+                active_injuries: BTreeMap::new(),
                 load_error: false,
                 save_error_at: None,
                 update_error: false,
@@ -692,6 +721,13 @@ mod tests {
             }
 
             Ok(self.schedules.clone())
+        }
+
+        fn load_active_player_injuries(
+            &self,
+            _game: &GameSchedule,
+        ) -> Result<BTreeMap<i64, PlayerInjury>, AppError> {
+            Ok(self.active_injuries.clone())
         }
 
         fn load_season_roster_swing_powers(&self, season: u16) -> Result<Vec<f64>, AppError> {
@@ -1360,6 +1396,37 @@ mod tests {
             .flat_map(|inning| inning.counts.iter())
             .map(|count| count.point)
             .sum()
+    }
+
+    #[test]
+    fn scheduled_games_exclude_injured_pitchers_and_catchers_when_backups_are_available() {
+        let mut scheduled = schedule(4);
+        scheduled.max_inning = 1;
+        scheduled.away_team.players.extend([player(11), player(12)]);
+        let mut repo = RecordingRepo::new(vec![scheduled.clone()]);
+        for (id, region) in [(1, InjuryRegion::Elbow), (2, InjuryRegion::Knee)] {
+            repo.active_injuries.insert(id, PlayerInjury {
+                player_id: id,
+                region,
+                severity: InjurySeverity::Moderate,
+                injured_on: scheduled.planned_date - chrono::Days::new(2),
+                eligible_on: scheduled.planned_date + chrono::Days::new(6),
+            });
+        }
+        let run = |enabled| {
+            ScheduledGameSimulation::new(SimulationConfig {
+                player_injuries: enabled, ..Default::default()
+            }).unwrap().simulate(
+                &repo, scheduled.clone(), Box::new(RealRng::from_seed(73)), Some(5000), false,
+            ).unwrap()
+        };
+        let active = run(true);
+        assert!(!active.player_entries.iter().any(|p| [1, 2].contains(&p.player_id)));
+        assert!(active.player_entries.iter().any(|p| p.player_id == 11 && p.position == Position::P));
+        assert!(active.player_entries.iter().any(|p| p.player_id == 12 && p.position == Position::C));
+        let disabled = run(false);
+        assert!(disabled.player_entries.iter().any(|p| p.player_id == 2 && p.position == Position::C));
+        assert!(disabled.injuries.is_empty());
     }
 
     #[test]
