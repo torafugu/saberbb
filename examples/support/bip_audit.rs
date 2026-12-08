@@ -618,6 +618,7 @@ pub struct BipAudit {
     contact_population: BTreeMap<String, ContactPopulation>,
     contact_offset_ev: ContactOffsetAudit,
     hard_grounder_first_base: HardGrounderFirstBase,
+    batter_filter: Option<i64>,
     total: Group,
     tables: BTreeMap<String, BTreeMap<String, Group>>,
     coverage: BTreeMap<String, u64>,
@@ -632,6 +633,17 @@ pub struct BipAudit {
     third_plan_vs_attempt_lag_sec: Moments,
 }
 impl BipAudit {
+    pub(super) fn for_batter(batter_id: i64) -> Self {
+        Self {
+            batter_filter: Some(batter_id),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn hard_grounder_report(&self) -> Value {
+        json!(self.hard_grounder_first_base)
+    }
+
     fn coverage(&mut self, key: &str) {
         *self.coverage.entry(key.into()).or_default() += 1;
     }
@@ -650,8 +662,14 @@ impl BipAudit {
             .chain(&schedule.home_team.players)
             .map(|p| (p.info.id, p))
             .collect();
-        self.source_pitch_records += game.player_battings.len() as u64;
-        for b in &game.player_battings {
+        let batter_filter = self.batter_filter;
+        for b in game
+            .player_battings
+            .iter()
+            .filter(|b| batter_filter.is_none_or(|id| b.batter_id == id))
+        {
+            self.source_pitch_records += 1;
+
             use saberbb::domain::resolver::batting_resolver::SwingContactType;
             if matches!(
                 b.adjusted_contact_type,
