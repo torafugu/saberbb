@@ -750,6 +750,7 @@ impl FromRow for PlayerGameEntryView {
             last_name: row.get("last_name")?,
             age: row.get("age")?,
             uniform_number: row.get("uniform_number")?,
+            base_recovery: PlayerInfo::DEFAULT_BASE_RECOVERY,
         };
 
         let active_fielder_view = PlayerGameEntryView {
@@ -867,6 +868,7 @@ impl FromRow for PlayerGamePitchingDecisionView {
             last_name: row.get("pitcher_last_name")?,
             age: row.get("pitcher_age")?,
             uniform_number: row.get("pitcher_uniform_number")?,
+            base_recovery: PlayerInfo::DEFAULT_BASE_RECOVERY,
         };
 
         let decision = PlayerGamePitchingDecisionView {
@@ -890,6 +892,7 @@ impl FromRow for PlayerGameBattingView {
             last_name: row.get("batter_last_name")?,
             age: row.get("batter_age")?,
             uniform_number: row.get("batter_uniform_number")?,
+            base_recovery: PlayerInfo::DEFAULT_BASE_RECOVERY,
         };
 
         let first_bounce_distance = row.get::<_, Option<f64>>("first_bounce_distance")?;
@@ -945,6 +948,7 @@ impl FromRow for PlayerGameHomeRunView {
             last_name: row.get("batter_last_name")?,
             age: row.get("batter_age")?,
             uniform_number: row.get("batter_uniform_number")?,
+            base_recovery: PlayerInfo::DEFAULT_BASE_RECOVERY,
         };
 
         let home_run = PlayerGameHomeRunView {
@@ -972,6 +976,7 @@ impl FromRow for PlayerGameRunningView {
                     last_name: row.get("runner_1st_last_name")?,
                     age: row.get("runner_1st_age")?,
                     uniform_number: row.get("runner_1st_uniform_number")?,
+                    base_recovery: PlayerInfo::DEFAULT_BASE_RECOVERY,
                 })
             })
             .transpose()?;
@@ -985,6 +990,7 @@ impl FromRow for PlayerGameRunningView {
                     last_name: row.get("runner_2nd_last_name")?,
                     age: row.get("runner_2nd_age")?,
                     uniform_number: row.get("runner_2nd_uniform_number")?,
+                    base_recovery: PlayerInfo::DEFAULT_BASE_RECOVERY,
                 })
             })
             .transpose()?;
@@ -998,6 +1004,7 @@ impl FromRow for PlayerGameRunningView {
                     last_name: row.get("runner_3rd_last_name")?,
                     age: row.get("runner_3rd_age")?,
                     uniform_number: row.get("runner_3rd_uniform_number")?,
+                    base_recovery: PlayerInfo::DEFAULT_BASE_RECOVERY,
                 })
             })
             .transpose()?;
@@ -1011,6 +1018,7 @@ impl FromRow for PlayerGameRunningView {
                     last_name: row.get("target_runner_last_name")?,
                     age: row.get("target_runner_age")?,
                     uniform_number: row.get("target_runner_uniform_number")?,
+                    base_recovery: PlayerInfo::DEFAULT_BASE_RECOVERY,
                 })
             })
             .transpose()?;

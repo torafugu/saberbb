@@ -142,7 +142,7 @@ mod tests {
              VALUES (1,2026,'2026-04-01','2026-04-01',1,2,'Regular'),
                     (2,2027,'2027-04-01','2027-04-01',1,2,'Regular'),
                     (3,2026,'2026-04-02','1900-01-01',1,2,'Regular');
-             INSERT INTO player_info VALUES
+             INSERT INTO player_info (id,team_id,first_name,last_name,age,uniform_number) VALUES
                  (1,1,'Away','Catcher',20,1), (10,2,'Starting','Catcher',20,10),
                  (11,2,'Relief','Catcher',20,11), (12,2,'Short','Stop',20,12),
                  (13,2,'Second','Base',20,13), (14,2,'First','Base',20,14),

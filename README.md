@@ -225,6 +225,14 @@ The report groups next-day starts by the prior starting catcher's workload
 (under 100, 100–129, 130–149, and 150 or more pitches). All arms use the same
 in-game fatigue penalties and substitution rules.
 
+The `player_info.base_recovery` rating measures innate position-player
+recovery. A rating of 1.0 is neutral, and higher ratings recover faster.
+Existing players use 1.0 by default. The live recovery model uses the current
+roster age and a cumulative workload that halves every 28 days without play.
+Older players and players with more accumulated work retain more fatigue.
+Player creation automatically adds the column to older databases. The
+catcher calibration diagnostic still uses uniform retention for its comparisons.
+
 The application continues to read UI preferences from `default-config.toml`.
 
 - macOS: `~/Library/Application Support/jp.cosmi.saberbb/default-config.toml`

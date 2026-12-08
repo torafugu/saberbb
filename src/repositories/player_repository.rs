@@ -103,10 +103,18 @@ impl PlayerRepository for SqlPlayerRepository {
         info!("insert_player() started");
 
         self.db_client.transaction(|tx| {
+            let has_recovery: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('player_info') WHERE name='base_recovery')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_recovery {
+                tx.execute_batch(include_str!("../../migrations/upgrades/add_player_base_recovery.sql"))?;
+            }
             let insert_player_sql = "INSERT INTO player_info (
-                                        team_id, first_name, last_name, age, uniform_number
+                                        team_id, first_name, last_name, age, uniform_number, base_recovery
                                         ) VALUES (
-                                        ?1, ?2, ?3, ?4, ?5)";
+                                        ?1, ?2, ?3, ?4, ?5, ?6)";
             let generated_id = self.db_client.execute_insert_tx(
                 tx,
                 insert_player_sql,
@@ -115,7 +123,8 @@ impl PlayerRepository for SqlPlayerRepository {
                     player.info.first_name,
                     player.info.last_name,
                     player.info.age,
-                    player.info.uniform_number
+                    player.info.uniform_number,
+                    player.info.base_recovery,
                 ],
             )?;
 
@@ -902,12 +911,14 @@ mod tests {
         let (mut repo, path) = setup_repo();
         seed_team(&repo, 1, "ライオンズ");
 
-        repo.insert_player(1, &player()).unwrap();
+        let mut player = player();
+        player.info.base_recovery = 1.08;
+        repo.insert_player(1, &player).unwrap();
 
         let conn = conn(&repo);
-        let row: (u16, String, String, u8, u8) = conn
+        let row: (u16, String, String, u8, u8, f64) = conn
             .query_row(
-                "SELECT team_id, first_name, last_name, age, uniform_number
+                "SELECT team_id, first_name, last_name, age, uniform_number, base_recovery
                  FROM player_info",
                 [],
                 |row| {
@@ -917,6 +928,7 @@ mod tests {
                         row.get(2)?,
                         row.get(3)?,
                         row.get(4)?,
+                        row.get(5)?,
                     ))
                 },
             )
@@ -927,6 +939,7 @@ mod tests {
         assert_eq!(row.2, "大谷");
         assert_eq!(row.3, 29);
         assert_eq!(row.4, 17);
+        assert_eq!(row.5, 1.08);
         std::fs::remove_file(path).ok();
     }
 

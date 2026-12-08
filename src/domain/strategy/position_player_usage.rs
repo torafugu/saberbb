@@ -1,7 +1,7 @@
 use crate::domain::shared::{
     game::GameResult,
     game_state::ActivePlayer,
-    player::{Player, Position},
+    player::{Player, PlayerInfo, Position},
     team::{Lineup, Team},
 };
 use crate::domain::util::sigmoid;
@@ -134,6 +134,41 @@ impl PositionPlayerWorkload {
 
     pub(crate) fn remaining(self, elapsed_days: i64) -> f64 {
         self.total() * POSITION_PLAYER_DAILY_FATIGUE_RETENTION.powf(elapsed_days as f64)
+    }
+}
+
+/// Acute fatigue and a slower-moving workload that influences recovery.
+#[derive(Default)]
+pub(crate) struct PositionPlayerRecovery {
+    acute: f64,
+    long_term_workload: f64,
+}
+
+impl PositionPlayerRecovery {
+    pub(crate) fn recover(&mut self, days: i64, player: &PlayerInfo) {
+        let days = days as f64;
+        let age = if player.age == 0 {
+            25.0
+        } else {
+            f64::from(player.age)
+        };
+        let age_effect = (age.clamp(18.0, 45.0) - 25.0) * 0.005;
+        let base_effect = (1.0 - player.base_recovery) * 0.15;
+        let workload_effect = (self.long_term_workload * 0.004).min(0.10);
+        let retention =
+            (POSITION_PLAYER_DAILY_FATIGUE_RETENTION + age_effect + base_effect + workload_effect)
+                .clamp(0.30, 0.70);
+        self.acute *= retention.powf(days);
+        self.long_term_workload *= 0.5_f64.powf(days / 28.0);
+    }
+
+    pub(crate) fn add_workload(&mut self, work: PositionPlayerWorkload) {
+        self.acute += work.total();
+        self.long_term_workload += work.total();
+    }
+
+    pub(crate) fn fatigue(&self) -> f64 {
+        self.acute
     }
 }
 
@@ -286,6 +321,37 @@ impl<'a> PositionPlayers<'a> {
 mod tests {
     use super::*;
     use crate::domain::test_support::player;
+
+    #[test]
+    fn age_base_recovery_and_prior_workload_change_acute_recovery() {
+        let mut info = player(7, Position::C, None).info;
+        let recovered = |info: &PlayerInfo, previous_workload: f64| {
+            let mut recovery = PositionPlayerRecovery {
+                acute: 1.0,
+                long_term_workload: previous_workload,
+            };
+            recovery.recover(1, info);
+            recovery.fatigue()
+        };
+        info.age = 25;
+        assert_eq!(recovered(&info, 0.0), 0.45);
+        info.age = 20;
+        let younger = recovered(&info, 0.0);
+        info.age = 40;
+        let older = recovered(&info, 0.0);
+        assert!(younger < older);
+        assert!(recovered(&info, 8.0) > older);
+        info.base_recovery = 1.10;
+        assert!(recovered(&info, 0.0) < older);
+        let mut loaded = PositionPlayerRecovery {
+            acute: 1.0,
+            long_term_workload: 8.0,
+        };
+        loaded.recover(0, &info);
+        assert_eq!(loaded.fatigue(), 1.0);
+        loaded.recover(28, &info);
+        assert_eq!(loaded.long_term_workload, 4.0);
+    }
 
     #[test]
     fn catcher_lineup_trial_only_scales_catchers_pregame_fatigue_deduction() {

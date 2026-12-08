@@ -146,7 +146,7 @@ impl FromRow for PlayerInfo {
     type Error = AppError;
 
     fn from_row(row: &rusqlite::Row) -> Result<Self, Self::Error> {
-        let player = PlayerInfo::new(
+        let mut player = PlayerInfo::new(
             row.get("id")?,
             row.get("first_name")?,
             row.get("last_name")?,
@@ -154,6 +154,9 @@ impl FromRow for PlayerInfo {
             row.get("uniform_number")?,
         );
 
+        if let Ok(index) = row.as_ref().column_index("base_recovery") {
+            player.base_recovery = row.get(index)?;
+        }
         player.validate()?;
 
         Ok(player)
