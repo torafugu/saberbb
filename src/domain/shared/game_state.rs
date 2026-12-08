@@ -48,7 +48,7 @@ use crate::domain::util::{PolarPosition, calculate_polar_distance, sigmoid};
 use crate::error::AppError;
 use crate::t;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Arc;
 use strum_macros::{AsRefStr, EnumString};
@@ -56,6 +56,7 @@ use tracing::info;
 
 mod balk;
 mod pickoff;
+mod position_player_fatigue;
 mod steal;
 mod contact_first_ev_audit;
 pub use contact_first_ev_audit::{
@@ -632,6 +633,7 @@ pub struct GameState {
     /// Collect detailed contact diagnostics only for analysis runs.
     pub record_contact_states: bool,
     pub(crate) track_position_player_workload: bool,
+    entering_position_fatigue: Option<BTreeMap<i64, f64>>,
     // Shared by the full-game depth trial and isolated fielding replays.
     outfield_depth_offset_m: i8,
     outfield_deep_batters: Option<Arc<BTreeSet<i64>>>,
@@ -701,6 +703,7 @@ impl GameState {
         Ok(GameState {
             record_contact_states: false,
             track_position_player_workload: pregame.is_some(),
+            entering_position_fatigue: None,
             outfield_depth_offset_m: TRIAL_OUTFIELD_DEPTH_OFFSET_M.get(),
             outfield_deep_batters: TRIAL_DEEP_BATTERS.with_borrow(Clone::clone),
             center_field_angle_offset_deg: 0.0,
@@ -840,11 +843,14 @@ impl GameState {
     }
 
     pub fn current_catcher(&self) -> Result<ActiveCatcher, GameError> {
-        if self.inning_tb == TB::Top {
-            self.home_lineup.catcher()
+        let mut active = if self.inning_tb == TB::Top {
+            self.home_lineup.catcher()?
         } else {
-            self.away_lineup.catcher()
-        }
+            self.away_lineup.catcher()?
+        };
+        self.position_player_fatigue(active.id)
+            .apply_catching(&mut active.catcher);
+        Ok(active)
     }
 
     pub(crate) fn change_position_player(
@@ -945,6 +951,12 @@ impl GameState {
                     fielder.distance(),
                     fielder.angle() + self.middle_infield_angle_offsets_deg[index],
                 );
+            }
+        }
+        for fielder in &mut fielders {
+            if fielder.position != Position::P {
+                self.position_player_fatigue(fielder.id)
+                    .apply_fielding(&mut fielder.info);
             }
         }
         fielders
@@ -1566,8 +1578,10 @@ impl GameState {
         let active_pitcher = self.current_pitcher()?;
         let pitcher_id = active_pitcher.id;
         let pitcher = active_pitcher.pitcher.clone();
-        let active_batter = self.active_batter_for_count()?;
+        let mut active_batter = self.active_batter_for_count()?;
+        self.apply_batter_fatigue(&mut active_batter);
         self.prepare_plate_appearance(active_batter.runner());
+        self.update_baserunner_fatigue();
         self.inning_state.active_pitcher = Some(active_pitcher);
 
         let pitches_before = self.game_result.player_pitchings.len();

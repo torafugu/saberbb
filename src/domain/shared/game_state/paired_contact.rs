@@ -250,6 +250,16 @@ impl GameState {
 
     pub(super) fn swing_replay_state(&self, rng: Box<dyn RandomProvider>) -> GameState {
         let live = self;
+        let mut game_result = GameResult::new(
+            live.game_result.id,
+            live.game_result.actual_date,
+            &[],
+            &[],
+        );
+        if live.entering_position_fatigue.is_some() {
+            game_result.position_player_workloads =
+                live.game_result.position_player_workloads.clone();
+        }
         GameState {
             pitch_location_settings: self.pitch_location_settings,
             pitch_border_1_2: self.pitch_border_1_2,
@@ -261,6 +271,7 @@ impl GameState {
             batter_pitch_history: self.batter_pitch_history.clone(),
             record_contact_states: false,
             track_position_player_workload: false,
+            entering_position_fatigue: live.entering_position_fatigue.clone(),
             outfield_depth_offset_m: self.current_outfield_depth_offset_m(),
             outfield_deep_batters: None,
             center_field_angle_offset_deg: self.center_field_angle_offset_deg,
@@ -284,12 +295,7 @@ impl GameState {
                 tb: live.inning.tb,
                 counts: Vec::new(),
             },
-            game_result: GameResult::new(
-                live.game_result.id,
-                live.game_result.actual_date,
-                &[],
-                &[],
-            ),
+            game_result,
             stadium: live.stadium.clone(),
             max_inning: live.max_inning,
             base_four_seam_speed: live.base_four_seam_speed,

@@ -112,6 +112,20 @@ impl PositionPlayerWorkload {
     }
 }
 
+pub(crate) fn position_player_fatigue(
+    entering: &BTreeMap<i64, f64>,
+    game: &GameResult,
+    id: i64,
+) -> f64 {
+    entering.get(&id).copied().unwrap_or_default()
+        + game
+            .position_player_workloads
+            .get(&id)
+            .copied()
+            .unwrap_or_default()
+            .total()
+}
+
 /// Midgame replacements use the existing fatigue and ability thresholds.
 fn replacement_score(player: &Player, position: Position, fatigue: f64) -> f64 {
     let defensive_weight = if position == Position::C { 0.55 } else { 0.40 };
@@ -155,13 +169,7 @@ pub(crate) struct PositionPlayers<'a> {
 
 impl<'a> PositionPlayers<'a> {
     fn fatigue(&self, id: i64, game: &GameResult) -> f64 {
-        self.entering.get(&id).copied().unwrap_or_default()
-            + game
-                .position_player_workloads
-                .get(&id)
-                .copied()
-                .unwrap_or_default()
-                .total()
+        position_player_fatigue(self.entering, game, id)
     }
 
     fn bench(&self, game: &GameResult) -> impl Iterator<Item = &'a Player> {
