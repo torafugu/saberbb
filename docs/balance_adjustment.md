@@ -1203,6 +1203,16 @@ random draws are held fixed. Compare outcomes per swing, including solid
 contacts, hard fair balls, home runs, and doubles. The paired results do
 not predict full-season batting averages.
 
+The eye/timing replay also compares the four live-or-median combinations
+with power, speed, and the other abilities held live. The roster screen and
+fixed swings enumerate every two-or-more subset strictly above its own P80
+across power, speed, eye, timing, bat control, and attack angle. Each subset
+has a simultaneous median reset for attribution and a separate OR trial
+that halves the excess above P80 on the strongest qualifying axis only.
+Strength is measured against that axis's median-to-P80 span. For eye and
+timing, the stronger of the individual and group policies is used once.
+Attack angle is included as a geometric upper tail.
+
 The timing experiment compares individual-only compression with a choice
 between it and an independent group floor. Any one of batting eye, swing
 timing, or bat control reaching its roster 80th percentile allows the

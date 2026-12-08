@@ -5,12 +5,13 @@ use super::{
 };
 use crate::domain::{
     resolver::{
-        batting_resolver::SwingContactType,
+        batting_resolver::{SwingContactType, with_swing_timing_execution_compression},
         pitching_resolver::{
             PitchTimingEyeCompression, PitchTimingObservation, pitch_timing_observation_sigma_m,
         },
     },
     shared::ball::{BattedBall, OutboundResult},
+    util::compress_centered_ability,
 };
 use std::cell::RefCell;
 
@@ -76,12 +77,77 @@ pub fn with_batter_ability_audit<T>(
     )
 }
 
+pub const ABILITY_NAMES: [&str; 6] = [
+    "swing_power",
+    "swing_speed",
+    "batting_eye",
+    "swing_timing",
+    "bat_control",
+    "attack_angle",
+];
+const EYE: usize = 2;
+const TIMING: usize = 3;
+pub const EYE_TIMING_MASK: u8 = (1 << EYE) | (1 << TIMING);
+
+pub fn batting_ability_values(batter: &BatterInfo) -> [f64; 6] {
+    [
+        batter.swing_power,
+        batter.swing_speed,
+        batter.batting_eye,
+        batter.swing_timing(),
+        batter.bat_control,
+        batter.attack_angle,
+    ]
+}
+
+fn with_ability_values(batter: BatterInfo, values: [f64; 6]) -> BatterInfo {
+    let [
+        swing_power,
+        swing_speed,
+        batting_eye,
+        swing_timing,
+        bat_control,
+        attack_angle,
+    ] = values;
+    BatterInfo {
+        swing_power,
+        swing_speed,
+        batting_eye,
+        swing_timing: Some(swing_timing),
+        bat_control,
+        attack_angle,
+        ..batter
+    }
+}
+
+pub fn outstanding_ability_subsets(values: [f64; 6], upper: [f64; 6]) -> impl Iterator<Item = u8> {
+    let mask = values
+        .into_iter()
+        .zip(upper)
+        .enumerate()
+        .fold(0, |mask, (axis, (value, limit))| {
+            mask | (u8::from(value > limit) << axis)
+        });
+    (1..=mask).filter(move |&subset| subset & mask == subset && subset.count_ones() >= 2)
+}
+
+#[derive(Clone, Copy)]
+pub struct AbilitySubsetReplay {
+    pub mask: u8,
+    pub median_reset: JointAbilityOutcome,
+    pub or_correction: JointAbilityOutcome,
+    pub selected_axis: Option<usize>,
+}
+
 #[derive(Clone, Copy)]
 pub struct JointAbilityReference {
     pub swing_power: f64,
     pub live_swing_speed: f64,
     pub live_batting_eye: f64,
     pub contact_upper_thresholds: [f64; 3],
+    pub ability_medians: [f64; 6],
+    pub ability_p80: [f64; 6],
+    pub individual_timing_scale: Option<f64>,
 }
 
 #[derive(Clone, Copy)]
@@ -98,6 +164,10 @@ pub struct JointAbilityPitch {
     pub individual_or_group: JointAbilityOutcome,
     pub group_eligible: bool,
     pub group_selected: bool,
+    pub eye_timing_factorial: [JointAbilityOutcome; 4],
+    pub eye_timing_correction: JointAbilityOutcome,
+    pub eye_timing_selected_axis: Option<usize>,
+    pub subsets: Vec<AbilitySubsetReplay>,
 }
 
 struct JointAudit {
@@ -136,9 +206,24 @@ pub fn with_joint_ability_audit<T>(
 pub(super) struct JointAbilityDisplacements {
     reference: JointAbilityReference,
     median_eye: PitchDisplacement,
+    reduced_eye: Option<PitchDisplacement>,
     individual: PitchDisplacement,
     group: Option<PitchDisplacement>,
     group_eligible: bool,
+}
+
+fn reduced_rating(value: f64, threshold: f64) -> f64 {
+    value - 0.5 * (value - threshold).max(0.0)
+}
+
+fn strongest_axis(mask: u8, values: [f64; 6], reference: JointAbilityReference) -> Option<usize> {
+    let excess = |axis: usize| {
+        let upper = reference.ability_p80[axis];
+        (values[axis] - upper) / (upper - reference.ability_medians[axis]).max(f64::EPSILON)
+    };
+    (0..ABILITY_NAMES.len())
+        .filter(|&axis| mask & (1 << axis) != 0 && excess(axis) > 0.0)
+        .max_by(|&a, &b| excess(a).total_cmp(&excess(b)).then_with(|| b.cmp(&a)))
 }
 
 fn group_eligible(batter: &BatterInfo, thresholds: [f64; 3]) -> bool {
@@ -194,8 +279,23 @@ pub(super) fn replay_joint_displacements(
         && observation.enabled
         && observation_sigma(batter, group) > observation_sigma(batter, individual);
 
+    let eye = batter.batting_eye;
+    let reduced_eye = reduced_rating(eye, reference.ability_p80[EYE]);
+    let reduced_eye = (reduced_eye < observation.batting_eye_override.unwrap_or(eye))
+        .then(|| {
+            estimate(
+                eye,
+                PitchTimingObservation {
+                    batting_eye_override: Some(reduced_eye),
+                    ..observation
+                },
+            )
+        })
+        .transpose()?;
+
     Ok(Some(JointAbilityDisplacements {
         reference,
+        reduced_eye,
         median_eye: estimate(
             reference.live_batting_eye,
             PitchTimingObservation {
@@ -328,6 +428,85 @@ impl GameState {
                     },
                 )?;
             }
+            let reference = joint.reference;
+            let values = batting_ability_values(&batter);
+            let reset = |mask: u8| {
+                let target = std::array::from_fn(|axis| {
+                    if mask & (1 << axis) != 0 {
+                        reference.ability_medians[axis]
+                    } else {
+                        values[axis]
+                    }
+                });
+                replay(
+                    with_ability_values(batter, target),
+                    if mask & (1 << EYE) != 0 {
+                        &joint.median_eye
+                    } else {
+                        pitch_displacement
+                    },
+                )
+            };
+            let eye_timing_factorial = [
+                reset(EYE_TIMING_MASK)?,
+                reset(1 << TIMING)?,
+                reset(1 << EYE)?,
+                baseline,
+            ];
+
+            let mut cached_corrections = [None; 6];
+            let mut correct = |mask: u8| -> Result<_, GameError> {
+                let Some(axis) = strongest_axis(mask, values, reference) else {
+                    return Ok((baseline, None));
+                };
+                let outcome = match cached_corrections[axis] {
+                    Some(outcome) => outcome,
+                    None => {
+                        let mut target = values;
+                        target[axis] = reduced_rating(target[axis], reference.ability_p80[axis]);
+                        let outcome = match axis {
+                            EYE => match &joint.reduced_eye {
+                                Some(pitch) => replay(batter, pitch)?,
+                                None => baseline,
+                            },
+                            TIMING => {
+                                let individual = reference
+                                    .individual_timing_scale
+                                    .map_or(values[TIMING], |s| {
+                                        compress_centered_ability(values[TIMING], s)
+                                    });
+                                if individual <= target[TIMING] {
+                                    baseline
+                                } else {
+                                    with_swing_timing_execution_compression(None, || {
+                                        replay(
+                                            with_ability_values(batter, target),
+                                            pitch_displacement,
+                                        )
+                                    })?
+                                }
+                            }
+                            _ => replay(with_ability_values(batter, target), pitch_displacement)?,
+                        };
+                        cached_corrections[axis] = Some(outcome);
+                        outcome
+                    }
+                };
+                Ok((outcome, Some(axis)))
+            };
+            let (eye_timing_correction, eye_timing_selected_axis) = correct(EYE_TIMING_MASK)?;
+            let subsets = outstanding_ability_subsets(values, reference.ability_p80)
+                .map(|mask| {
+                    let (or_correction, selected_axis) = correct(mask)?;
+                    Ok(AbilitySubsetReplay {
+                        mask,
+                        median_reset: reset(mask)?,
+                        or_correction,
+                        selected_axis,
+                    })
+                })
+                .collect::<Result<_, GameError>>()?;
+
             let individual_only = replay(batter, &joint.individual)?;
             let individual_or_group = match &joint.group {
                 Some(group) => replay(batter, group)?,
@@ -342,6 +521,10 @@ impl GameState {
                     individual_or_group,
                     group_eligible: joint.group_eligible,
                     group_selected: joint.group.is_some(),
+                    eye_timing_factorial,
+                    eye_timing_correction,
+                    eye_timing_selected_axis,
+                    subsets,
                 })
             });
         }
@@ -353,6 +536,27 @@ impl GameState {
 mod tests {
     use super::*;
     use crate::domain::shared::player::{BatterType, RL, ZoneAptitude};
+
+    #[test]
+    fn exhaustive_screen_covers_every_pair_and_larger_subset() {
+        let masks: Vec<_> = outstanding_ability_subsets([2.0; 6], [1.0; 6]).collect();
+        assert_eq!(masks.len(), 57);
+        assert_eq!(
+            masks.iter().filter(|mask| mask.count_ones() == 2).count(),
+            15
+        );
+        assert!(masks.contains(&EYE_TIMING_MASK));
+        assert!(
+            outstanding_ability_subsets([1.0; 6], [1.0; 6])
+                .next()
+                .is_none()
+        );
+        assert_eq!(
+            outstanding_ability_subsets([2.0, 2.0, 0.0, 2.0, 0.0, 0.0], [1.0; 6])
+                .collect::<Vec<_>>(),
+            vec![3, 9, 10, 11],
+        );
+    }
 
     #[test]
     fn any_contact_ability_can_qualify_on_its_own() {

@@ -105,8 +105,9 @@ pub use intent_aim_audit::{
 };
 mod batter_ability_audit;
 pub use batter_ability_audit::{
-    BatterAbilityPitch, BatterAbilityReplay, JointAbilityOutcome, JointAbilityReference,
-    with_batter_ability_audit, with_joint_ability_audit,
+    ABILITY_NAMES, BatterAbilityPitch, BatterAbilityReplay, JointAbilityOutcome, JointAbilityReference,
+    batting_ability_values, outstanding_ability_subsets, with_batter_ability_audit,
+    with_joint_ability_audit,
 };
 mod paired_contact;
 use paired_contact::PairedSwing;
