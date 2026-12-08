@@ -127,6 +127,7 @@ pub struct SimulationConfig {
     pub pitch_control_above_cap_scale: f64,
     pub pitch_around_0_2_edge_scale: f64,
     pub pitch_execution_fatigue: bool,
+    pub position_player_execution_fatigue: bool,
     pub scheduled_game_seed: Option<u64>,
 }
 
@@ -157,6 +158,7 @@ impl Default for SimulationConfig {
             pitch_control_above_cap_scale: 0.0,
             pitch_around_0_2_edge_scale: 1.0,
             pitch_execution_fatigue: false,
+            position_player_execution_fatigue: true,
             scheduled_game_seed: None,
         }
     }

@@ -176,6 +176,14 @@ settings in Management. `SABERBB_DB` selects the database, so each database can
 have its own settings. For example, set the same scheduled game seed and
 different batter adaptation modes on separate pregame copies for a comparison.
 
+**Position-player execution fatigue** is enabled by default. It uses the sum of
+entering fatigue and work accumulated during the game. The penalty grows
+linearly from 0.20 total fatigue to its maximum at 1.20. At maximum fatigue,
+bat and throw speeds fall by 3%, and running speeds fall by 4%. Swing timing,
+bat control, defensive reaction, catching, and catcher blocking also decline.
+The switch in Management → Balance Settings leaves fatigue-based lineup and
+substitution decisions active when execution penalties are disabled.
+
 The application continues to read UI preferences from `default-config.toml`.
 
 - macOS: `~/Library/Application Support/jp.cosmi.saberbb/default-config.toml`

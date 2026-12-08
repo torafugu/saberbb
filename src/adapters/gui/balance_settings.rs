@@ -193,12 +193,20 @@ const PITCHING: &[Field] = &[
     },
 ];
 
-const SCHEDULED: &[Field] = &[Field {
-    key: "scheduled_game_seed",
-    ja: "試合進行の乱数シード（空欄でランダム）",
-    en: "Scheduled game seed (blank for random)",
-    kind: Seed,
-}];
+const SCHEDULED: &[Field] = &[
+    Field {
+        key: "position_player_execution_fatigue",
+        ja: "野手の疲労による能力低下",
+        en: "Position-player execution fatigue",
+        kind: Toggle,
+    },
+    Field {
+        key: "scheduled_game_seed",
+        ja: "試合進行の乱数シード（空欄でランダム）",
+        en: "Scheduled game seed (blank for random)",
+        kind: Seed,
+    },
+];
 
 fn fields() -> impl Iterator<Item = &'static Field> {
     [BATTING, PITCHING, SCHEDULED].into_iter().flatten()
@@ -347,6 +355,7 @@ mod tests {
             batter_pitch_adaptation: PitchAdaptationMode::Familiarity,
             swing_timing_execution_compression_scale: Some(0.5),
             batting_eye_timing_compression_scale: Some(0.5),
+            position_player_execution_fatigue: false,
             scheduled_game_seed: Some(u64::MAX),
             ..Default::default()
         };

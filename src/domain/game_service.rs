@@ -188,6 +188,7 @@ impl ScheduledGameSimulation {
                 settings.swing_timing_execution_compression_scale,
                 self.pitch_location_settings,
                 settings.pitch_execution_fatigue,
+                settings.position_player_execution_fatigue,
                 settings.pitch_border_1_2,
                 settings.pitch_third_base_risk_weight,
                 settings.catcher_blocking,
@@ -235,6 +236,7 @@ impl<R: GameRoundRepository> GameService<R> {
             control_cap = ?settings.pitch_control_cap,
             control_above_cap_scale = settings.pitch_control_above_cap_scale,
             execution_fatigue = settings.pitch_execution_fatigue,
+            position_player_execution_fatigue = settings.position_player_execution_fatigue,
             catcher_blocking = settings.catcher_blocking,
             edge_scale = ?simulation.edge_scale,
             ?master_seed,
@@ -369,6 +371,7 @@ pub fn simulate_game_with_pregame(
         settings.swing_timing_execution_compression_scale,
         PitchLocationSettings::default(),
         false,
+        settings.position_player_execution_fatigue,
         false,
         0.0,
         false,
@@ -393,6 +396,7 @@ fn simulate_staffed_game(
     swing_timing_execution_compression_scale: Option<f64>,
     pitch_location_settings: PitchLocationSettings,
     execution_fatigue: bool,
+    position_player_execution_fatigue: bool,
     pitch_border_1_2: bool,
     third_base_pitch_risk_weight: f64,
     catcher_blocking: bool,
@@ -413,6 +417,11 @@ fn simulate_staffed_game(
         [away.starter(), home.starter()],
         pregame,
     )?;
+    if position_player_execution_fatigue
+        && let Some(history) = pregame
+    {
+        state.enable_position_player_execution_fatigue(history.fatigue);
+    }
     state.pitch_location_settings = pitch_location_settings;
     state.pitch_border_1_2 = pitch_border_1_2;
     state.third_base_pitch_risk_weight = third_base_pitch_risk_weight;
@@ -1376,20 +1385,65 @@ mod tests {
         );
         assert!(!saved.innings.is_empty());
         assert!(saved.player_contact_states.is_empty());
-        let mut recorded_speeds = saved
+        let recorded_speeds = saved
             .player_battings
             .iter()
             .map(|batting| batting.bat_speed)
             .filter(|&speed| speed > 0.0)
-            .peekable();
-        assert!(recorded_speeds.peek().is_some());
-        assert!(recorded_speeds.all(|speed| speed == 32.0 || speed == 34.0));
-        assert!(saved.player_battings.iter().any(|batting| batting.bat_speed == 34.0));
-        assert!(saved.player_battings.iter().any(|batting| batting.bat_speed == 32.0));
+            .collect::<Vec<_>>();
+        let normal_speed = 32.0 * 0.97..=32.0;
+        let capped_speed = 34.0 * 0.97..=34.0;
+        assert!(recorded_speeds.iter().any(|speed| normal_speed.contains(speed)));
+        assert!(recorded_speeds.iter().any(|speed| capped_speed.contains(speed)));
+        assert!(recorded_speeds.iter().all(|speed| {
+            normal_speed.contains(speed) || capped_speed.contains(speed)
+        }));
         assert_eq!(
             service.repo.schedules[0].away_team.players[1].batter().unwrap().swing_speed,
             38.0
         );
+    }
+
+    #[test]
+    fn scheduled_position_player_fatigue_uses_history_and_can_be_disabled() {
+        let mut schedule = schedule(1);
+        schedule.max_inning = 1;
+        let position_fatigue = [&schedule.away_team, &schedule.home_team]
+            .into_iter()
+            .flat_map(|team| &team.players)
+            .map(|player| (player.info.id, 1.20))
+            .collect();
+        let pregame = ReplayPregame {
+            position_fatigue,
+            ..Default::default()
+        };
+
+        for (enabled, speed_factor) in [(true, 0.97), (false, 1.0)] {
+            let simulation = ScheduledGameSimulation::new(SimulationConfig {
+                position_player_execution_fatigue: enabled,
+                ..Default::default()
+            })
+            .unwrap();
+            let result = simulation
+                .simulate_with_pregame(
+                    schedule.clone(),
+                    Box::new(RealRng::from_seed(73)),
+                    Some(5000),
+                    false,
+                    &pregame,
+                )
+                .unwrap();
+
+            let mut speeds = result
+                .player_battings
+                .iter()
+                .map(|batting| batting.bat_speed)
+                .filter(|&speed| speed > 0.0)
+                .peekable();
+            assert!(speeds.peek().is_some());
+            assert!(speeds.all(|speed| speed == 32.0 * speed_factor));
+            assert!(!result.position_player_workloads.is_empty());
+        }
     }
 
     #[test]
