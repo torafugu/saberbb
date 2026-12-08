@@ -161,6 +161,9 @@ struct Args {
     /// Compare catcher selection with the standard, half and quarter fatigue deductions.
     #[arg(long, conflicts_with_all = ["catcher_fatigue_recovery_comparison", "position_player_fatigue_batters", "paired_batter_abilities"])]
     catcher_lineup_fatigue_comparison: bool,
+    /// Fatigue deduction multipliers for the catcher lineup comparison.
+    #[arg(long, value_delimiter = ',', requires = "catcher_lineup_fatigue_comparison")]
+    catcher_lineup_fatigue_scales: Vec<f64>,
     /// Replay one batter's simulated swings at alternate speeds on the same pitches.
     #[arg(long, conflicts_with_all = [
         "vertical_contact_sweep", "vertical_contact_comparison", "vertical_contact_paired_fielding",

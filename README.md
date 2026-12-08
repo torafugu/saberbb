@@ -218,6 +218,9 @@ deductions for catchers, keep daily retention at 45% and use:
 cargo run --release --example offense_season_check -- --season 2026 --catcher-lineup-fatigue-comparison --seeds 7,42,20261108
 ```
 
+Pass `--catcher-lineup-fatigue-scales 0.35,0.40` to compare those two
+deduction multipliers at the same 45% retention.
+
 The report groups next-day starts by the prior starting catcher's workload
 (under 100, 100–129, 130–149, and 150 or more pitches). All arms use the same
 in-game fatigue penalties and substitution rules.
