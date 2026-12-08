@@ -1,5 +1,7 @@
 use crate::domain::shared::game::{GameResult, GameSchedule};
-use crate::domain::strategy::position_player_usage::PositionPlayerWorkload;
+use crate::domain::strategy::position_player_usage::{
+    PositionPlayerRecovery, PositionPlayerWorkload,
+};
 use chrono::NaiveDate;
 use rusqlite::{Connection, Result, params};
 use std::collections::BTreeMap;
@@ -35,6 +37,29 @@ pub(super) fn load_before_game(
     conn: &Connection,
     game: &GameSchedule,
 ) -> Result<BTreeMap<i64, f64>> {
+    load_before_game_with_recovery(conn, game, true)
+}
+
+pub(super) fn load_before_game_uniform(
+    conn: &Connection,
+    game: &GameSchedule,
+) -> Result<BTreeMap<i64, f64>> {
+    load_before_game_with_recovery(conn, game, false)
+}
+
+fn load_before_game_with_recovery(
+    conn: &Connection,
+    game: &GameSchedule,
+    personalized: bool,
+) -> Result<BTreeMap<i64, f64>> {
+    let mut recoveries = BTreeMap::new();
+    let roster: BTreeMap<_, _> = game
+        .away_team
+        .players
+        .iter()
+        .chain(&game.home_team.players)
+        .map(|player| (player.info.id, &player.info))
+        .collect();
     let mut fatigue = BTreeMap::new();
     if !table_exists(conn)? {
         return Ok(fatigue);
@@ -61,8 +86,22 @@ pub(super) fn load_before_game(
             running: row.get(3)?,
             batting: row.get(4)?,
         };
-        let remaining = work.remaining((game.planned_date - date).num_days());
-        *fatigue.entry(row.get(0)?).or_default() += remaining;
+        let id = row.get(0)?;
+        if let Some(info) = personalized.then(|| roster.get(&id)).flatten() {
+            let (previous_date, recovery) = recoveries
+                .entry(id)
+                .or_insert_with(|| (date, PositionPlayerRecovery::default()));
+            recovery.recover((date - *previous_date).num_days(), info);
+            recovery.add_workload(work);
+            *previous_date = date;
+        } else {
+            let remaining = work.remaining((game.planned_date - date).num_days());
+            *fatigue.entry(id).or_default() += remaining;
+        }
+    }
+    for (id, (date, mut recovery)) in recoveries {
+        recovery.recover((game.planned_date - date).num_days(), roster[&id]);
+        fatigue.insert(id, recovery.fatigue());
     }
     Ok(fatigue)
 }

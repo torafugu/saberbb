@@ -155,12 +155,14 @@ impl<R: PlayerRepository> PlayerFactory<R> {
 
         // TODO: Consider uniqueness and ability for uniform number
         // TODO: Consider correlation　of throw and batting side
-        Ok(PlayerInfo::new_unsaved(
+        let mut info = PlayerInfo::new_unsaved(
             name.first,
             name.last,
             self.rng.gamma(self.player_info_probs.age).round() as u8,
             self.rng.gen_range(0, 100) as u8,
-        ))
+        );
+        info.base_recovery = self.rng.gen_range(90, 111) as f64 / 100.0;
+        Ok(info)
     }
 
     pub fn assign_batter_info(&mut self) -> Result<BatterInfo, AppError> {

@@ -168,7 +168,7 @@ pub(super) fn run(
     let mut settings = repo.replay_simulation_settings()?;
     settings.position_player_execution_fatigue = true;
     let simulation = ScheduledGameSimulation::new(settings)?;
-    let pregame = SqlGameRepository::replay_pregame(conn, games)?;
+    let pregame = SqlGameRepository::replay_pregame_with_uniform_recovery(conn, games)?;
     let standard_retention = POSITION_PLAYER_DAILY_FATIGUE_RETENTION;
     let conditions: &[(f64, f64)] = if args.catcher_lineup_fatigue_comparison {
         &[

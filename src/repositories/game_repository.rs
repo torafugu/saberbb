@@ -216,6 +216,22 @@ impl SqlGameRepository {
         conn: &rusqlite::Connection,
         games: &[GameSchedule],
     ) -> Result<Vec<ReplayPregame>> {
+        Self::replay_pregame_with_recovery(conn, games, true)
+    }
+
+    /// Keep the original uniform fatigue model for controlled catcher comparisons.
+    pub fn replay_pregame_with_uniform_recovery(
+        conn: &rusqlite::Connection,
+        games: &[GameSchedule],
+    ) -> Result<Vec<ReplayPregame>> {
+        Self::replay_pregame_with_recovery(conn, games, false)
+    }
+
+    fn replay_pregame_with_recovery(
+        conn: &rusqlite::Connection,
+        games: &[GameSchedule],
+        personalized: bool,
+    ) -> Result<Vec<ReplayPregame>> {
         let has_history: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM game WHERE actual_date IS NOT NULL)",
             [],
@@ -233,9 +249,11 @@ impl SqlGameRepository {
             .map(|game| {
                 Ok(ReplayPregame {
                     pitcher_loads: super::pitcher_workload::load_before_game(conn, game)?,
-                    position_fatigue: super::position_player_workload::load_before_game(
-                        conn, game,
-                    )?,
+                    position_fatigue: if personalized {
+                        super::position_player_workload::load_before_game(conn, game)?
+                    } else {
+                        super::position_player_workload::load_before_game_uniform(conn, game)?
+                    },
                     batting_form: super::batting_stat_cache::load_form_before_game(conn, game)?,
                     pitching_stats: super::pitching_stat_cache::load_season_before_game(
                         conn, game,
@@ -548,14 +566,7 @@ impl GamePlayerReader for SqlGameRepository {
     fn load_team_players(&self, team_id: u16) -> Result<Vec<Player>, AppError> {
         info!("load_team_players() started");
 
-        let query = "SELECT 
-                id,
-                first_name,
-                last_name,
-                age,
-                uniform_number
-            FROM player_info
-            WHERE team_id = ?1";
+        let query = "SELECT * FROM player_info WHERE team_id = ?1";
 
         let player_infos = self
             .db_client
@@ -2897,6 +2908,17 @@ mod tests {
         assert_eq!(players[0].info.first_name, "First10");
         assert_eq!(players[0].info.last_name, "Last10");
         assert_eq!(players[0].info.age, 30);
+        assert_eq!(players[0].info.base_recovery, 1.0);
+
+        let conn = repo.db_client.get_conn().unwrap();
+        conn.execute_batch(include_str!("../../migrations/upgrades/add_player_base_recovery.sql"))
+            .unwrap();
+        conn.execute("UPDATE player_info SET base_recovery = 1.11 WHERE id = 10", [])
+            .unwrap();
+        let players = repo.load_team_players(2).unwrap();
+        assert_eq!(players[0].info.base_recovery, 1.11);
+        assert_eq!(players[1].info.base_recovery, 1.0);
+        drop(conn);
         std::fs::remove_file(path).ok();
     }
 

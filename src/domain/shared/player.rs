@@ -230,8 +230,22 @@ pub struct PlayerInfo {
     pub last_name: String,
     pub age: u8,
     pub uniform_number: u8,
+    /// Innate recovery, with 1.0 representing the league baseline.
+    #[serde(default = "PlayerInfo::standard_base_recovery", skip_serializing_if = "PlayerInfo::has_standard_base_recovery")]
+    #[validate(range(min = 0.5, max = 1.5))]
+    pub base_recovery: f64,
 }
 impl PlayerInfo {
+    pub const DEFAULT_BASE_RECOVERY: f64 = 1.0;
+
+    fn standard_base_recovery() -> f64 {
+        Self::DEFAULT_BASE_RECOVERY
+    }
+
+    fn has_standard_base_recovery(value: &f64) -> bool {
+        *value == Self::DEFAULT_BASE_RECOVERY
+    }
+
     pub fn new_unsaved(first_name: String, last_name: String, age: u8, uniform_number: u8) -> Self {
         Self {
             id: 0,
@@ -239,6 +253,7 @@ impl PlayerInfo {
             last_name: last_name,
             age: age,
             uniform_number: uniform_number,
+            base_recovery: Self::DEFAULT_BASE_RECOVERY,
         }
     }
 
@@ -255,6 +270,7 @@ impl PlayerInfo {
             last_name: last_name,
             age: age,
             uniform_number: uniform_number,
+            base_recovery: Self::DEFAULT_BASE_RECOVERY,
         }
     }
 
@@ -265,6 +281,7 @@ impl PlayerInfo {
             last_name: last_name,
             age: 0,
             uniform_number: 0,
+            base_recovery: Self::DEFAULT_BASE_RECOVERY,
         }
     }
 
@@ -314,13 +331,7 @@ impl Player {
     pub fn from_player_info(info: PlayerInfo) -> Self {
         Self {
             batting_character:Default::default(),
-            info: PlayerInfo::new(
-                info.id,
-                info.first_name,
-                info.last_name,
-                info.age,
-                info.uniform_number,
-            ),
+            info,
             offense_skills: OffenseSkills {
                 batter: None,
                 running: RunningSkills {
