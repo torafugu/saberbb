@@ -1,3 +1,4 @@
+use crate::domain::shared::injury::PlayerInjury;
 use crate::config::SimulationConfig;
 use crate::domain::shared::game::{
     Count, GameDetail, GameHeader, GamePitcherRuns, GameResult, GameSchedule, GameType, Inning,
@@ -44,6 +45,9 @@ pub trait GameRoundWriter {
 pub trait GameScheduleReader {
     fn load_game_schedules_to_process(&self) -> Result<Vec<GameSchedule>, AppError>;
     fn load_season_roster_swing_powers(&self, season: u16) -> Result<Vec<f64>, AppError>;
+    fn load_active_player_injuries(&self, _game: &GameSchedule) -> Result<BTreeMap<i64, PlayerInjury>, AppError> {
+        Ok(Default::default())
+    }
     fn load_pitcher_workload(&self, _game: &GameSchedule) -> Result<BTreeMap<i64, f64>, AppError> {
         Ok(Default::default())
     }
@@ -313,6 +317,7 @@ impl GameResultWriter for SqlGameRepository {
 
             super::pitcher_workload::record_game(tx, game.id)?;
             super::position_player_workload::record_game(tx, game)?;
+            super::player_injuries::record_game(tx, game)?;
             refresh_player_game_pitching_decisions(&self.db_client, tx, game.id)?;
             crate::repositories::stat_cache::refresh_game(tx,game.id).map_err(AppError::Internal)?;
 
@@ -428,6 +433,11 @@ impl GameScheduleReader for SqlGameRepository {
 
     fn load_season_roster_swing_powers(&self, season: u16) -> Result<Vec<f64>, AppError> {
         self.load_season_roster_batter_attribute(season, "swing_power")
+    }
+
+    fn load_active_player_injuries(&self, game: &GameSchedule) -> Result<BTreeMap<i64, PlayerInjury>, AppError> {
+        let conn = self.db_client.get_conn()?;
+        Ok(super::player_injuries::load_before_game(&conn, game)?)
     }
 
     fn load_pitcher_workload(&self, game: &GameSchedule) -> Result<BTreeMap<i64, f64>, AppError> {
@@ -2084,6 +2094,7 @@ mod tests {
         seed_game(&repo, 1, 2026, 1, 1, None);
         let game = GameResult {
             position_player_workloads: Default::default(),
+            injuries: Vec::new(),
             id: 1,
             actual_date: "2026-04-01".parse().unwrap(),
             away_total_point: 4,
@@ -2276,6 +2287,7 @@ mod tests {
         };
         let mut game = GameResult {
             position_player_workloads: Default::default(),
+            injuries: Vec::new(),
             id: 1,
             actual_date: "2026-04-01".parse().unwrap(),
             away_total_point: 1,
@@ -2506,6 +2518,7 @@ mod tests {
         seed_game(&repo, 1, 2026, 1, 1, None);
         let mut game = GameResult {
             position_player_workloads: Default::default(),
+            injuries: Vec::new(),
             id: 1,
             actual_date: "2026-04-01".parse().unwrap(),
             away_total_point: 1,
@@ -2603,6 +2616,7 @@ mod tests {
         let ended_history = PlayerGameEntry::new(1, Some(3), Position::P, 0, 1);
         let game = GameResult {
             position_player_workloads: Default::default(),
+            injuries: Vec::new(),
             id: 1,
             actual_date: "2026-04-01".parse().unwrap(),
             away_total_point: 0,
@@ -2664,6 +2678,7 @@ mod tests {
         seed_game(&repo, 1, 2026, 1, 1, None);
         let game = GameResult {
             position_player_workloads: Default::default(),
+            injuries: Vec::new(),
             id: 1,
             actual_date: "2026-04-01".parse().unwrap(),
             away_total_point: 3,
@@ -2831,6 +2846,7 @@ mod tests {
         };
         let game = GameResult {
             position_player_workloads: Default::default(),
+            injuries: Vec::new(),
             id: 1,
             actual_date: "2026-04-01".parse().unwrap(),
             away_total_point: 4,

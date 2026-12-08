@@ -201,6 +201,12 @@ const SCHEDULED: &[Field] = &[
         kind: Toggle,
     },
     Field {
+        key: "player_injuries",
+        ja: "選手のケガ",
+        en: "Player injuries",
+        kind: Toggle,
+    },
+    Field {
         key: "scheduled_game_seed",
         ja: "試合進行の乱数シード（空欄でランダム）",
         en: "Scheduled game seed (blank for random)",
@@ -356,6 +362,7 @@ mod tests {
             swing_timing_execution_compression_scale: Some(0.5),
             batting_eye_timing_compression_scale: Some(0.5),
             position_player_execution_fatigue: false,
+            player_injuries: false,
             scheduled_game_seed: Some(u64::MAX),
             ..Default::default()
         };

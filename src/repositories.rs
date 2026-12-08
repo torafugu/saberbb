@@ -22,3 +22,5 @@ pub mod pitcher_workload;
 pub mod position_player_workload;
 
 pub mod simulation_settings;
+
+pub mod player_injuries;

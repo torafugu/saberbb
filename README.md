@@ -233,6 +233,23 @@ Older players and players with more accumulated work retain more fatigue.
 Player creation automatically adds the column to older databases. The
 catcher calibration diagnostic still uses uniform retention for its comparisons.
 
+**Player injuries** are enabled for regular-season and postseason game
+processing. Games can produce mild, moderate, or severe injuries by body
+region. Pitcher risk uses `pitcher_info.injury_proneness` alongside workload.
+Position-player risk uses recorded game workload and entering fatigue. Age and
+`player_info.base_recovery` affect the number of calendar days until return.
+
+An injured player is held out of the roster used for the next game. If the
+team cannot field a legal lineup, the injured player closest to returning can
+fill the missing slot with reduced abilities. The engine checks injuries
+after the game. Use Management → Balance Settings to toggle player injuries.
+For a JSON report with active status and recovery progress from 0 to 1 at the
+most recent simulated game date, set `SABERBB_DB` and run:
+
+```sh
+cargo run -- --injuries
+```
+
 The application continues to read UI preferences from `default-config.toml`.
 
 - macOS: `~/Library/Application Support/jp.cosmi.saberbb/default-config.toml`
