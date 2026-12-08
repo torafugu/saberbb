@@ -1211,7 +1211,8 @@ has a simultaneous median reset for attribution and a separate OR trial
 that halves the excess above P80 on the strongest qualifying axis only.
 Strength is measured against that axis's median-to-P80 span. For eye and
 timing, the stronger of the individual and group policies is used once.
-Attack angle is included as a geometric upper tail.
+A candidate masked by the observation floor or existing compression is
+skipped so another member can qualify. Attack angle is included as a geometric upper tail.
 
 The timing experiment compares individual-only compression with a choice
 between it and an independent group floor. Any one of batting eye, swing

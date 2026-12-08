@@ -280,18 +280,14 @@ pub(super) fn replay_joint_displacements(
         && observation_sigma(batter, group) > observation_sigma(batter, individual);
 
     let eye = batter.batting_eye;
-    let reduced_eye = reduced_rating(eye, reference.ability_p80[EYE]);
-    let reduced_eye = (reduced_eye < observation.batting_eye_override.unwrap_or(eye))
-        .then(|| {
-            estimate(
-                eye,
-                PitchTimingObservation {
-                    batting_eye_override: Some(reduced_eye),
-                    ..observation
-                },
-            )
-        })
-        .transpose()?;
+    let candidate = PitchTimingObservation {
+        batting_eye_override: Some(reduced_rating(eye, reference.ability_p80[EYE])),
+        ..observation
+    };
+    let reduced_eye = (observation.enabled
+        && observation_sigma(batter, candidate) > observation_sigma(batter, observation))
+    .then(|| estimate(eye, candidate))
+    .transpose()?;
 
     Ok(Some(JointAbilityDisplacements {
         reference,
@@ -454,9 +450,21 @@ impl GameState {
                 baseline,
             ];
 
+            let mut correction_mask = (1 << ABILITY_NAMES.len()) - 1;
+            if joint.reduced_eye.is_none() {
+                correction_mask &= !(1 << EYE);
+            }
+            let individual_timing = reference
+                .individual_timing_scale
+                .map_or(values[TIMING], |scale| {
+                    compress_centered_ability(values[TIMING], scale)
+                });
+            if individual_timing <= reduced_rating(values[TIMING], reference.ability_p80[TIMING]) {
+                correction_mask &= !(1 << TIMING);
+            }
             let mut cached_corrections = [None; 6];
             let mut correct = |mask: u8| -> Result<_, GameError> {
-                let Some(axis) = strongest_axis(mask, values, reference) else {
+                let Some(axis) = strongest_axis(mask & correction_mask, values, reference) else {
                     return Ok((baseline, None));
                 };
                 let outcome = match cached_corrections[axis] {
@@ -465,27 +473,12 @@ impl GameState {
                         let mut target = values;
                         target[axis] = reduced_rating(target[axis], reference.ability_p80[axis]);
                         let outcome = match axis {
-                            EYE => match &joint.reduced_eye {
-                                Some(pitch) => replay(batter, pitch)?,
-                                None => baseline,
-                            },
-                            TIMING => {
-                                let individual = reference
-                                    .individual_timing_scale
-                                    .map_or(values[TIMING], |s| {
-                                        compress_centered_ability(values[TIMING], s)
-                                    });
-                                if individual <= target[TIMING] {
-                                    baseline
-                                } else {
-                                    with_swing_timing_execution_compression(None, || {
-                                        replay(
-                                            with_ability_values(batter, target),
-                                            pitch_displacement,
-                                        )
-                                    })?
-                                }
+                            EYE => {
+                                replay(batter, joint.reduced_eye.as_ref().expect("eye candidate"))?
                             }
+                            TIMING => with_swing_timing_execution_compression(None, || {
+                                replay(with_ability_values(batter, target), pitch_displacement)
+                            })?,
                             _ => replay(with_ability_values(batter, target), pitch_displacement)?,
                         };
                         cached_corrections[axis] = Some(outcome);
