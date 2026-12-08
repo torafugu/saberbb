@@ -170,19 +170,34 @@ pub(super) fn run(
     let simulation = ScheduledGameSimulation::new(settings)?;
     let pregame = SqlGameRepository::replay_pregame(conn, games)?;
     let standard_retention = POSITION_PLAYER_DAILY_FATIGUE_RETENTION;
-    let conditions: &[(f64, f64)] = if args.catcher_lineup_fatigue_comparison {
-        &[
-            (standard_retention, 1.0),
-            (standard_retention, 0.50),
-            (standard_retention, 0.25),
-        ]
+    let conditions = if args.catcher_lineup_fatigue_comparison {
+        let scales = if args.catcher_lineup_fatigue_scales.is_empty() {
+            &[1.0, 0.50, 0.25]
+        } else {
+            args.catcher_lineup_fatigue_scales.as_slice()
+        };
+        ensure!(
+            scales.len() >= 2 && scales.iter().all(|scale| (0.0..=1.0).contains(scale)),
+            "provide at least two catcher lineup fatigue scales between 0 and 1"
+        );
+        ensure!(
+            scales
+                .iter()
+                .enumerate()
+                .all(|(i, scale)| !scales[..i].contains(scale)),
+            "catcher lineup fatigue scales must be distinct"
+        );
+        scales
+            .iter()
+            .map(|&scale| (standard_retention, scale))
+            .collect::<Vec<_>>()
     } else {
-        &[(standard_retention, 1.0), (0.60, 1.0)]
+        vec![(standard_retention, 1.0), (0.60, 1.0)]
     };
     let mut results = Vec::new();
     for &seed in &args.seeds {
         let mut arms = Vec::new();
-        for &(retention, lineup_scale) in conditions {
+        for &(retention, lineup_scale) in &conditions {
             let mut carried = FatigueHistory::new();
             let mut teams = BTreeMap::<u16, TeamUsage>::new();
             let mut next_day: [NextDayStarts; 4] = Default::default();
