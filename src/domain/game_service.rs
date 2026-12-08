@@ -15,7 +15,7 @@ use crate::domain::resolver::pitching_resolver::{PitchLocationSettings, PitchTim
 use crate::domain::seeded_diagnostic::derived_seed;
 use crate::domain::shared::game::{GameResult, GameSchedule, GameType, TB};
 use crate::domain::shared::injury::{apply_availability, sample_game_injuries};
-use crate::domain::shared::player::Position;
+use crate::domain::shared::{player::Position, player_form::apply_player_form};
 use crate::domain::shared::stats::SeasonPitchingStats;
 use crate::domain::strategy::pitcher_evaluation::PitcherAttributeWeights;
 use crate::domain::strategy::pitching_strategy::PitchAroundZeroTwoEdgeScale;
@@ -144,8 +144,11 @@ impl ScheduledGameSimulation {
             position_fatigue: repo.load_position_player_fatigue(&schedule)?,
             batting_form: repo.load_recent_batting_form(&schedule)?,
         };
+        if self.settings.player_form {
+            apply_player_form(&mut schedule, self.settings.scheduled_game_seed);
+        }
         if !self.settings.player_injuries || matches!(schedule.game_type, GameType::Exhibition) {
-            return self.simulate_with_pregame(
+            return self.simulate_prepared(
                 schedule, rng, pitch_budget, record_contact_states, &pregame,
             );
         }
@@ -159,7 +162,7 @@ impl ScheduledGameSimulation {
             let seed = (fork.random() * (1_u64 << 53) as f64) as u64;
             RealRng::from_seed(seed ^ 0x146B_7133_7234_54B1)
         });
-        let mut result = self.simulate_with_pregame(
+        let mut result = self.simulate_prepared(
             schedule,
             rng,
             pitch_budget,
@@ -179,6 +182,20 @@ impl ScheduledGameSimulation {
 
     /// Simulate with pregame inputs already read from a fixed snapshot.
     pub fn simulate_with_pregame(
+        &self,
+        mut schedule: GameSchedule,
+        rng: Box<dyn RandomProvider>,
+        pitch_budget: Option<u32>,
+        record_contact_states: bool,
+        pregame: &ReplayPregame,
+    ) -> Result<GameResult> {
+        if self.settings.player_form {
+            apply_player_form(&mut schedule, self.settings.scheduled_game_seed);
+        }
+        self.simulate_prepared(schedule, rng, pitch_budget, record_contact_states, pregame)
+    }
+
+    fn simulate_prepared(
         &self,
         mut schedule: GameSchedule,
         rng: Box<dyn RandomProvider>,
@@ -263,6 +280,7 @@ impl<R: GameRoundRepository> GameService<R> {
             execution_fatigue = settings.pitch_execution_fatigue,
             position_player_execution_fatigue = settings.position_player_execution_fatigue,
             player_injuries = settings.player_injuries,
+            player_form = settings.player_form,
             catcher_blocking = settings.catcher_blocking,
             edge_scale = ?simulation.edge_scale,
             ?master_seed,
@@ -661,6 +679,7 @@ mod tests {
     use chrono::NaiveDate;
 
     struct RecordingRepo {
+        settings: SimulationConfig,
         schedules: Vec<GameSchedule>,
         injury_history: InjuryHistory,
         load_error: bool,
@@ -674,6 +693,7 @@ mod tests {
     impl RecordingRepo {
         fn new(schedules: Vec<GameSchedule>) -> Self {
             Self {
+                settings: SimulationConfig::default(),
                 schedules,
                 injury_history: InjuryHistory::new(),
                 load_error: false,
@@ -701,6 +721,10 @@ mod tests {
     }
 
     impl GameRoundWriter for RecordingRepo {
+        fn load_simulation_settings(&self) -> Result<SimulationConfig> {
+            Ok(self.settings.clone())
+        }
+
         fn update_current_round_seq(&mut self) -> std::result::Result<usize, AppError> {
             self.update_calls += 1;
 
@@ -1415,7 +1439,7 @@ mod tests {
         }
         let run = |enabled| {
             ScheduledGameSimulation::new(SimulationConfig {
-                player_injuries: enabled, ..Default::default()
+                player_injuries: enabled, player_form: false, ..Default::default()
             }).unwrap().simulate(
                 &repo, scheduled.clone(), Box::new(RealRng::from_seed(73)), Some(5000), false,
             ).unwrap()
@@ -1437,6 +1461,7 @@ mod tests {
             repo: RecordingRepo::new(vec![scheduled]),
         };
 
+        service.repo.settings.player_form = false;
         let result = service.process_game_round();
 
         assert!(result.is_ok());
@@ -1490,6 +1515,7 @@ mod tests {
         for (enabled, speed_factor) in [(true, 0.97), (false, 1.0)] {
             let simulation = ScheduledGameSimulation::new(SimulationConfig {
                 position_player_execution_fatigue: enabled,
+                player_form: false,
                 ..Default::default()
             })
             .unwrap();
@@ -1524,6 +1550,41 @@ mod tests {
             assert!(speeds.all(|speed| speed == 32.0 * speed_factor));
             assert!(!result.position_player_workloads.is_empty());
         }
+    }
+
+    #[test]
+    fn scheduled_player_form_changes_recorded_abilities_once_and_matches_frozen_replay() {
+        let mut scheduled = schedule(1);
+        scheduled.max_inning = 2;
+        let seed = Some(42);
+        let repo = RecordingRepo::new(vec![scheduled.clone()]);
+        let simulation = |player_form| ScheduledGameSimulation::new(SimulationConfig {
+            player_form, player_injuries: false, position_player_execution_fatigue: false,
+            scheduled_game_seed: seed, ..Default::default()
+        }).unwrap();
+        let run = |player_form| simulation(player_form).simulate(
+            &repo, scheduled.clone(), Box::new(RealRng::from_seed(73)), Some(5000), false,
+        ).unwrap();
+        let without = run(false);
+        let active = run(true);
+        let replay = simulation(true).simulate_with_pregame(
+            scheduled.clone(), Box::new(RealRng::from_seed(73)), Some(5000), false,
+            &ReplayPregame::default(),
+        ).unwrap();
+        assert_eq!(serde_json::to_value(&active).unwrap(), serde_json::to_value(&replay).unwrap());
+
+        let mut adjusted = scheduled.clone();
+        apply_player_form(&mut adjusted, seed);
+        let expected: BTreeMap<_, _> = [&adjusted.away_team, &adjusted.home_team]
+            .into_iter().flat_map(|team| &team.players)
+            .filter(|player| player.defense_skills.position != Position::P)
+            .map(|player| (player.info.id, player.batter().unwrap().swing_speed))
+            .collect();
+        assert!(without.player_battings.iter().filter(|row| row.bat_speed > 0.0)
+            .all(|row| row.bat_speed == 32.0));
+        let speeds: Vec<_> = active.player_battings.iter().filter(|row| row.bat_speed > 0.0).collect();
+        assert!(speeds.iter().all(|row| row.bat_speed == expected[&row.batter_id]));
+        assert!(speeds.iter().any(|row| row.bat_speed != 32.0));
     }
 
     #[test]

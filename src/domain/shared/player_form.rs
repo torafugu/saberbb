@@ -1,0 +1,196 @@
+//! Seeded stretches of form that persist across games without mutating roster ratings.
+use super::{
+    game::GameSchedule,
+    player::{BatterInfo, PitcherInfo, SWING_SPEED_AVG},
+};
+use crate::domain::{
+    random_provider::{RandomProvider, RealRng},
+    util::sigmoid,
+};
+use chrono::NaiveDate;
+use sha2::{Digest, Sha256};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Form {
+    Hot,
+    Neutral,
+    Cold,
+}
+
+impl Form {
+    fn intensity(self, ability: f64) -> f64 {
+        match self {
+            Self::Hot => 1.5 - ability,
+            Self::Neutral => 0.0,
+            Self::Cold => -(0.5 + ability),
+        }
+    }
+
+    fn span(self, consistency: f64, rng: &mut dyn RandomProvider) -> usize {
+        // The roster's normal distribution is centered at 0.030 with SD 0.012.
+        let consistency = if consistency.is_finite() {
+            consistency
+        } else {
+            0.030
+        };
+        let bias = ((consistency - 0.030) / 0.024).clamp(-1.0, 1.0) * 3.0;
+        match self {
+            Self::Hot => (5.0 + bias).round() as usize + rng.gen_range(0, 4),
+            Self::Cold => (5.0 - bias).round() as usize + rng.gen_range(0, 4),
+            Self::Neutral => rng.gen_range(2, 4),
+        }
+    }
+}
+
+fn form_on(
+    id: i64,
+    season: u16,
+    date: NaiveDate,
+    seed: Option<u64>,
+    consistency: f64,
+    pitching: bool,
+) -> Form {
+    let mut hash = Sha256::new();
+    hash.update(b"saberbb:player-form:v1\0");
+    hash.update(id.to_le_bytes());
+    hash.update(season.to_le_bytes());
+    hash.update(seed.unwrap_or(0).to_le_bytes());
+    hash.update([u8::from(pitching)]);
+    let bytes = hash.finalize();
+    let mut rng = RealRng::from_seed(u64::from_le_bytes(bytes[..8].try_into().unwrap()));
+    // Warm up before the first scheduled game to avoid an opening-day transition.
+    let start = NaiveDate::from_ymd_opt(i32::from(season), 1, 1).unwrap();
+    let mut remaining = ((date - start).num_days() + 28).max(0) as usize;
+    let mut next = if rng.random_bool(0.5) {
+        Form::Hot
+    } else {
+        Form::Cold
+    };
+
+    loop {
+        for phase in [next, Form::Neutral] {
+            let span = phase.span(consistency, &mut rng);
+            if remaining < span {
+                return phase;
+            }
+            remaining -= span;
+        }
+        next = if next == Form::Hot {
+            Form::Cold
+        } else {
+            Form::Hot
+        };
+    }
+}
+
+fn apply_batting_form(batter: &mut BatterInfo, form: Form) {
+    if form == Form::Neutral {
+        return;
+    }
+    let timing = batter.swing_timing();
+    batter.swing_timing = Some(timing + 0.12 * form.intensity(sigmoid(timing)));
+    batter.bat_control += 0.12 * form.intensity(sigmoid(batter.bat_control));
+    batter.batting_eye += 0.10 * form.intensity(sigmoid(batter.batting_eye));
+    let speed = sigmoid((batter.swing_speed - SWING_SPEED_AVG) / 3.0);
+    batter.swing_speed *= 1.0 + 0.009 * form.intensity(speed);
+}
+
+fn apply_pitching_form(pitcher: &mut PitcherInfo, form: Form, reference_speed: f64) {
+    if form == Form::Neutral {
+        return;
+    }
+    pitcher.control += 0.14 * form.intensity(sigmoid(pitcher.control));
+    let speed = sigmoid((pitcher.velocity / reference_speed - 1.0) / 0.05);
+    pitcher.velocity *= 1.0 + 0.006 * form.intensity(speed);
+}
+
+pub(crate) fn apply_player_form(game: &mut GameSchedule, seed: Option<u64>) {
+    for player in game
+        .away_team
+        .players
+        .iter_mut()
+        .chain(&mut game.home_team.players)
+    {
+        let for_game = |consistency, pitching| {
+            form_on(
+                player.info.id,
+                game.season,
+                game.planned_date,
+                seed,
+                consistency,
+                pitching,
+            )
+        };
+        if let Some(pitcher) = &mut player.defense_skills.pitcher {
+            let form = for_game(pitcher.consistency, true);
+            apply_pitching_form(pitcher, form, game.base_four_seam_speed);
+        } else if let Some(batter) = &mut player.offense_skills.batter {
+            let form = for_game(batter.consistency, false);
+            apply_batting_form(batter, form);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::random_provider::FixedRng;
+    use crate::domain::shared::player::RL;
+    use crate::domain::test_support::{batter_info, pitcher_info};
+
+    #[test]
+    fn high_consistency_extends_hot_form_and_shortens_cold_form() {
+        let span = |form: Form, consistency| form.span(consistency, &mut FixedRng::new(0.5));
+        assert!(span(Form::Hot, 0.054) > span(Form::Hot, 0.006));
+        assert!(span(Form::Cold, 0.054) < span(Form::Cold, 0.006));
+        assert_eq!(span(Form::Neutral, 0.054), span(Form::Neutral, 0.006));
+    }
+
+    #[test]
+    fn form_rewards_low_ability_and_penalizes_high_ability_more() {
+        let delta = |form, control| {
+            let mut batter = batter_info(RL::Right);
+            batter.bat_control = control;
+            apply_batting_form(&mut batter, form);
+            batter.bat_control - control
+        };
+        assert!(delta(Form::Hot, -1.0) > delta(Form::Hot, 1.0));
+        assert!(delta(Form::Cold, 1.0) < delta(Form::Cold, -1.0));
+
+        let mut pitcher = pitcher_info();
+        let before = pitcher.clone();
+        apply_pitching_form(&mut pitcher, Form::Hot, 40.833);
+        assert!(pitcher.control > before.control && pitcher.velocity > before.velocity);
+        assert_eq!(pitcher.consistency, before.consistency);
+        let mut pitcher = before.clone();
+        apply_pitching_form(&mut pitcher, Form::Cold, 40.833);
+        assert!(pitcher.control < before.control && pitcher.velocity < before.velocity);
+    }
+
+    #[test]
+    fn dated_form_is_reproducible_and_hot_cold_stretches_last_multiple_days() {
+        let start = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+        let phase = |day| {
+            form_on(
+                938,
+                2026,
+                start + chrono::Days::new(day),
+                Some(42),
+                0.03,
+                false,
+            )
+        };
+        let phases: Vec<_> = (0..45).map(phase).collect();
+        assert_eq!(phases, (0..45).map(phase).collect::<Vec<_>>());
+        assert!(
+            phases
+                .windows(5)
+                .any(|days| days.iter().all(|&form| form == Form::Hot))
+        );
+        assert!(
+            phases
+                .windows(5)
+                .any(|days| days.iter().all(|&form| form == Form::Cold))
+        );
+    }
+}

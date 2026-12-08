@@ -201,6 +201,12 @@ const SCHEDULED: &[Field] = &[
         kind: Toggle,
     },
     Field {
+        key: "player_form",
+        ja: "選手の好不調",
+        en: "Player form",
+        kind: Toggle,
+    },
+    Field {
         key: "player_injuries",
         ja: "選手のケガ",
         en: "Player injuries",
@@ -363,6 +369,7 @@ mod tests {
             batting_eye_timing_compression_scale: Some(0.5),
             position_player_execution_fatigue: false,
             player_injuries: false,
+            player_form: false,
             scheduled_game_seed: Some(u64::MAX),
             ..Default::default()
         };
