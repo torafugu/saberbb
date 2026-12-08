@@ -273,6 +273,7 @@ impl GameState {
             track_position_player_workload: false,
             entering_position_fatigue: live.entering_position_fatigue.clone(),
             outfield_depth_offset_m: self.current_outfield_depth_offset_m(),
+            outfield_prep_reduction_sec: self.outfield_prep_reduction_sec,
             outfield_deep_batters: None,
             center_field_angle_offset_deg: self.center_field_angle_offset_deg,
             center_field_depth_offset_m: self.center_field_depth_offset_m,

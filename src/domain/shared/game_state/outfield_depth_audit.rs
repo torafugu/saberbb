@@ -1,7 +1,7 @@
 //! Replay the full fielding play with alternative outfield starting positions.
 
 use super::{
-    GameState,
+    GameState, with_outfield_depth_trial,
     airborne_lift_audit::{LiftOutcome, Replay},
 };
 use crate::domain::{
@@ -163,7 +163,7 @@ pub fn with_center_field_depth_audit<T>(run: impl FnOnce() -> T) -> (T, Vec<Cent
     (result, plays)
 }
 
-/// Collect paired depth replays during a synchronous game simulation.
+/// Collect paired depth replays with a zero-offset control during a synchronous game.
 pub fn with_outfield_depth_audit<T>(run: impl FnOnce() -> T) -> (T, Vec<OutfieldDepthPlay>) {
     struct Restore(Option<Vec<OutfieldDepthPlay>>);
     impl Drop for Restore {
@@ -172,7 +172,7 @@ pub fn with_outfield_depth_audit<T>(run: impl FnOnce() -> T) -> (T, Vec<Outfield
         }
     }
     let _restore = Restore(PLAYS.replace(Some(Vec::new())));
-    let result = run();
+    let result = with_outfield_depth_trial(0, run);
     let plays = PLAYS.take().expect("depth audit is active");
     (result, plays)
 }

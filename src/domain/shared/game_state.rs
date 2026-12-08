@@ -169,24 +169,48 @@ pub fn with_ground_rule_double_catch_trial<T>(enabled: bool, run: impl FnOnce() 
     run()
 }
 
+const SCHEDULED_OUTFIELD_DEPTH_OFFSET_M: i8 = 6;
+const SCHEDULED_OUTFIELD_PREP_REDUCTION_SEC: f64 = 0.10;
+
+#[derive(Clone, Copy, Default)]
+struct OutfieldSetup {
+    depth_offset_m: Option<i8>,
+    prep_reduction_sec: f64,
+}
+
 thread_local! {
-    static TRIAL_OUTFIELD_DEPTH_OFFSET_M: std::cell::Cell<i8> = const { std::cell::Cell::new(0) };
+    static OUTFIELD_SETUP: std::cell::Cell<OutfieldSetup> =
+        const { std::cell::Cell::new(OutfieldSetup { depth_offset_m: None, prep_reduction_sec: 0.0 }) };
     static TRIAL_DEEP_BATTERS: std::cell::RefCell<Option<Arc<BTreeSet<i64>>>> =
         const { std::cell::RefCell::new(None) };
     static TRIAL_MIDDLE_INFIELD_ANGLES: std::cell::Cell<[f64; 2]> =
         const { std::cell::Cell::new([0.0; 2]) };
 }
 
-/// Set the radial depth offset for games created during a synchronous diagnostic run.
-pub fn with_outfield_depth_trial<T>(offset_m: i8, run: impl FnOnce() -> T) -> T {
-    struct Restore(i8);
+fn with_outfield_setup<T>(setup: OutfieldSetup, run: impl FnOnce() -> T) -> T {
+    struct Restore(OutfieldSetup);
     impl Drop for Restore {
         fn drop(&mut self) {
-            TRIAL_OUTFIELD_DEPTH_OFFSET_M.set(self.0);
+            OUTFIELD_SETUP.set(self.0);
         }
     }
-    let _restore = Restore(TRIAL_OUTFIELD_DEPTH_OFFSET_M.replace(offset_m));
+    let _restore = Restore(OUTFIELD_SETUP.replace(setup));
     run()
+}
+
+/// Preserve an explicit diagnostic depth while applying scheduled-game defaults.
+pub(crate) fn with_scheduled_outfield_setup<T>(run: impl FnOnce() -> T) -> T {
+    let mut setup = OUTFIELD_SETUP.get();
+    setup.depth_offset_m.get_or_insert(SCHEDULED_OUTFIELD_DEPTH_OFFSET_M);
+    setup.prep_reduction_sec = SCHEDULED_OUTFIELD_PREP_REDUCTION_SEC;
+    with_outfield_setup(setup, run)
+}
+
+/// Set the radial depth offset for games created during a synchronous diagnostic run.
+pub fn with_outfield_depth_trial<T>(offset_m: i8, run: impl FnOnce() -> T) -> T {
+    let mut setup = OUTFIELD_SETUP.get();
+    setup.depth_offset_m = Some(offset_m);
+    with_outfield_setup(setup, run)
 }
 
 /// Play a diagnostic game at the scouted depths, selecting the depth by active batter.
@@ -637,6 +661,7 @@ pub struct GameState {
     entering_position_fatigue: Option<BTreeMap<i64, f64>>,
     // Shared by the full-game depth trial and isolated fielding replays.
     outfield_depth_offset_m: i8,
+    outfield_prep_reduction_sec: f64,
     outfield_deep_batters: Option<Arc<BTreeSet<i64>>>,
     center_field_angle_offset_deg: f64,
     center_field_depth_offset_m: i8,
@@ -701,11 +726,13 @@ impl GameState {
                 .home_team
                 .select_lineup(rng.as_mut(), starters[1], pregame)?;
 
+        let outfield = OUTFIELD_SETUP.get();
         Ok(GameState {
             record_contact_states: false,
             track_position_player_workload: pregame.is_some(),
             entering_position_fatigue: None,
-            outfield_depth_offset_m: TRIAL_OUTFIELD_DEPTH_OFFSET_M.get(),
+            outfield_depth_offset_m: outfield.depth_offset_m.unwrap_or_default(),
+            outfield_prep_reduction_sec: outfield.prep_reduction_sec,
             outfield_deep_batters: TRIAL_DEEP_BATTERS.with_borrow(Clone::clone),
             center_field_angle_offset_deg: 0.0,
             center_field_depth_offset_m: 0,
@@ -958,6 +985,10 @@ impl GameState {
             if fielder.position != Position::P {
                 self.position_player_fatigue(fielder.id)
                     .apply_fielding(&mut fielder.info);
+            }
+            if fielder.position.is_outfielder() && self.outfield_prep_reduction_sec > 0.0 {
+                fielder.info.prep_time =
+                    (fielder.info.prep_time - self.outfield_prep_reduction_sec).max(0.0);
             }
         }
         fielders
@@ -3981,6 +4012,33 @@ mod tests {
             }
             assert_eq!(game_state().current_fielders(), baseline.current_fielders());
         }
+    }
+
+    #[test]
+    fn scheduled_outfield_setup_preserves_explicit_depth_and_replays() {
+        let mut baseline = game_state();
+        let mut scheduled = with_scheduled_outfield_setup(game_state);
+        let mut explicit_depth =
+            with_outfield_depth_trial(0, || with_scheduled_outfield_setup(game_state));
+
+        for half in [TB::Top, TB::Bottom] {
+            baseline.inning_tb = half;
+            scheduled.inning_tb = half;
+            explicit_depth.inning_tb = half;
+            let mut expected = baseline.current_fielders();
+            for fielder in expected.iter_mut().filter(|f| f.position.is_outfielder()) {
+                fielder.info.prep_time = (fielder.info.prep_time - 0.10).max(0.0);
+            }
+            assert_eq!(explicit_depth.current_fielders(), expected);
+            for fielder in expected.iter_mut().filter(|f| f.position.is_outfielder()) {
+                fielder.polar_position =
+                    PolarPosition::new(fielder.distance() + 6.0, fielder.angle());
+            }
+            assert_eq!(scheduled.current_fielders(), expected);
+            let replay = scheduled.swing_replay_state(scheduled.rng.fork().unwrap());
+            assert_eq!(replay.current_fielders(), expected);
+        }
+        assert_eq!(game_state().current_outfield_depth_offset_m(), 0);
     }
 
     #[test]

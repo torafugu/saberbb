@@ -1,7 +1,9 @@
 use crate::domain::shared::batter_pitch_history::PitchAdaptationMode;
 use crate::domain::resolver::fielding_resolver::PlayType;
 use crate::domain::shared::pitcher_fatigue::PICKOFF_PITCH_EQUIVALENTS;
-use super::shared::game_state::{GameProgress, GameState, InningProgress};
+use super::shared::game_state::{
+    GameProgress, GameState, InningProgress, with_scheduled_outfield_setup,
+};
 use crate::config::SimulationConfig;
 use crate::domain::random_provider::RealRng;
 use crate::domain::random_provider::RandomProvider;
@@ -241,7 +243,9 @@ impl ScheduledGameSimulation {
             )
         };
         with_scheduled_bat_transfer(settings.bat_transfer_scale, || {
-            with_scheduled_outfield_air_direction(|| self.edge_scale.with(simulate))
+            with_scheduled_outfield_setup(|| {
+                with_scheduled_outfield_air_direction(|| self.edge_scale.with(simulate))
+            })
         })
     }
 }

@@ -462,6 +462,11 @@ The scheduled game advances using its ordinary results and opens the source
 database read-only. The replay counts measure effects on the fixed set of
 contacts and can be used to choose a depth to test in a full-season experiment.
 
+Scheduled games start the outfielders 6 m deeper than their unshifted
+positions and subtract 0.10 seconds from their preparation time after
+fatigue, with a floor of zero. The depth diagnostics use their explicit
+offsets relative to the unshifted positions.
+
 ### Full-game outfield depth comparison
 
 ```sh
@@ -489,8 +494,8 @@ export SABERBB_DB="/path/to/saberbb.db"
 cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 73,101,20261204 --outfield-alignment-audit --outfield-alignment-batter-ids 627,521 > outfield_alignment_2026.json
 ```
 
-The ordinary alignment in this diagnostic starts all three outfielders 3 m
-deeper than the gameplay default. A separate scouting seed plays the same
+The alignment baseline in this diagnostic starts all three outfielders at
++3 m relative to their unshifted position. A separate scouting seed plays the same
 schedule at that depth. Its batter profiles are fixed before the evaluation
 seeds. The scouting sample uses fair non-home-run balls in play. A batter
 qualifies for extra depth with at least 50 measured first impacts and a share
@@ -502,8 +507,8 @@ and more pull-side than opposite-field samples (same 15° boundary). Both
 percentiles are calculated among batters meeting the respective sample minimum,
 and are recorded in `outfield_scouting`.
 
-The `depth_only` arm places all three outfielders 6 m deeper than the gameplay
-default for eligible batters. The `pull_side_only` arm shades the center
+The `depth_only` arm places all three outfielders at +6 m relative to their
+unshifted position for eligible batters. The `pull_side_only` arm shades the center
 fielder 4° toward the eligible batter's pull side, closing the gap to that
 corner outfielder. The `combined` arm applies both decisions independently.
 The full scheduled game advances at the fixed 3 m baseline. Alternative
@@ -546,7 +551,7 @@ export SABERBB_DB="/path/to/saberbb.db"
 cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 73,101,20261204 --infield-position-audit --infield-position-batter-ids 521,627 > infield_position_2026.json
 ```
 
-The ordinary game uses +3 m outfield depth and standard infield positioning.
+The simulated control uses +3 m outfield depth and standard infield positioning.
 The audit replays each fair in-play grounder with the same launch, runners and
 starting RNG. The shortstop and second baseman each move by 4° at their normal
 distance from home, either toward second base, toward their respective foul
