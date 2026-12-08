@@ -239,11 +239,18 @@ region. Pitcher risk uses `pitcher_info.injury_proneness` alongside workload.
 Position-player risk uses recorded game workload and entering fatigue. Age and
 `player_info.base_recovery` affect the number of calendar days until return.
 
-An injured player is held out of the roster used for the next game. If the
-team cannot field a legal lineup, the injured player closest to returning can
-fill the missing slot with reduced abilities. The engine checks injuries
-after the game. Use Management → Balance Settings to toggle player injuries.
-For a JSON report with active status and recovery progress from 0 to 1 at the
+Mild injuries allow normal lineup consideration with reduced abilities.
+Moderate injuries allow return at 50% recovery and severe injuries at 80%.
+Body-region-specific penalties fade through full recovery. If no eligible player
+can fill a slot, an injured player closest to returning can fill the gap with
+reduced abilities. Simultaneous injuries to different regions can affect one
+player. Prior injuries increase risk at the same region, with a one-year
+half-life over three years of recorded history. Recorded workloads from the
+previous year influence risk according to role and body region.
+The engine checks injuries after the game. Use Management → Balance Settings
+to toggle player injuries.
+
+For a JSON report with availability, first playable date, and recovery progress from 0 to 1 at the
 most recent simulated game date, set `SABERBB_DB` and run:
 
 ```sh

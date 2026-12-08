@@ -1,4 +1,4 @@
-use crate::domain::shared::injury::PlayerInjury;
+use crate::domain::shared::injury::InjuryHistory;
 use crate::config::SimulationConfig;
 use crate::domain::shared::game::{
     Count, GameDetail, GameHeader, GamePitcherRuns, GameResult, GameSchedule, GameType, Inning,
@@ -45,7 +45,7 @@ pub trait GameRoundWriter {
 pub trait GameScheduleReader {
     fn load_game_schedules_to_process(&self) -> Result<Vec<GameSchedule>, AppError>;
     fn load_season_roster_swing_powers(&self, season: u16) -> Result<Vec<f64>, AppError>;
-    fn load_active_player_injuries(&self, _game: &GameSchedule) -> Result<BTreeMap<i64, PlayerInjury>, AppError> {
+    fn load_player_injury_history(&self, _game: &GameSchedule) -> Result<InjuryHistory, AppError> {
         Ok(Default::default())
     }
     fn load_pitcher_workload(&self, _game: &GameSchedule) -> Result<BTreeMap<i64, f64>, AppError> {
@@ -435,7 +435,7 @@ impl GameScheduleReader for SqlGameRepository {
         self.load_season_roster_batter_attribute(season, "swing_power")
     }
 
-    fn load_active_player_injuries(&self, game: &GameSchedule) -> Result<BTreeMap<i64, PlayerInjury>, AppError> {
+    fn load_player_injury_history(&self, game: &GameSchedule) -> Result<InjuryHistory, AppError> {
         let conn = self.db_client.get_conn()?;
         Ok(super::player_injuries::load_before_game(&conn, game)?)
     }

@@ -1,24 +1,24 @@
 use crate::domain::shared::{
     game::{GameResult, GameSchedule},
-    injury::PlayerInjury,
+    injury::{InjuryAvailability, InjuryHistory, PlayerInjury},
 };
 use chrono::NaiveDate;
 use rusqlite::{Connection, Result, Row, params};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 const SCHEMA: &str = include_str!("../../migrations/ddl/game_player_injury_table.sql");
 
-fn exists(conn: &Connection) -> Result<bool> {
+fn table_exists(conn: &Connection, table: &str) -> Result<bool> {
     conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='game_player_injury')",
-        [],
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+        [table],
         |row| row.get(0),
     )
 }
 
 pub(super) fn record_game(conn: &Connection, game: &GameResult) -> Result<()> {
-    if game.injuries.is_empty() && !exists(conn)? {
+    if game.injuries.is_empty() && !table_exists(conn, "game_player_injury")? {
         return Ok(());
     }
     conn.execute_batch(SCHEMA)?;
@@ -65,33 +65,65 @@ fn read_injury(row: &Row<'_>) -> Result<PlayerInjury> {
     })
 }
 
-pub(super) fn load_before_game(
-    conn: &Connection,
-    game: &GameSchedule,
-) -> Result<BTreeMap<i64, PlayerInjury>> {
-    if !exists(conn)? {
-        return Ok(BTreeMap::new());
+pub(super) fn load_before_game(conn: &Connection, game: &GameSchedule) -> Result<InjuryHistory> {
+    let mut history = InjuryHistory::new();
+    let args = params![
+        game.away_team.id,
+        game.home_team.id,
+        game.planned_date,
+        game.seq,
+        game.id
+    ];
+    if table_exists(conn, "game_player_injury")? {
+        let mut stmt = conn.prepare_cached(
+            "SELECT i.player_id,i.region,i.severity,i.injured_on,i.eligible_on
+             FROM game_player_injury i JOIN game g ON g.id=i.game_id
+             JOIN player_info p ON p.id=i.player_id
+             WHERE p.team_id IN (?1,?2)
+               AND (i.injured_on >= date(?3,'-1095 days') OR i.eligible_on > ?3)
+               AND (i.injured_on,COALESCE(g.seq,0),g.id)<(?3,?4,?5)
+             ORDER BY i.injured_on,COALESCE(g.seq,0),g.id",
+        )?;
+        for injury in stmt.query_map(args, read_injury)? {
+            let injury = injury?;
+            history
+                .entry(injury.player_id)
+                .or_default()
+                .record(injury, game.planned_date);
+        }
     }
-    let mut stmt = conn.prepare_cached(
-        "SELECT i.player_id,i.region,i.severity,i.injured_on,i.eligible_on
-         FROM game_player_injury i JOIN game g ON g.id=i.game_id
-         JOIN player_info p ON p.id=i.player_id
-         WHERE p.team_id IN (?1,?2) AND i.eligible_on>?3
-           AND (i.injured_on,COALESCE(g.seq,0),g.id)<(?3,?4,?5)
-         ORDER BY i.injured_on,COALESCE(g.seq,0),g.id",
-    )?;
-    stmt.query_map(
-        params![
-            game.away_team.id,
-            game.home_team.id,
-            game.planned_date,
-            game.seq,
-            game.id
-        ],
-        read_injury,
-    )?
-    .map(|injury| injury.map(|injury| (injury.player_id, injury)))
-    .collect()
+    for (table, workloads) in [
+        (
+            "game_pitcher_workload",
+            "SUM(w.pitches) / 100.0,0.0,0.0,0.0",
+        ),
+        (
+            "game_position_player_workload",
+            "0.0,SUM(w.fielding),SUM(w.running),SUM(w.batting)",
+        ),
+    ] {
+        if !table_exists(conn, table)? {
+            continue;
+        }
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT w.player_id,{workloads}
+             FROM {table} w JOIN game g ON g.id=w.game_id
+             JOIN player_info p ON p.id=w.player_id
+             WHERE p.team_id IN (?1,?2) AND g.actual_date >= date(?3,'-365 days')
+               AND (g.actual_date,COALESCE(g.seq,0),g.id)<(?3,?4,?5)
+             GROUP BY w.player_id"
+        ))?;
+        let mut rows = stmt.query(args)?;
+        while let Some(row) = rows.next()? {
+            let player_id = row.get(0)?;
+            let work = &mut history.entry(player_id).or_default().workload;
+            work.pitching += row.get::<_, f64>(1)?;
+            work.fielding += row.get::<_, f64>(2)?;
+            work.running += row.get::<_, f64>(3)?;
+            work.batting += row.get::<_, f64>(4)?;
+        }
+    }
+    Ok(history)
 }
 
 #[derive(Serialize)]
@@ -100,7 +132,10 @@ pub struct InjuryStatus {
     #[serde(flatten)]
     pub injury: PlayerInjury,
     pub recovery_progress: f64,
+    pub playable_on: NaiveDate,
     pub active: bool,
+    pub availability: Option<InjuryAvailability>,
+    pub superseded: bool,
 }
 
 #[derive(Serialize)]
@@ -117,20 +152,27 @@ pub fn report(conn: &Connection) -> Result<InjuryReport> {
     )?;
     let mut injuries = Vec::new();
     if let Some(date) = as_of
-        && exists(conn)?
+        && table_exists(conn, "game_player_injury")?
     {
         let mut stmt = conn.prepare(
             "SELECT i.player_id,i.region,i.severity,i.injured_on,i.eligible_on,i.game_id
              FROM game_player_injury i JOIN game g ON g.id=i.game_id
-             ORDER BY i.injured_on DESC,i.game_id DESC,i.player_id",
+             ORDER BY i.injured_on DESC,COALESCE(g.seq,0) DESC,i.game_id DESC,i.player_id",
         )?;
+        let mut latest_regions = BTreeSet::new();
         injuries = stmt
             .query_map([], |row| {
                 let injury = read_injury(row)?;
+                let latest = latest_regions.insert((injury.player_id, injury.region));
+                let recovering = injury.is_active_on(date);
+                let superseded = recovering && !latest;
                 Ok(InjuryStatus {
                     game_id: row.get(5)?,
                     recovery_progress: injury.recovery_progress(date),
-                    active: injury.is_active_on(date),
+                    playable_on: injury.playable_on(),
+                    active: latest && recovering,
+                    availability: (!superseded).then(|| injury.availability(date)),
+                    superseded,
                     injury,
                 })
             })?
@@ -140,7 +182,7 @@ pub fn report(conn: &Connection) -> Result<InjuryReport> {
 }
 
 pub fn clear(conn: &Connection) -> Result<()> {
-    if exists(conn)? {
+    if table_exists(conn, "game_player_injury")? {
         conn.execute("DELETE FROM game_player_injury", [])?;
     }
     Ok(())
@@ -181,13 +223,32 @@ mod tests {
         };
         game.injuries.push(injury.clone());
         record_game(&conn, &game).unwrap();
-        assert_eq!(load_before_game(&conn, &next).unwrap()[&2], injury);
+        assert_eq!(
+            load_before_game(&conn, &next).unwrap()[&2].active[&InjuryRegion::Elbow],
+            injury
+        );
         next.id = 1;
         next.seq = 1;
         assert!(load_before_game(&conn, &next).unwrap().is_empty());
         next.planned_date = injury.eligible_on;
-        assert!(load_before_game(&conn, &next).unwrap().is_empty());
+        assert!(
+            load_before_game(&conn, &next).unwrap()[&2]
+                .active
+                .is_empty()
+        );
         assert!(report(&conn).unwrap().injuries[0].active);
+        conn.execute_batch(include_str!(
+            "../../migrations/ddl/game_pitcher_workload_table.sql"
+        ))
+        .unwrap();
+        conn.execute(
+            "INSERT INTO game_pitcher_workload VALUES (1,2,100,0,90.0)",
+            [],
+        )
+        .unwrap();
+        let history = load_before_game(&conn, &next).unwrap();
+        assert_eq!(history[&2].workload.pitching, 1.0);
+
         game.injuries.clear();
         record_game(&conn, &game).unwrap();
         assert!(report(&conn).unwrap().injuries.is_empty());

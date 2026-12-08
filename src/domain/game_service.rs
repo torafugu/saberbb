@@ -150,9 +150,9 @@ impl ScheduledGameSimulation {
             );
         }
 
-        let active = repo.load_active_player_injuries(&schedule)?;
-        apply_availability(&mut schedule.away_team, &active, schedule.planned_date);
-        apply_availability(&mut schedule.home_team, &active, schedule.planned_date);
+        let injuries = repo.load_player_injury_history(&schedule)?;
+        apply_availability(&mut schedule.away_team, &injuries, schedule.planned_date);
+        apply_availability(&mut schedule.home_team, &injuries, schedule.planned_date);
         let teams = [schedule.away_team.clone(), schedule.home_team.clone()];
         // The injury draw uses its own stream and does not shift the game RNG.
         let mut injury_rng = rng.fork().map_or_else(RealRng::new, |mut fork| {
@@ -169,7 +169,7 @@ impl ScheduledGameSimulation {
         result.injuries = sample_game_injuries(
             &result,
             [&teams[0], &teams[1]],
-            &active,
+            &injuries,
             &pregame.pitcher_loads,
             &pregame.position_fatigue,
             &mut injury_rng,
@@ -644,7 +644,7 @@ fn manage_pinch_hit(
 mod tests {
     use super::*;
     use crate::domain::shared::game::{GameResult, GameSchedule, GameType, TB};
-    use crate::domain::shared::injury::{InjuryRegion, InjurySeverity, PlayerInjury};
+    use crate::domain::shared::injury::{InjuryHistory, InjuryRegion, InjurySeverity, PlayerInjury};
     use crate::domain::shared::player::PitcherCharacter;
     use crate::domain::shared::player::{
         ArmSlot, BatterInfo, BatterType, DefenseSkills, FielderInfo, FielderType, PitchSkill,
@@ -662,7 +662,7 @@ mod tests {
 
     struct RecordingRepo {
         schedules: Vec<GameSchedule>,
-        active_injuries: BTreeMap<i64, PlayerInjury>,
+        injury_history: InjuryHistory,
         load_error: bool,
         save_error_at: Option<usize>,
         update_error: bool,
@@ -675,7 +675,7 @@ mod tests {
         fn new(schedules: Vec<GameSchedule>) -> Self {
             Self {
                 schedules,
-                active_injuries: BTreeMap::new(),
+                injury_history: InjuryHistory::new(),
                 load_error: false,
                 save_error_at: None,
                 update_error: false,
@@ -723,11 +723,11 @@ mod tests {
             Ok(self.schedules.clone())
         }
 
-        fn load_active_player_injuries(
+        fn load_player_injury_history(
             &self,
             _game: &GameSchedule,
-        ) -> Result<BTreeMap<i64, PlayerInjury>, AppError> {
-            Ok(self.active_injuries.clone())
+        ) -> Result<InjuryHistory, AppError> {
+            Ok(self.injury_history.clone())
         }
 
         fn load_season_roster_swing_powers(&self, season: u16) -> Result<Vec<f64>, AppError> {
@@ -1405,13 +1405,13 @@ mod tests {
         scheduled.away_team.players.extend([player(11), player(12)]);
         let mut repo = RecordingRepo::new(vec![scheduled.clone()]);
         for (id, region) in [(1, InjuryRegion::Elbow), (2, InjuryRegion::Knee)] {
-            repo.active_injuries.insert(id, PlayerInjury {
+            repo.injury_history.entry(id).or_default().record(PlayerInjury {
                 player_id: id,
                 region,
                 severity: InjurySeverity::Moderate,
                 injured_on: scheduled.planned_date - chrono::Days::new(2),
                 eligible_on: scheduled.planned_date + chrono::Days::new(6),
-            });
+            }, scheduled.planned_date);
         }
         let run = |enabled| {
             ScheduledGameSimulation::new(SimulationConfig {
