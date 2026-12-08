@@ -4,7 +4,8 @@ use saberbb::domain::{
     game_service::{GAME_BATTING_EYE_REDUCTION, ScheduledGameSimulation},
     resolver::batting_resolver::SwingContactType,
     shared::game_state::{
-        BatterAbilityReplay, JointAbilityOutcome, JointAbilityReference, with_joint_ability_audit,
+        ABILITY_NAMES, BatterAbilityReplay, JointAbilityOutcome, JointAbilityReference,
+        batting_ability_values, outstanding_ability_subsets, with_joint_ability_audit,
     },
 };
 use serde::Serialize;
@@ -40,6 +41,14 @@ impl Outcomes {
 }
 
 #[derive(Default, Serialize)]
+struct SubsetTotals {
+    live: Outcomes,
+    median_reset: Outcomes,
+    or_correction: Outcomes,
+    candidate_axis_counts: [u64; 6],
+}
+
+#[derive(Default, Serialize)]
 struct BatterTotals {
     factorial: [Outcomes; 8],
     individual_only: Outcomes,
@@ -47,6 +56,10 @@ struct BatterTotals {
     group_eligible_swings: u64,
     group_selected_swings: u64,
     swings_voided_by_balk: u64,
+    eye_timing_factorial: [Outcomes; 4],
+    eye_timing_or_correction: Outcomes,
+    eye_timing_candidate_axis_counts: [u64; 6],
+    outstanding_subsets: BTreeMap<u8, SubsetTotals>,
 }
 
 fn sorted_values(ratings: impl Iterator<Item = f64>) -> Vec<f64> {
@@ -94,29 +107,34 @@ pub(super) fn run(
     }
     let saved = repo.replay_simulation_settings()?;
     let reference_simulation = ScheduledGameSimulation::new(saved.clone())?;
-    let eyes = sorted_values(
-        roster
-            .values()
-            .map(|b| b.batting_eye - GAME_BATTING_EYE_REDUCTION),
-    );
-    let timing = sorted_values(roster.values().map(|b| b.swing_timing()));
-    let control = sorted_values(roster.values().map(|b| b.bat_control));
-    let speeds = sorted_values(
-        roster
-            .values()
-            .map(|b| reference_simulation.live_swing_speed_ms(b.swing_speed)),
-    );
-    let powers = sorted_values(roster.values().map(|b| b.swing_power));
+    let live_ratings: BTreeMap<_, _> = roster
+        .iter()
+        .map(|(&id, batter)| {
+            let mut ratings = batting_ability_values(batter);
+            ratings[1] = reference_simulation.live_swing_speed_ms(ratings[1]);
+            ratings[2] -= GAME_BATTING_EYE_REDUCTION;
+            (id, ratings)
+        })
+        .collect();
+    let distribution: [Vec<f64>; 6] =
+        std::array::from_fn(|axis| sorted_values(live_ratings.values().map(|rating| rating[axis])));
+    let medians = std::array::from_fn(|axis| median(&distribution[axis]));
+    let p80 = std::array::from_fn(|axis| upper_threshold(&distribution[axis]));
     let reference = JointAbilityReference {
-        swing_power: median(&powers),
-        live_swing_speed: median(&speeds),
-        live_batting_eye: median(&eyes),
-        contact_upper_thresholds: [
-            upper_threshold(&eyes),
-            upper_threshold(&timing),
-            upper_threshold(&control),
-        ],
+        swing_power: medians[0],
+        live_swing_speed: medians[1],
+        live_batting_eye: medians[2],
+        contact_upper_thresholds: [p80[2], p80[3], p80[4]],
+        ability_medians: medians,
+        ability_p80: p80,
+        individual_timing_scale: saved.swing_timing_execution_compression_scale,
     };
+    let mut roster_subsets: BTreeMap<u8, Vec<i64>> = BTreeMap::new();
+    for (&id, &ratings) in &live_ratings {
+        for mask in outstanding_ability_subsets(ratings, p80) {
+            roster_subsets.entry(mask).or_default().push(id);
+        }
+    }
     let history = SqlGameRepository::replay_pregame(conn, games)?;
     let mut pooled: BTreeMap<_, BatterTotals> = ids
         .iter()
@@ -187,6 +205,28 @@ pub(super) fn run(
                     entry.individual_or_group.observe(pitch.individual_or_group);
                     entry.group_eligible_swings += u64::from(pitch.group_eligible);
                     entry.group_selected_swings += u64::from(pitch.group_selected);
+                    for (total, outcome) in entry
+                        .eye_timing_factorial
+                        .iter_mut()
+                        .zip(pitch.eye_timing_factorial)
+                    {
+                        total.observe(outcome);
+                    }
+                    entry
+                        .eye_timing_or_correction
+                        .observe(pitch.eye_timing_correction);
+                    if let Some(axis) = pitch.eye_timing_selected_axis {
+                        entry.eye_timing_candidate_axis_counts[axis] += 1;
+                    }
+                    for subset in &pitch.subsets {
+                        let total = entry.outstanding_subsets.entry(subset.mask).or_default();
+                        total.live.observe(control);
+                        total.median_reset.observe(subset.median_reset);
+                        total.or_correction.observe(subset.or_correction);
+                        if let Some(axis) = subset.selected_axis {
+                            total.candidate_axis_counts[axis] += 1;
+                        }
+                    }
                 }
             }
         }
@@ -208,6 +248,13 @@ pub(super) fn run(
             "live_batting_eye": reference.live_batting_eye,
             "contact_group_p80": {"batting_eye": reference.contact_upper_thresholds[0], "swing_timing": reference.contact_upper_thresholds[1], "bat_control": reference.contact_upper_thresholds[2]},
         },
+        "eye_timing_factorial_bits": ["batting_eye", "swing_timing"],
+        "eye_timing_factorial_definition": "A set bit retains the live rating. A clear bit uses the roster median. Other abilities stay live. Batting eye affects observation; swing timing affects adaptation and swing execution.",
+        "outstanding_subsets_definition": "Each two-or-more subset strictly above its per-axis roster P80 is included. The roster screen uses game speed and eye adjustments before form and fatigue. Swing totals use the live values. Median reset replaces every member of the subset for diagnosis. OR correction halves the excess above P80 for just the most outstanding axis, relative to its P80-minus-median span. The eye/timing pair also has a standalone OR replay, even when only one member exceeds P80. Eye correction affects timing observation only. For eye and swing timing, the active individual policy is reused if it is at least as strong. Otherwise the candidate replaces it. Skip candidates masked by the current eye noise floor or stronger individual compression, allowing another member to qualify. Attack angle is screened as a geometric upper tail.",
+        "ability_mask_bits": ABILITY_NAMES,
+        "ability_medians": medians,
+        "ability_p80": p80,
+        "roster_outstanding_subsets": roster_subsets,
         "hard_fair_min_ms": 40.0, "hard_air_angle_deg": [20.0, 50.0],
         "pooled": pooled, "reports": reports,
     }))
