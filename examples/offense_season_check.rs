@@ -158,6 +158,9 @@ struct Args {
     /// Replay catcher usage with 45% and 60% daily position-player fatigue retention.
     #[arg(long, conflicts_with_all = ["position_player_fatigue_batters", "paired_batter_abilities"])]
     catcher_fatigue_recovery_comparison: bool,
+    /// Compare catcher selection with the standard, half and quarter fatigue deductions.
+    #[arg(long, conflicts_with_all = ["catcher_fatigue_recovery_comparison", "position_player_fatigue_batters", "paired_batter_abilities"])]
+    catcher_lineup_fatigue_comparison: bool,
     /// Replay one batter's simulated swings at alternate speeds on the same pitches.
     #[arg(long, conflicts_with_all = [
         "vertical_contact_sweep", "vertical_contact_comparison", "vertical_contact_paired_fielding",
@@ -1297,6 +1300,8 @@ fn schedules(
     args: &Args,
 ) -> Result<Vec<GameSchedule>> {
     let fatigue_comparison = !args.position_player_fatigue_batters.is_empty();
+    let catcher_comparison =
+        args.catcher_fatigue_recovery_comparison || args.catcher_lineup_fatigue_comparison;
     let target_batters = if fatigue_comparison {
         &args.position_player_fatigue_batters
     } else {
@@ -1338,7 +1343,7 @@ fn schedules(
             || args.infield_position_comparison
             || !args.paired_batter_abilities.is_empty()
             || fatigue_comparison
-            || args.catcher_fatigue_recovery_comparison
+            || catcher_comparison
             || !args.single_profile_batter_ids.is_empty()
             || !args.batted_ball_hit_conversion_batter_ids.is_empty()
             || args.bat_control_correction_comparison
@@ -1346,8 +1351,8 @@ fn schedules(
             || args.outfield_air_direction_comparison,
         target_batters.first(),
         target_batters.get(1),
-        fatigue_comparison || args.catcher_fatigue_recovery_comparison,
-        args.catcher_fatigue_recovery_comparison,
+        fatigue_comparison || catcher_comparison,
+        catcher_comparison,
     ])?;
     let mut teams = BTreeMap::<u16, Team>::new();
     let mut games = Vec::new();
@@ -1531,7 +1536,7 @@ fn run(args: Args) -> Result<()> {
     let games = schedules(&conn, &repo, &args)?;
     let input_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&games)?));
     I18nManager::init("en-US");
-    if args.catcher_fatigue_recovery_comparison {
+    if args.catcher_fatigue_recovery_comparison || args.catcher_lineup_fatigue_comparison {
         let report = catcher_fatigue_recovery::run(&args, &games, &conn, &repo, &input_hash)?;
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());

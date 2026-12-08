@@ -211,6 +211,17 @@ consecutive start streaks, and next-day start rates by the starting catcher's
 prior pitch count. Use `SABERBB_DB` to select a source database. The comparison
 reads from that database and writes the report to standard output.
 
+To compare the standard, half, and quarter opening-lineup fatigue
+deductions for catchers, keep daily retention at 45% and use:
+
+```sh
+cargo run --release --example offense_season_check -- --season 2026 --catcher-lineup-fatigue-comparison --seeds 7,42,20261108
+```
+
+The report groups next-day starts by the prior starting catcher's workload
+(under 100, 100–129, 130–149, and 150 or more pitches). All arms use the same
+in-game fatigue penalties and substitution rules.
+
 The application continues to read UI preferences from `default-config.toml`.
 
 - macOS: `~/Library/Application Support/jp.cosmi.saberbb/default-config.toml`
