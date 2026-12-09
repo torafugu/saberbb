@@ -909,6 +909,7 @@ mod tests {
             away_team: Team::min(1, "away"),
             home_team: Team::min(2, "home"),
             game_type: GameType::Exhibition,
+            stadium: Default::default(),
             innings,
             away_points: 0,
             home_points: 0,

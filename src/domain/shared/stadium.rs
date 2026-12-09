@@ -9,7 +9,7 @@ use std::f64::consts::SQRT_2;
 use strum_macros::{AsRefStr, EnumString};
 use svg::Document;
 use svg::node::element::path::Data;
-use svg::node::element::{Circle, Line as svgLine, Path, Rectangle, Text};
+use svg::node::element::{Circle, ClipPath, Line as svgLine, Path, Rectangle, Text};
 use validator::Validate;
 
 pub const MOUND_DISTANCE: f64 = 18.44;
@@ -157,6 +157,11 @@ impl Stadium {
         draw(fence_svg);
     }
 
+    /// Draw the playing surface and highlight each occupied base in first-to-third order.
+    pub fn replay_svg(&self, occupied: [bool; 3]) -> Document {
+        field_svg(self, occupied, false)
+    }
+
     pub fn fence_distance_at_angle(&self, angle: f64) -> Result<f64, GameError> {
         if let Some(distance) = self
             .fence_intersection_at_angle(angle)
@@ -203,9 +208,22 @@ pub fn draw(document: Document) {
 }
 
 pub fn generate_svg() -> Document {
-    let scale: f64 = 5.0;
-    let width = 900.0;
-    let height = 820.0;
+    field_svg(&Stadium::default(), [false; 3], true)
+}
+
+fn field_svg(stadium: &Stadium, occupied: [bool; 3], show_fielders: bool) -> Document {
+    let width: f64 = 900.0;
+    let height: f64 = 820.0;
+    let home_x = width / 2.0;
+    let home_y = height - 140.0;
+    let bounds = stadium.fence_line.bounding_box();
+    let scale = 5.0_f64
+        .min((home_x - 20.0) / bounds.x1.abs().max(bounds.x0.abs()))
+        .min((home_y - 20.0) / bounds.y1)
+        .min((height - home_y - 20.0) / bounds.y0.abs());
+    let to_svg =
+        Affine::translate(Vec2::new(home_x, home_y)) * Affine::scale_non_uniform(scale, -scale);
+    let fence = (to_svg * &stadium.fence_line).to_svg();
 
     let mut document = Document::new()
         .set("width", width)
@@ -213,13 +231,10 @@ pub fn generate_svg() -> Document {
         .set("viewBox", format!("0 0 {} {}", width, height))
         .set("style", "background: #333");
 
-    let home_x = width / 2.0;
-    let home_y = height - 140.0;
-
     let px = |value: f64| value * scale;
 
     let base_dist = BASE_DISTANCE * scale;
-    let offset = base_dist * 0.70710678118;
+    let offset = base_dist / SQRT_2;
 
     let p1b_x = home_x + offset;
     let p1b_y = home_y - offset;
@@ -228,7 +243,7 @@ pub fn generate_svg() -> Document {
     let p3b_x = home_x - offset;
     let p3b_y = home_y - offset;
 
-    // 1. Stands (outermost area)
+    // Stands (outermost area)
     document = document.add(
         Rectangle::new()
             .set("x", 0)
@@ -238,97 +253,34 @@ pub fn generate_svg() -> Document {
             .set("fill", "#555555"),
     );
 
-    // 2. Entire field following the stadium shape (foul territory)
-    let foul_pole_distance = 97.0 * scale;
-    let left_pole_x = home_x - foul_pole_distance / SQRT_2;
-    let left_pole_y = home_y - foul_pole_distance / SQRT_2;
-    let right_pole_x = home_x + foul_pole_distance / SQRT_2;
-    let right_pole_y = left_pole_y;
-    let center_fence_x = home_x;
-    let center_fence_y = home_y - 120.0 * scale;
-    let left_fence_y = left_pole_y + px(6.25);
-    let right_fence_y = right_pole_y + px(6.25);
-
-    let foul_ground = Data::new()
-        .move_to((home_x, home_y + px(11.875)))
-        .cubic_curve_to((
-            home_x - px(16.875),
-            home_y + px(10.625),
-            home_x - px(49.375),
-            home_y - px(38.125),
-            left_pole_x,
-            left_pole_y + px(6.25),
-        ))
-        .cubic_curve_to((
-            home_x - px(64.0625),
-            home_y - px(103.125),
-            home_x - px(35.9375),
-            home_y - px(121.25),
-            center_fence_x,
-            center_fence_y,
-        ))
-        .cubic_curve_to((
-            home_x + px(35.9375),
-            home_y - px(121.25),
-            home_x + px(64.0625),
-            home_y - px(103.125),
-            right_pole_x,
-            right_pole_y + px(6.25),
-        ))
-        .cubic_curve_to((
-            home_x + px(49.375),
-            home_y - px(38.125),
-            home_x + px(16.875),
-            home_y + px(10.625),
-            home_x,
-            home_y + px(11.875),
-        ))
-        .close();
-
-    document = document.add(
-        Path::new()
-            .set("d", foul_ground)
-            .set("fill", "#666666")
-            .set("stroke", "none"),
-    );
-
-    // 3. Fair territory (infield and outfield grass)
-    let fair_data = Data::new()
+    // Use the same fence path as the simulation. Clip the fair territory to it
+    // so the foul lines and outfield grass follow the recorded park geometry.
+    let fair_territory = Data::new()
         .move_to((home_x, home_y))
-        .line_to((left_pole_x, left_pole_y))
-        .cubic_curve_to((
-            home_x - px(64.0625),
-            home_y - px(103.125),
-            home_x - px(35.9375),
-            home_y - px(121.25),
-            center_fence_x,
-            center_fence_y,
-        ))
-        .cubic_curve_to((
-            home_x + px(35.9375),
-            home_y - px(121.25),
-            home_x + px(64.0625),
-            home_y - px(103.125),
-            right_pole_x,
-            right_pole_y,
-        ))
-        .line_to((home_x, home_y))
+        .line_to((home_x - home_y, 0))
+        .line_to((home_x + home_y, 0))
         .close();
+    document = document
+        .add(
+            ClipPath::new()
+                .set("id", "stadium-boundary")
+                .add(Path::new().set("d", fence.clone())),
+        )
+        .add(Path::new().set("d", fence.clone()).set("fill", "#666666"))
+        .add(
+            Path::new()
+                .set("d", fair_territory)
+                .set("clip-path", "url(#stadium-boundary)")
+                .set("fill", "#2e8b57"),
+        );
 
-    document = document.add(
-        Path::new()
-            .set("d", fair_data)
-            .set("fill", "#2e8b57")
-            .set("stroke", "none"),
-    );
-
-    // 4. Infield dirt (area where infield flies are hit)
+    // Infield dirt
     let infield_line_offset = px(10.0);
     let infield_right_x = p1b_x + infield_line_offset;
     let infield_edge_y = p1b_y - infield_line_offset;
     let infield_left_x = p3b_x - infield_line_offset;
     let infield_data = Data::new()
-        .move_to((home_x, home_y)) // Start from home base
+        .move_to((home_x, home_y))
         .line_to((infield_right_x, infield_edge_y))
         .elliptical_arc_to((px(31.0), px(31.0), 0, 0, 0, infield_left_x, infield_edge_y))
         .line_to((home_x, home_y))
@@ -341,96 +293,30 @@ pub fn generate_svg() -> Document {
             .set("stroke", "none"),
     );
 
-    let left_foul_border = Data::new()
-        .move_to((home_x, home_y + px(11.875)))
-        .cubic_curve_to((
-            home_x - px(16.875),
-            home_y + px(10.625),
-            home_x - px(49.375),
-            home_y - px(38.125),
-            left_pole_x,
-            left_fence_y,
-        ));
-
-    document = document.add(
-        Path::new()
-            .set("d", left_foul_border)
-            .set("fill", "none")
-            .set("stroke", "#f8f8f8")
-            .set("stroke-width", 7)
-            .set("stroke-linecap", "round"),
-    );
-
-    let right_foul_border = Data::new()
-        .move_to((home_x, home_y + px(11.875)))
-        .cubic_curve_to((
-            home_x + px(16.875),
-            home_y + px(10.625),
-            home_x + px(49.375),
-            home_y - px(38.125),
-            right_pole_x,
-            right_fence_y,
-        ));
-
-    document = document.add(
-        Path::new()
-            .set("d", right_foul_border)
-            .set("fill", "none")
-            .set("stroke", "#f8f8f8")
-            .set("stroke-width", 7)
-            .set("stroke-linecap", "round"),
-    );
-
-    // 5. Outfield fence (connected to the foul line ends)
-    let fence = Data::new()
-        .move_to((left_pole_x, left_fence_y))
-        .cubic_curve_to((
-            home_x - px(64.0625),
-            home_y - px(103.125),
-            home_x - px(35.9375),
-            home_y - px(121.25),
-            center_fence_x,
-            center_fence_y,
-        ))
-        .cubic_curve_to((
-            home_x + px(35.9375),
-            home_y - px(121.25),
-            home_x + px(64.0625),
-            home_y - px(103.125),
-            right_pole_x,
-            right_fence_y,
-        ));
-
     document = document.add(
         Path::new()
             .set("id", "fence")
             .set("d", fence)
             .set("fill", "none")
             .set("stroke", "#f8f8f8")
-            .set("stroke-width", 11)
-            .set("stroke-linejoin", "round")
-            .set("stroke-linecap", "round"),
+            .set("stroke-width", 7)
+            .set("stroke-linejoin", "round"),
     );
 
-    // Foul lines (extended to the fence)
-    document = document.add(
-        svgLine::new()
-            .set("x1", home_x)
-            .set("y1", home_y)
-            .set("x2", left_pole_x + px(0.625))
-            .set("y2", left_pole_y + px(0.625))
-            .set("stroke", "#fff")
-            .set("stroke-width", 5),
-    );
-    document = document.add(
-        svgLine::new()
-            .set("x1", home_x)
-            .set("y1", home_y)
-            .set("x2", right_pole_x - px(0.625))
-            .set("y2", right_pole_y + px(0.625))
-            .set("stroke", "#fff")
-            .set("stroke-width", 5),
-    );
+    for angle in [-45.0, 45.0] {
+        if let Some(intersection) = stadium.fence_intersection_at_angle(angle) {
+            let pole = to_svg * intersection;
+            document = document.add(
+                svgLine::new()
+                    .set("x1", home_x)
+                    .set("y1", home_y)
+                    .set("x2", pole.x)
+                    .set("y2", pole.y)
+                    .set("stroke", "#fff")
+                    .set("stroke-width", 5),
+            );
+        }
+    }
     document = document.add(
         svgLine::new()
             .set("x1", p1b_x)
@@ -450,10 +336,28 @@ pub fn generate_svg() -> Document {
             .set("stroke-width", 5),
     );
 
+    let mound_y = home_y - px(MOUND_DISTANCE);
+    document = document
+        .add(
+            Circle::new()
+                .set("cx", home_x)
+                .set("cy", mound_y)
+                .set("r", px(2.75))
+                .set("fill", "#c9a56f"),
+        )
+        .add(
+            Rectangle::new()
+                .set("x", home_x - px(0.6))
+                .set("y", mound_y - px(0.2))
+                .set("width", px(1.2))
+                .set("height", px(0.4))
+                .set("fill", "#fff"),
+        );
+
     // Bases
     let base_length = px(4.0);
     let p1b_path = Data::new()
-        .move_to((p1b_x, p1b_y)) // Start from home base
+        .move_to((p1b_x, p1b_y))
         .line_to((p1b_x - base_length / 2.0, p1b_y - base_length / 2.0))
         .line_to((p1b_x - base_length, p1b_y))
         .line_to((p1b_x - base_length / 2.0, p1b_y + base_length / 2.0))
@@ -462,13 +366,14 @@ pub fn generate_svg() -> Document {
 
     document = document.add(
         Path::new()
+            .set("id", "base-1")
             .set("d", p1b_path)
-            .set("fill", "white")
+            .set("fill", if occupied[0] { "#ffe36c" } else { "white" })
             .set("stroke", "none"),
     );
 
     let p2b_path = Data::new()
-        .move_to((p2b_x, p2b_y)) // Start from home base
+        .move_to((p2b_x, p2b_y))
         .line_to((p2b_x - base_length / 2.0, p2b_y + base_length / 2.0))
         .line_to((p2b_x, p2b_y + base_length))
         .line_to((p2b_x + base_length / 2.0, p2b_y + base_length / 2.0))
@@ -477,13 +382,14 @@ pub fn generate_svg() -> Document {
 
     document = document.add(
         Path::new()
+            .set("id", "base-2")
             .set("d", p2b_path)
-            .set("fill", "white")
+            .set("fill", if occupied[1] { "#ffe36c" } else { "white" })
             .set("stroke", "none"),
     );
 
     let p3b_path = Data::new()
-        .move_to((p3b_x, p3b_y)) // Start from home base
+        .move_to((p3b_x, p3b_y))
         .line_to((p3b_x + base_length / 2.0, p3b_y - base_length / 2.0))
         .line_to((p3b_x + base_length, p3b_y))
         .line_to((p3b_x + base_length / 2.0, p3b_y + base_length / 2.0))
@@ -492,14 +398,15 @@ pub fn generate_svg() -> Document {
 
     document = document.add(
         Path::new()
+            .set("id", "base-3")
             .set("d", p3b_path)
-            .set("fill", "white")
+            .set("fill", if occupied[2] { "#ffe36c" } else { "white" })
             .set("stroke", "none"),
     );
 
     let home_base_length = px(3.5);
     let phb_path = Data::new()
-        .move_to((home_x, home_y - px(0.5))) // Start from home base
+        .move_to((home_x, home_y - px(0.5)))
         .line_to((home_x - home_base_length / 2.0, home_y - base_length / 2.0))
         .line_to((home_x - home_base_length / 2.0, home_y - base_length))
         .line_to((home_x + home_base_length / 2.0, home_y - base_length))
@@ -514,39 +421,41 @@ pub fn generate_svg() -> Document {
             .set("stroke", "none"),
     );
 
-    // Players (polar coordinates)
-    let players = vec![
-        ("P", PolarPosition::new(MOUND_DISTANCE, 0.0)),
-        ("C", PolarPosition::new(0.0, 0.0)),
-        ("1B", PolarPosition::new(35.0, 33.0)),
-        ("2B", PolarPosition::new(40.0, 18.0)),
-        ("3B", PolarPosition::new(35.0, -33.0)),
-        ("SS", PolarPosition::new(40.0, -18.0)),
-        ("CF", PolarPosition::new(90.0, 0.0)),
-        ("LF", PolarPosition::new(80.0, -26.0)),
-        ("RF", PolarPosition::new(80.0, 26.0)),
-    ];
+    if show_fielders {
+        // Players (polar coordinates)
+        let players = vec![
+            ("P", PolarPosition::new(MOUND_DISTANCE, 0.0)),
+            ("C", PolarPosition::new(0.0, 0.0)),
+            ("1B", PolarPosition::new(35.0, 33.0)),
+            ("2B", PolarPosition::new(40.0, 18.0)),
+            ("3B", PolarPosition::new(35.0, -33.0)),
+            ("SS", PolarPosition::new(40.0, -18.0)),
+            ("CF", PolarPosition::new(90.0, 0.0)),
+            ("LF", PolarPosition::new(80.0, -26.0)),
+            ("RF", PolarPosition::new(80.0, 26.0)),
+        ];
 
-    for (name, pos) in &players {
-        let (px, py) = polar_to_svg(home_x, home_y, pos, scale);
-        document = document.add(
-            Circle::new()
-                .set("cx", px)
-                .set("cy", py)
-                .set("r", 4)
-                .set("fill", "#ff4444")
-                .set("stroke", "#fff")
-                .set("stroke-width", 1),
-        );
+        for (name, pos) in &players {
+            let (px, py) = polar_to_svg(home_x, home_y, pos, scale);
+            document = document.add(
+                Circle::new()
+                    .set("cx", px)
+                    .set("cy", py)
+                    .set("r", 4)
+                    .set("fill", "#ff4444")
+                    .set("stroke", "#fff")
+                    .set("stroke-width", 1),
+            );
 
-        document = document.add(
-            Text::new(*name)
-                .set("x", px + 11.0)
-                .set("y", py + 4.0)
-                .set("fill", "white")
-                .set("font-size", 12)
-                .set("font-weight", "bold"),
-        );
+            document = document.add(
+                Text::new(*name)
+                    .set("x", px + 11.0)
+                    .set("y", py + 4.0)
+                    .set("fill", "white")
+                    .set("font-size", 12)
+                    .set("font-weight", "bold"),
+            );
+        }
     }
 
     document
@@ -682,6 +591,26 @@ mod tests {
                 _ => panic!("actual path element {actual:?} did not match expected {expected:?}"),
             }
         }
+    }
+
+    #[test]
+    fn replay_svg_uses_its_stadium_and_highlights_the_occupied_bases() {
+        let stadium = Stadium::new(2, "Replay Park".into(), 104.0, 126.0, 3.0);
+        let svg = stadium.replay_svg([true, false, true]).to_string();
+        let element = |id| {
+            let attribute = format!(r#"id="{id}""#);
+            svg.split('<')
+                .find(|element| element.contains(&attribute))
+                .unwrap()
+        };
+        assert!(element("fence").starts_with("path "));
+        let default_svg = Stadium::default()
+            .replay_svg([true, false, true])
+            .to_string();
+        assert!(!default_svg.contains(element("fence")));
+        assert!(element("base-1").contains(r##"fill="#ffe36c""##));
+        assert!(element("base-2").contains(r#"fill="white""#));
+        assert!(element("base-3").contains(r##"fill="#ffe36c""##));
     }
 
     #[test]
