@@ -65,11 +65,17 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     h.click(&first).await?;
     anyhow::ensure!(h.html().contains("試合概要"),"game selection did not open detail");
     h.click("game-tab-1").await?;
-    anyhow::ensure!(h.html().contains("投球 1 /"),"replay did not start at first pitch");
+    anyhow::ensure!(h.html().contains("プレー 1 /"),"replay did not start at first pitch");
+    anyhow::ensure!(
+        h.html().contains(r#"id="stadium-boundary""#)
+            && h.html().contains(r#"id="fence""#)
+            && h.html().contains(r#"id="base-1""#),
+        "the replay must render the shared stadium SVG",
+    );
     h.click("replay-next").await?;
-    anyhow::ensure!(h.html().contains("投球 2 /"),"next pitch did not advance");
+    anyhow::ensure!(h.html().contains("プレー 2 /"),"next pitch did not advance");
     h.click("replay-prev").await?;
-    anyhow::ensure!(h.html().contains("投球 1 /"),"previous pitch did not return");
+    anyhow::ensure!(h.html().contains("プレー 1 /"),"previous pitch did not return");
     h.save(output,"replay")?;
     h.click("game-tab-2").await?;anyhow::ensure!(h.html().contains(">PA<"),"game batting table missing");
     h.click("game-tab-3").await?;

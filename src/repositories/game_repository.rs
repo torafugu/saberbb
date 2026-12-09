@@ -710,12 +710,18 @@ impl GameDetailReader for SqlGameRepository {
                 t_home.name AS home_team_name,
                 g.game_type,
                 g.away_points,
-                g.home_points
+                g.home_points,
+                g.stadium_id AS stadium_id,
+                st.name AS stadium_name,
+                st.foul_pole_distance AS stadium_foul_pole_distance,
+                st.center_fence_distance AS stadium_center_fence_distance,
+                st.fence_height AS stadium_fence_height
                 FROM game g
                 LEFT JOIN 
                     team t_away ON g.away_team_id = t_away.id
                 LEFT JOIN 
                     team t_home ON g.home_team_id = t_home.id
+                LEFT JOIN stadium st ON g.stadium_id = st.id
                 WHERE g.id = ?1";
         let mut game = self
             .db_client
@@ -2110,6 +2116,14 @@ mod tests {
         seed_players(&repo);
         seed_player_skills(&repo);
         seed_game(&repo, 1, 2026, 1, 1, Some("2026-04-01"));
+        let conn = repo.db_client.get_conn().unwrap();
+        conn.execute(
+            "INSERT INTO stadium (id, name, foul_pole_distance, center_fence_distance, fence_height)
+             VALUES (2, 'Replay Park', 104.0, 126.0, 3.0)",
+            [],
+        ).unwrap();
+        conn.execute("UPDATE game SET stadium_id = 2 WHERE id = 1", []).unwrap();
+        drop(conn);
         seed_inning(&repo, 1, 1, "Top");
         seed_count(&repo, 1, 1, "Top");
         seed_player_game_entry(&repo, 1, Position::P, 1);
@@ -2117,6 +2131,9 @@ mod tests {
         let game = repo.load_game_detail(1).unwrap();
 
         assert_eq!(game.id, 1);
+        assert_eq!(game.stadium.id, 2);
+        assert_eq!(game.stadium.name, "Replay Park");
+        assert_eq!(game.stadium.center_fence_distance, 126.0);
         assert_eq!(game.actual_date.to_string(), "2026-04-01");
         assert_eq!(game.away_team.id, 1);
         assert_eq!(game.away_team.name.as_ref(), "Away");

@@ -494,6 +494,8 @@ pub struct GameDetail {
     pub away_team: Team,
     pub home_team: Team,
     pub game_type: GameType,
+    #[serde(default)]
+    pub stadium: Stadium,
     pub innings: Vec<Inning>,
     pub away_points: u8,
     pub home_points: u8,

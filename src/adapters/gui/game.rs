@@ -180,15 +180,7 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
                 if let Some(b)=batting {if b.ball.launch_speed>0.0 {p {class:"muted",{bilingual(format!("打球速度 {:.1} km/h / 打球角度 {:.1}°",b.ball.launch_speed*3.6,b.ball.launch_angle),format!("Exit velocity {:.1} km/h / Launch angle {:.1}°",b.ball.launch_speed*3.6,b.ball.launch_angle))}}}}
             }}
             section {class:"panel",div {class:"card-body",h3 {{tr("走者状況")}}
-                svg {class:"field",view_box:"0 0 300 260",role:"img","aria-label":tr("塁上の走者"),
-                    path {d:"M150 230 L30 110 Q150 -70 270 110 Z",fill:"#24735d"}
-                    path {d:"M150 220 L65 135 L150 50 L235 135 Z",fill:"#b69b71",stroke:"#d3dec8",stroke_width:"2"}
-                    path {d:"M150 195 L90 135 L150 75 L210 135 Z",fill:"#2f7053"}
-                    for (i,(x,y)) in [(230,130),(145,45),(60,130)].into_iter().enumerate(){
-                        rect {x:"{x}",y:"{y}",width:"12",height:"12",transform:"rotate(45 {x} {y})",fill:if runners[i]{"#ffe36c"}else{"white"}}
-                    }
-                    text {x:"150",y:"248",fill:"white",text_anchor:"middle","HOME"}
-                }
+                ReplayField {game: game.clone(), runners}
                 for steal in c.current_steal_views() {
                     p { key: "{steal.seq}",
                         {format!(
@@ -214,6 +206,18 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
                     p {{format!("{}: {}",tr("三塁"),r.runner_3rd.as_ref().map(|p|p.full_name()).unwrap_or_else(||"—".into()))}}
                 }
             }}
+        }
+    }
+}
+
+#[component]
+fn ReplayField(game: SharedGame, runners: [bool; 3]) -> Element {
+    let stadium = &game.0.stadium;
+    let accessibility_label = format!("{} · {}", stadium.name, tr("塁上の走者"));
+    let drawing = stadium.replay_svg(runners).to_string();
+    rsx! {
+        div { class: "field", role: "img", aria_label: accessibility_label,
+            dangerous_inner_html: drawing,
         }
     }
 }

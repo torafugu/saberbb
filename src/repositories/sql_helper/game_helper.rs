@@ -197,22 +197,24 @@ impl FromRow for GameHeader {
     }
 }
 
+fn stadium_from_row(row: &rusqlite::Row) -> Stadium {
+    let default_stadium = Stadium::default();
+    Stadium::new(
+        row.get("stadium_id").unwrap_or(default_stadium.id),
+        row.get("stadium_name").unwrap_or(default_stadium.name),
+        row.get("stadium_foul_pole_distance")
+            .unwrap_or(default_stadium.foul_pole_distance),
+        row.get("stadium_center_fence_distance")
+            .unwrap_or(default_stadium.center_fence_distance),
+        row.get("stadium_fence_height")
+            .unwrap_or(default_stadium.fence_height),
+    )
+}
+
 impl FromRow for GameSchedule {
     type Error = AppError;
 
     fn from_row(row: &rusqlite::Row) -> Result<Self, Self::Error> {
-        let default_stadium = Stadium::default();
-        let stadium = Stadium::new(
-            row.get("stadium_id").unwrap_or(default_stadium.id),
-            row.get("stadium_name").unwrap_or(default_stadium.name),
-            row.get("stadium_foul_pole_distance")
-                .unwrap_or(default_stadium.foul_pole_distance),
-            row.get("stadium_center_fence_distance")
-                .unwrap_or(default_stadium.center_fence_distance),
-            row.get("stadium_fence_height")
-                .unwrap_or(default_stadium.fence_height),
-        );
-
         let game_scheduler = GameSchedule {
             id: row.get("id")?,
             season: row.get("season")?,
@@ -228,7 +230,7 @@ impl FromRow for GameSchedule {
                 &row.get::<_, String>("home_team_name")?,
             ),
             game_type: row.get::<_, GameType>("game_type")?,
-            stadium,
+            stadium: stadium_from_row(row),
             max_inning: row.get("max_inning")?,
             base_four_seam_speed: row.get("base_four_seam_speed")?,
         };
@@ -282,6 +284,7 @@ impl FromRow for GameDetail {
                 &row.get::<_, String>("home_team_name")?,
             ),
             game_type: row.get::<_, GameType>("game_type")?,
+            stadium: stadium_from_row(row),
             innings: Vec::new(),
             away_points: row.get("away_points")?,
             home_points: row.get("home_points")?,
