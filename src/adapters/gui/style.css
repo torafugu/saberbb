@@ -66,7 +66,8 @@
   grid-area: pitches;
   display: grid;
   grid-template-columns: minmax(0,1.1fr) minmax(0,1.4fr);
-  grid-template-areas: "zone history" "runners runners";
+  grid-template-rows: auto 1fr;
+  grid-template-areas: "zone history" "runners history";
   gap: 10px;
   align-items: start;
 }
@@ -87,6 +88,10 @@
   .replay-grid { grid-template-columns: repeat(2,minmax(0,1fr)); grid-template-areas: "summary summary" "pitches pitches" "away home"; }
 }
 @container (max-width: 440px) {
-  .replay-pitches { grid-template-columns: minmax(0,1fr); grid-template-areas: "zone" "history" "runners"; }
-  .replay-zone { width: min(100%,300px); justify-self: center; }
+  .replay-pitches {
+    grid-template-columns: minmax(0,1fr);
+    grid-template-rows: auto;
+    grid-template-areas: "zone" "runners" "history";
+  }
+  .replay-zone, .replay-runners { width: min(100%,300px); justify-self: center; }
 }
