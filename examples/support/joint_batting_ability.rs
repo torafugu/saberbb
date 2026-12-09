@@ -1,7 +1,7 @@
 use super::{Args, BattingResult, GameSchedule, RealRng, SqlGameRepository, derived_seed};
 use anyhow::{Context, Result, ensure};
 use saberbb::domain::{
-    game_service::{GAME_BATTING_EYE_REDUCTION, ScheduledGameSimulation},
+    game_service::ScheduledGameSimulation,
     resolver::batting_resolver::SwingContactType,
     shared::game_state::{
         ABILITY_NAMES, BatterAbilityReplay, JointAbilityOutcome, JointAbilityReference,
@@ -107,13 +107,19 @@ pub(super) fn run(
     }
     let saved = repo.replay_simulation_settings()?;
     let reference_simulation = ScheduledGameSimulation::new(saved.clone())?;
+    let history = SqlGameRepository::replay_pregame(conn, games)?;
+    let pregame = history
+        .first()
+        .context("No scheduled games for batting-ability reference")?;
     let live_ratings: BTreeMap<_, _> = roster
         .iter()
         .map(|(&id, batter)| {
-            let mut ratings = batting_ability_values(batter);
-            ratings[1] = reference_simulation.live_swing_speed_ms(ratings[1]);
-            ratings[2] -= GAME_BATTING_EYE_REDUCTION;
-            (id, ratings)
+            (
+                id,
+                batting_ability_values(
+                    &reference_simulation.live_batter_abilities(*batter, pregame),
+                ),
+            )
         })
         .collect();
     let distribution: [Vec<f64>; 6] =
@@ -127,7 +133,11 @@ pub(super) fn run(
         contact_upper_thresholds: [p80[2], p80[3], p80[4]],
         ability_medians: medians,
         ability_p80: p80,
-        individual_timing_scale: saved.swing_timing_execution_compression_scale,
+        individual_timing_scale: if saved.swing_timing.upper_correction {
+            saved.swing_timing_execution_compression_scale
+        } else {
+            None
+        },
     };
     let mut roster_subsets: BTreeMap<u8, Vec<i64>> = BTreeMap::new();
     for (&id, &ratings) in &live_ratings {
@@ -135,7 +145,6 @@ pub(super) fn run(
             roster_subsets.entry(mask).or_default().push(id);
         }
     }
-    let history = SqlGameRepository::replay_pregame(conn, games)?;
     let mut pooled: BTreeMap<_, BatterTotals> = ids
         .iter()
         .map(|&id| (id, BatterTotals::default()))

@@ -60,7 +60,7 @@ impl Field {
 
 use Kind::{Number, OptionalNumber, Seed, Select, Toggle};
 
-const BATTING: &[Field] = &[
+const BATTING_MODEL: &[Field] = &[
     Field {
         key: "batter_pitch_adaptation",
         ja: "打者の配球への適応",
@@ -87,22 +87,10 @@ const BATTING: &[Field] = &[
         ]),
     },
     Field {
-        key: "swing_timing_execution_compression_scale",
-        ja: "振り出し時刻のばらつきに使う能力値の圧縮尺度（空欄で無効）",
-        en: "Swing timing jitter rating compression scale (blank to disable)",
-        kind: OptionalNumber,
-    },
-    Field {
         key: "observe_pitch_timing",
         ja: "投球を見て到達時刻を更新",
         en: "Update timing from pitch observation",
         kind: Toggle,
-    },
-    Field {
-        key: "batting_eye_timing_compression_scale",
-        ja: "投球到達時刻の推定に使う選球眼の圧縮尺度（空欄で無効）",
-        en: "Pitch timing batting-eye compression scale (blank to disable)",
-        kind: OptionalNumber,
     },
     Field {
         key: "batting_timing_or_correction",
@@ -110,24 +98,60 @@ const BATTING: &[Field] = &[
         en: "Upper-tail batting-eye or swing-timing correction",
         kind: Toggle,
     },
-    Field {
-        key: "swing_speed_bonus_ms",
-        ja: "スイング速度の加算（m/s）",
-        en: "Swing speed bonus (m/s)",
-        kind: Number,
-    },
-    Field {
-        key: "swing_speed_cap_ms",
-        ja: "スイング速度の上限（m/s）",
-        en: "Swing speed cap (m/s)",
-        kind: Number,
-    },
-    Field {
-        key: "bat_transfer_scale",
-        ja: "打球へのバット速度寄与の倍率",
-        en: "Bat contribution to exit speed",
-        kind: Number,
-    },
+];
+
+const fn attribute_fields(keys: [&'static str; 4]) -> [Field; 4] {
+    let [cap, multiplier, offset, upper] = keys;
+    [
+        Field {
+            key: cap,
+            ja: "上限（空欄で上限なし）",
+            en: "Cap (blank for no cap)",
+            kind: OptionalNumber,
+        },
+        Field {
+            key: multiplier,
+            ja: "倍率",
+            en: "Multiplier",
+            kind: Number,
+        },
+        Field {
+            key: offset,
+            ja: "固定加算値",
+            en: "Offset",
+            kind: Number,
+        },
+        Field {
+            key: upper,
+            ja: "上位補正",
+            en: "Upper-tail correction",
+            kind: Toggle,
+        },
+    ]
+}
+
+const SPEED_DETAIL: &[Field] = &[Field {
+    key: "bat_transfer_scale",
+    ja: "打球へのバット速度寄与の倍率",
+    en: "Bat contribution to exit speed",
+    kind: Number,
+}];
+
+const EYE_DETAIL: &[Field] = &[Field {
+    key: "batting_eye_timing_compression_scale",
+    ja: "投球到達時刻の推定に使う選球眼の圧縮尺度（空欄で無効）",
+    en: "Pitch timing batting-eye compression scale (blank to disable)",
+    kind: OptionalNumber,
+}];
+
+const TIMING_DETAIL: &[Field] = &[Field {
+    key: "swing_timing_execution_compression_scale",
+    ja: "振り出し時刻のばらつきに使う能力値の圧縮尺度（空欄で無効）",
+    en: "Swing timing jitter rating compression scale (blank to disable)",
+    kind: OptionalNumber,
+}];
+
+const CONTROL_DETAIL: &[Field] = &[
     Field {
         key: "bat_control_upper_spatial_retention",
         ja: "高いバットコントロールの位置補正の残存割合",
@@ -139,6 +163,82 @@ const BATTING: &[Field] = &[
         ja: "高いバットコントロールのタイミング補正の残存割合",
         en: "Upper bat-control timing retention",
         kind: Number,
+    },
+];
+
+struct BattingAttributeFields {
+    ja: &'static str,
+    en: &'static str,
+    fields: [Field; 4],
+    details: &'static [Field],
+}
+
+const ATTRIBUTES: &[BattingAttributeFields] = &[
+    BattingAttributeFields {
+        ja: "スイング速度（m/s）",
+        en: "Swing speed (m/s)",
+        fields: attribute_fields([
+            "swing_speed_cap_ms",
+            "swing_speed_multiplier",
+            "swing_speed_bonus_ms",
+            "swing_speed_upper_correction",
+        ]),
+        details: SPEED_DETAIL,
+    },
+    BattingAttributeFields {
+        ja: "スイングパワー",
+        en: "Swing power",
+        fields: attribute_fields([
+            "swing_power.cap",
+            "swing_power.multiplier",
+            "swing_power.offset",
+            "swing_power.upper_correction",
+        ]),
+        details: &[],
+    },
+    BattingAttributeFields {
+        ja: "選球眼",
+        en: "Batting eye",
+        fields: attribute_fields([
+            "batting_eye.cap",
+            "batting_eye.multiplier",
+            "batting_eye.offset",
+            "batting_eye.upper_correction",
+        ]),
+        details: EYE_DETAIL,
+    },
+    BattingAttributeFields {
+        ja: "スイングタイミング",
+        en: "Swing timing",
+        fields: attribute_fields([
+            "swing_timing.cap",
+            "swing_timing.multiplier",
+            "swing_timing.offset",
+            "swing_timing.upper_correction",
+        ]),
+        details: TIMING_DETAIL,
+    },
+    BattingAttributeFields {
+        ja: "バットコントロール",
+        en: "Bat control",
+        fields: attribute_fields([
+            "bat_control.cap",
+            "bat_control.multiplier",
+            "bat_control.offset",
+            "bat_control.upper_correction",
+        ]),
+        details: CONTROL_DETAIL,
+    },
+    BattingAttributeFields {
+        ja: "アタックアングル（°）",
+        en: "Attack angle (°)",
+        fields: attribute_fields([
+            "attack_angle.cap",
+            "attack_angle.multiplier",
+            "attack_angle.offset",
+            "attack_angle.upper_correction",
+        ]),
+        details: &[],
     },
 ];
 
@@ -227,7 +327,14 @@ const SCHEDULED: &[Field] = &[
 ];
 
 fn fields() -> impl Iterator<Item = &'static Field> {
-    [BATTING, PITCHING, SCHEDULED].into_iter().flatten()
+    [BATTING_MODEL, PITCHING, SCHEDULED]
+        .into_iter()
+        .flatten()
+        .chain(
+            ATTRIBUTES
+                .iter()
+                .flat_map(|attribute| attribute.fields.iter().chain(attribute.details)),
+        )
 }
 
 type Draft = HashMap<&'static str, String>;
@@ -236,7 +343,11 @@ fn to_draft(settings: &SimulationConfig) -> Draft {
     let values = serde_json::to_value(settings).expect("valid simulation settings");
     fields()
         .map(|field| {
-            let value = &values[field.key];
+            let value = if let Some((attribute, key)) = field.key.split_once('.') {
+                &values[attribute][key]
+            } else {
+                &values[field.key]
+            };
             let input = match value {
                 Value::Null => String::new(),
                 Value::String(value) => value.clone(),
@@ -248,10 +359,16 @@ fn to_draft(settings: &SimulationConfig) -> Draft {
 }
 
 fn parse_draft(draft: &Draft) -> Result<SimulationConfig> {
-    let values = fields()
-        .map(|field| Ok((field.key.into(), field.value(&draft[field.key])?)))
-        .collect::<Result<serde_json::Map<String, Value>>>()?;
-    let settings: SimulationConfig = serde_json::from_value(Value::Object(values))?;
+    let mut values = json!({});
+    for field in fields() {
+        let value = field.value(&draft[field.key])?;
+        if let Some((attribute, key)) = field.key.split_once('.') {
+            values[attribute][key] = value;
+        } else {
+            values[field.key] = value;
+        }
+    }
+    let settings: SimulationConfig = serde_json::from_value(values)?;
     settings.validate()?;
     Ok(settings)
 }
@@ -264,7 +381,10 @@ fn SettingsForm(initial: SimulationConfig, busy: bool) -> Element {
     let mut outcome = use_signal(|| None::<Result<(), String>>);
     let disabled = busy || saving();
     let save_id = "balance-save";
+    let reset_id = "balance-reset-defaults";
     let dirty = *draft.read() != *saved.read();
+    let defaults = use_hook(|| to_draft(&SimulationConfig::default()));
+    let at_defaults = *draft.read() == defaults;
     rsx! {
         section { class: "panel management-card balance-settings",
             h2 { {tr("バランス設定")} }
@@ -272,7 +392,41 @@ fn SettingsForm(initial: SimulationConfig, busy: bool) -> Element {
                 "設定は現在のデータベースに保存され、次に処理する試合から適用されます。".into(),
                 "Settings are stored in the current database and apply to games processed next.".into()
             )} }
-            for (ja, en, group) in [("打撃", "Batting", BATTING), ("投球・捕球", "Pitching and catching", PITCHING), ("試合進行", "Game processing", SCHEDULED)] {
+            fieldset { class: "balance-group balance-batting", disabled,
+                legend { {bilingual("打撃".into(), "Batting".into())} }
+                div { class: "balance-fields",
+                    for field in BATTING_MODEL {
+                        SettingField {key: "{field.key}", field: *field, draft}
+                    }
+                }
+                p { class: "balance-attribute-help", {bilingual(
+                    "試合で使う能力値は、倍率、固定加算、上限、上位補正の順に調整します。".into(),
+                    "Game ratings are adjusted in this order: multiplier, offset, cap, upper-tail correction.".into()
+                )} }
+                div { class: "balance-attributes",
+                    for attribute in ATTRIBUTES {
+                        fieldset { class: "balance-attribute", key: "{attribute.en}",
+                            legend { {bilingual(attribute.ja.into(), attribute.en.into())} }
+                            div { class: "balance-fields",
+                                for field in attribute.fields {
+                                    SettingField {key: "{field.key}", field, draft}
+                                }
+                            }
+                            if !attribute.details.is_empty() {
+                                details {
+                                    summary { {bilingual("詳細設定".into(), "Advanced settings".into())} }
+                                    div { class: "balance-fields",
+                                        for field in attribute.details {
+                                            SettingField {key: "{field.key}", field: *field, draft}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for (ja, en, group) in [("投球・捕球", "Pitching and catching", PITCHING), ("試合進行", "Game processing", SCHEDULED)] {
                 fieldset { class: "balance-group", disabled,
                     legend { {bilingual(ja.into(), en.into())} }
                     for field in group {
@@ -301,6 +455,13 @@ fn SettingsForm(initial: SimulationConfig, busy: bool) -> Element {
                         }
                     },
                     {bilingual("保存".into(), "Save".into())}
+                }
+                button { id: reset_id, disabled: disabled || at_defaults,
+                    onclick: move |_| {
+                        draft.set(defaults.clone());
+                        outcome.set(None);
+                    },
+                    {bilingual("デフォルトに戻す".into(), "Restore defaults".into())}
                 }
                 button { disabled: disabled || !dirty, onclick: move |_| {
                         draft.set(saved.peek().clone());
@@ -381,16 +542,12 @@ mod tests {
             ..Default::default()
         };
         let mut draft = to_draft(&settings);
-        let serialized = serde_json::to_value(&settings).unwrap();
-        assert_eq!(draft.len(), serialized.as_object().unwrap().len());
-        assert!(
-            serialized
-                .as_object()
-                .unwrap()
-                .keys()
-                .all(|key| draft.contains_key(key.as_str()))
-        );
         assert_eq!(parse_draft(&draft).unwrap(), settings);
+        draft.insert("swing_power.multiplier", "1.25".into());
+        draft.insert("swing_speed_cap_ms", String::new());
+        let custom = parse_draft(&draft).unwrap();
+        assert_eq!(custom.swing_power.multiplier, 1.25);
+        assert_eq!(custom.swing_speed_cap_ms, None);
         draft.insert("scheduled_game_seed", String::new());
         assert_eq!(parse_draft(&draft).unwrap().scheduled_game_seed, None);
     }

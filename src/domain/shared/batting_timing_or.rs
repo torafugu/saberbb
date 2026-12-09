@@ -1,9 +1,11 @@
+use crate::config::BattingAttributeAdjustment;
 use crate::domain::resolver::pitching_resolver::PitchTimingObservation;
 
 #[derive(Clone, Copy, Debug)]
-pub struct BattingTimingOrReference {
+pub struct SeasonBattingReference {
     pub(crate) eye: AbilityUpperTail,
     pub(crate) timing: AbilityUpperTail,
+    pub(crate) speed_power_angle_p80: Option<[f64; 3]>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -25,6 +27,13 @@ impl AbilityUpperTail {
         })
     }
 
+    pub(crate) fn adjusted(self, adjustment: BattingAttributeAdjustment) -> Self {
+        Self {
+            median: adjustment.apply(self.median),
+            p80: adjustment.apply(self.p80),
+        }
+    }
+
     pub fn excess(self, rating: f64) -> f64 {
         (rating - self.p80) / (self.p80 - self.median).max(f64::EPSILON)
     }
@@ -40,24 +49,27 @@ pub(super) enum TimingCorrection {
     SwingTiming(f64),
 }
 
-impl BattingTimingOrReference {
+impl SeasonBattingReference {
     pub(super) fn select(
         self,
         eye: f64,
         timing: f64,
         observation: PitchTimingObservation,
         individual_timing_rating: f64,
+        [allow_eye, allow_timing]: [bool; 2],
     ) -> Option<TimingCorrection> {
         let reduced_eye = self.eye.reduced_rating(eye);
         let eye_observation = PitchTimingObservation {
             batting_eye_override: Some(reduced_eye),
             ..observation
         };
-        let eye_eligible = eye > self.eye.p80
+        let eye_eligible = allow_eye
+            && eye > self.eye.p80
             && observation.enabled
             && eye_observation.position_sigma(eye) > observation.position_sigma(eye);
         let reduced_timing = self.timing.reduced_rating(timing);
-        let timing_eligible = timing > self.timing.p80 && reduced_timing < individual_timing_rating;
+        let timing_eligible =
+            allow_timing && timing > self.timing.p80 && reduced_timing < individual_timing_rating;
 
         if eye_eligible && (!timing_eligible || self.eye.excess(eye) >= self.timing.excess(timing))
         {
@@ -74,7 +86,7 @@ impl BattingTimingOrReference {
 mod tests {
     use super::*;
 
-    const REFERENCE: BattingTimingOrReference = BattingTimingOrReference {
+    const REFERENCE: SeasonBattingReference = SeasonBattingReference {
         eye: AbilityUpperTail {
             median: 0.0,
             p80: 1.0,
@@ -83,6 +95,7 @@ mod tests {
             median: 0.0,
             p80: 1.0,
         },
+        speed_power_angle_p80: None,
     };
 
     #[test]
@@ -91,21 +104,24 @@ mod tests {
             enabled: true,
             ..Default::default()
         };
-        assert_eq!(REFERENCE.select(1.0, 1.0, observation, 1.0), None);
         assert_eq!(
-            REFERENCE.select(2.0, 0.0, observation, 0.0),
+            REFERENCE.select(1.0, 1.0, observation, 1.0, [true; 2]),
+            None
+        );
+        assert_eq!(
+            REFERENCE.select(2.0, 0.0, observation, 0.0, [true; 2]),
             Some(TimingCorrection::Eye(1.5))
         );
         assert_eq!(
-            REFERENCE.select(0.0, 2.0, observation, 2.0),
+            REFERENCE.select(0.0, 2.0, observation, 2.0, [true; 2]),
             Some(TimingCorrection::SwingTiming(1.5))
         );
         assert_eq!(
-            REFERENCE.select(2.0, 2.0, observation, 2.0),
+            REFERENCE.select(2.0, 2.0, observation, 2.0, [true; 2]),
             Some(TimingCorrection::Eye(1.5))
         );
         assert_eq!(
-            REFERENCE.select(2.0, 3.0, observation, 3.0),
+            REFERENCE.select(2.0, 3.0, observation, 3.0, [true; 2]),
             Some(TimingCorrection::SwingTiming(2.0))
         );
     }
@@ -118,15 +134,18 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            REFERENCE.select(3.0, 2.0, masked, 2.0),
+            REFERENCE.select(3.0, 2.0, masked, 2.0, [true; 2]),
             Some(TimingCorrection::SwingTiming(1.5))
         );
-        assert_eq!(REFERENCE.select(3.0, 2.0, masked, 1.4), None);
+        assert_eq!(REFERENCE.select(3.0, 2.0, masked, 1.4, [true; 2]), None);
         let individual_eye = PitchTimingObservation {
             enabled: true,
             batting_eye_override: Some(0.5),
             ..Default::default()
         };
-        assert_eq!(REFERENCE.select(3.0, 2.0, individual_eye, 1.4), None);
+        assert_eq!(
+            REFERENCE.select(3.0, 2.0, individual_eye, 1.4, [true; 2]),
+            None
+        );
     }
 }
