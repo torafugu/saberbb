@@ -179,7 +179,7 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
                 }
                 if let Some(b)=batting {if b.ball.launch_speed>0.0 {p {class:"muted",{bilingual(format!("打球速度 {:.1} km/h / 打球角度 {:.1}°",b.ball.launch_speed*3.6,b.ball.launch_angle),format!("Exit velocity {:.1} km/h / Launch angle {:.1}°",b.ball.launch_speed*3.6,b.ball.launch_angle))}}}}
             }
-            div {class:"replay-pitches"
+            div {class:"replay-pitches",
                 {pitch_sequence::render(&game.0, &c)}
                 section {class:"replay-runners",
                     ReplayField {game: game.clone(), runners}
