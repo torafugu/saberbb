@@ -381,6 +381,7 @@ fn SettingsForm(initial: SimulationConfig, busy: bool) -> Element {
     let mut outcome = use_signal(|| None::<Result<(), String>>);
     let disabled = busy || saving();
     let save_id = "balance-save";
+    let reset_id = "balance-reset-defaults";
     let dirty = *draft.read() != *saved.read();
     let defaults = use_hook(|| to_draft(&SimulationConfig::default()));
     let at_defaults = *draft.read() == defaults;
@@ -455,7 +456,7 @@ fn SettingsForm(initial: SimulationConfig, busy: bool) -> Element {
                     },
                     {bilingual("保存".into(), "Save".into())}
                 }
-                button { id: "balance-reset-defaults", disabled: disabled || at_defaults,
+                button { id: reset_id, disabled: disabled || at_defaults,
                     onclick: move |_| {
                         draft.set(defaults.clone());
                         outcome.set(None);
