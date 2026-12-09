@@ -58,6 +58,7 @@ pub fn translate(source:&str,language:Language)->String {
         "試合結果"=>"Games", "順位表"=>"Standings", "打撃成績"=>"Batting", "投手成績"=>"Pitching", "チーム・選手"=>"Teams & players",
         "守備成績"=>"Fielding", "全守備位置"=>"All fielding positions", "守備成績を読み込み中…"=>"Loading fielding statistics…",
         "戦術" => "Tactics",
+        "実験室" => "Laboratory",
         "戦術の種別" => "Tactic type",
         "バランス設定" => "Balance Settings",
         "管理処理の種別" => "Management task type",

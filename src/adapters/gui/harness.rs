@@ -20,7 +20,11 @@ impl Harness {
         loop {
             assert!(std::time::Instant::now()<deadline,"GUI did not settle within 600 seconds");
             if tokio::time::timeout(std::time::Duration::from_millis(100),self.dom.wait_for_work()).await.is_err(){
-                if self.html().contains("class=\"loading\"") || self.html().contains("class=\"job-banner\"") {continue;} else {break;}
+                let html = self.html();
+                if html.contains("class=\"loading\"")
+                    || html.contains("class=\"job-banner\"")
+                    || html.contains("id=\"lab-running\"")
+                { continue; } else { break; }
             }
             let edits=self.dom.render_immediate_to_vec();self.apply(edits);
         }
@@ -306,6 +310,14 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     use crate::application::management::{load_balance_settings, save_balance_settings};
     use crate::domain::shared::batter_pitch_history::PitchAdaptationMode;
 
+    h.click("nav-8").await?;
+    anyhow::ensure!(
+        h.html().contains("<h1>Laboratory</h1>")
+            && h.html().contains("Generate players in Management")
+            && !h.html().contains("team-filter"),
+        "empty laboratory must explain how to populate the matchup selectors",
+    );
+    h.click("nav-6").await?;
     h.click("management-balance").await?;
     anyhow::ensure!(
         h.html().contains("Batter pitch adaptation"),
@@ -537,6 +549,35 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
         let orphans:i64=db.get_conn()?.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE player_id NOT IN (SELECT id FROM player_info)"),[],|r|r.get(0))?;
         anyhow::ensure!(orphans==0,"{table} retained rows for deleted players");
     }
+    h.click("nav-8").await?;
+    let laboratory = h.html();
+    anyhow::ensure!(
+        laboratory.contains("平均投手（右投げ）")
+            && laboratory.contains("平均打者（右打ち）"),
+        "laboratory must offer averaged participants",
+    );
+    h.input("lab-appearances", "input", "40").await?;
+    h.input("balance-swing_speed_cap_ms", "input", "8").await?;
+    h.click("lab-run").await?;
+    anyhow::ensure!(
+        h.html().contains("id=\"lab-results\"") && h.html().contains("フェア打球の平均速度"),
+        "average matchup must display a before-and-after report",
+    );
+    h.input("lab-pitcher", "change", "0").await?;
+    h.input("lab-batter", "change", "0").await?;
+    anyhow::ensure!(
+        !h.html().contains("id=\"lab-results\""),
+        "changing the matchup must hide stale results",
+    );
+    h.click("lab-run").await?;
+    anyhow::ensure!(
+        h.html().contains("id=\"lab-results\"")
+            && load_balance_settings()? == original
+            && count("game")? == 0,
+        "selected matchup must finish without saving settings or game results",
+    );
+    h.save(output, "laboratory")?;
+    h.click("nav-6").await?;
     h.click("management-schedule").await?;
     h.input("manage-schedule-process-games","change","false").await?;
     h.input("manage-schedule-amount","input","2").await?;

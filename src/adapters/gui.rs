@@ -8,6 +8,7 @@ mod tables;
 mod game;
 mod teams;
 mod tactics;
+mod matchup_lab;
 
 #[cfg(feature = "desktop")]
 pub fn launch() {

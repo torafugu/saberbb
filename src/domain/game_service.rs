@@ -257,19 +257,9 @@ impl ScheduledGameSimulation {
             upper_p80,
         );
         apply_live_batting_abilities(&mut schedule, settings, speed, upper_p80);
-        let timing_reference = roster
-            .filter(|_| {
-                settings.batting_timing_or_correction
-                    && matches!(schedule.game_type, GameType::Regular)
-            })
-            .map(|mut reference| {
-                // The existing snapshot already includes the original eye offset.
-                let mut eye = settings.batting_eye;
-                eye.offset += GAME_BATTING_EYE_REDUCTION * eye.multiplier;
-                reference.eye = reference.eye.adjusted(eye);
-                reference.timing = reference.timing.adjusted(settings.swing_timing);
-                (reference, settings.timing_or_axes())
-            });
+        let timing_reference = self.timing_reference(
+            roster.filter(|_| matches!(schedule.game_type, GameType::Regular)),
+        );
         let simulate = || {
             simulate_staffed_game(
                 schedule,
@@ -298,10 +288,56 @@ impl ScheduledGameSimulation {
                 self.bat_control_correction_retentions,
             )
         };
-        with_scheduled_bat_transfer(settings.bat_transfer_scale, || {
+        self.with_scheduled_environment(simulate)
+    }
+
+    fn timing_reference(
+        &self,
+        roster: Option<SeasonBattingReference>,
+    ) -> Option<(SeasonBattingReference, [bool; 2])> {
+        let settings = &self.settings;
+        roster.filter(|_| settings.batting_timing_or_correction).map(|mut reference| {
+            // The existing snapshot already includes the original eye offset.
+            let mut eye = settings.batting_eye;
+            eye.offset += GAME_BATTING_EYE_REDUCTION * eye.multiplier;
+            reference.eye = reference.eye.adjusted(eye);
+            reference.timing = reference.timing.adjusted(settings.swing_timing);
+            (reference, settings.timing_or_axes())
+        })
+    }
+
+    fn with_scheduled_environment<T>(&self, simulate: impl FnOnce() -> T) -> T {
+        with_scheduled_bat_transfer(self.settings.bat_transfer_scale, || {
             with_scheduled_outfield_setup(|| {
                 with_scheduled_outfield_air_direction(|| self.edge_scale.with(simulate))
             })
+        })
+    }
+
+    #[cfg(feature = "gui")]
+    pub(crate) fn configure_matchup(
+        &self,
+        state: &mut GameState,
+        roster: Option<SeasonBattingReference>,
+    ) {
+        state.pitch_location_settings = self.pitch_location_settings;
+        state.pitch_border_1_2 = self.settings.pitch_border_1_2;
+        state.catcher_blocking = self.settings.catcher_blocking;
+        state.observe_pitch_timing = self.settings.observe_pitch_timing;
+        state.pitch_timing_eye_compression = self.pitch_timing_eye_compression;
+        state.batting_timing_or_reference = self.timing_reference(roster);
+        state.batter_pitch_adaptation = self.settings.batter_pitch_adaptation;
+    }
+
+    #[cfg(feature = "gui")]
+    pub(crate) fn with_matchup_environment<T>(&self, run: impl FnOnce() -> T) -> T {
+        self.with_scheduled_environment(|| {
+            with_batting_environment(
+                self.execution_model,
+                self.settings.effective_swing_timing_compression(),
+                self.bat_control_correction_retentions,
+                run,
+            )
         })
     }
 }
@@ -574,8 +610,11 @@ fn simulate_staffed_game(
             }
         }
     }
-    let run = || {
-        with_swing_execution_model(execution_model, || {
+    with_batting_environment(
+        execution_model,
+        swing_timing_execution_compression_scale,
+        bat_control_correction_retentions,
+        || {
             play_game(
                 state,
                 BattingStrategySettings::player_driven(),
@@ -591,11 +630,19 @@ fn simulate_staffed_game(
                 }),
                 execution_fatigue,
             )
-        })
-    };
-    with_scheduled_bat_control_correction(bat_control_correction_retentions, || {
-        with_swing_timing_execution_compression(swing_timing_execution_compression_scale, || {
-            with_calibrated_batting(run)
+        },
+    )
+}
+
+fn with_batting_environment<T>(
+    execution_model: SwingExecutionModel,
+    timing_compression: Option<f64>,
+    control_retentions: [f64; 2],
+    run: impl FnOnce() -> T,
+) -> T {
+    with_scheduled_bat_control_correction(control_retentions, || {
+        with_swing_timing_execution_compression(timing_compression, || {
+            with_calibrated_batting(|| with_swing_execution_model(execution_model, run))
         })
     })
 }

@@ -337,9 +337,9 @@ fn fields() -> impl Iterator<Item = &'static Field> {
         )
 }
 
-type Draft = HashMap<&'static str, String>;
+pub(super) type Draft = HashMap<&'static str, String>;
 
-fn to_draft(settings: &SimulationConfig) -> Draft {
+pub(super) fn to_draft(settings: &SimulationConfig) -> Draft {
     let values = serde_json::to_value(settings).expect("valid simulation settings");
     fields()
         .map(|field| {
@@ -358,7 +358,7 @@ fn to_draft(settings: &SimulationConfig) -> Draft {
         .collect()
 }
 
-fn parse_draft(draft: &Draft) -> Result<SimulationConfig> {
+pub(super) fn parse_draft(draft: &Draft) -> Result<SimulationConfig> {
     let mut values = json!({});
     for field in fields() {
         let value = field.value(&draft[field.key])?;
@@ -392,48 +392,7 @@ fn SettingsForm(initial: SimulationConfig, busy: bool) -> Element {
                 "設定は現在のデータベースに保存され、次に処理する試合から適用されます。".into(),
                 "Settings are stored in the current database and apply to games processed next.".into()
             )} }
-            fieldset { class: "balance-group balance-batting", disabled,
-                legend { {bilingual("打撃".into(), "Batting".into())} }
-                div { class: "balance-fields",
-                    for field in BATTING_MODEL {
-                        SettingField {key: "{field.key}", field: *field, draft}
-                    }
-                }
-                p { class: "balance-attribute-help", {bilingual(
-                    "試合で使う能力値は、倍率、固定加算、上限、上位補正の順に調整します。".into(),
-                    "Game ratings are adjusted in this order: multiplier, offset, cap, upper-tail correction.".into()
-                )} }
-                div { class: "balance-attributes",
-                    for attribute in ATTRIBUTES {
-                        fieldset { class: "balance-attribute", key: "{attribute.en}",
-                            legend { {bilingual(attribute.ja.into(), attribute.en.into())} }
-                            div { class: "balance-fields",
-                                for field in attribute.fields {
-                                    SettingField {key: "{field.key}", field, draft}
-                                }
-                            }
-                            if !attribute.details.is_empty() {
-                                details {
-                                    summary { {bilingual("詳細設定".into(), "Advanced settings".into())} }
-                                    div { class: "balance-fields",
-                                        for field in attribute.details {
-                                            SettingField {key: "{field.key}", field: *field, draft}
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            for (ja, en, group) in [("投球・捕球", "Pitching and catching", PITCHING), ("試合進行", "Game processing", SCHEDULED)] {
-                fieldset { class: "balance-group", disabled,
-                    legend { {bilingual(ja.into(), en.into())} }
-                    for field in group {
-                        SettingField {key: "{field.key}", field: *field, draft}
-                    }
-                }
-            }
+            BalanceFields { draft, disabled, laboratory: false }
             div { class: "toolbar",
                 button { id: save_id, class: "primary", disabled: disabled || !dirty,
                     onclick: move |_| {
@@ -477,6 +436,58 @@ fn SettingsForm(initial: SimulationConfig, busy: bool) -> Element {
                 }
             }
         }
+    }
+}
+
+#[component]
+pub(super) fn BalanceFields(draft: Signal<Draft>, disabled: bool, laboratory: bool) -> Element {
+    rsx! {
+            fieldset { class: "balance-group balance-batting", disabled,
+                legend { {bilingual("打撃".into(), "Batting".into())} }
+                div { class: "balance-fields",
+                    for field in BATTING_MODEL {
+                        SettingField {key: "{field.key}", field: *field, draft}
+                    }
+                }
+                p { class: "balance-attribute-help", {bilingual(
+                    "試合で使う能力値は、倍率、固定加算、上限、上位補正の順に調整します。".into(),
+                    "Game ratings are adjusted in this order: multiplier, offset, cap, upper-tail correction.".into()
+                )} }
+                div { class: "balance-attributes",
+                    for attribute in ATTRIBUTES {
+                        fieldset { class: "balance-attribute", key: "{attribute.en}",
+                            legend { {bilingual(attribute.ja.into(), attribute.en.into())} }
+                            div { class: "balance-fields",
+                                for field in attribute.fields {
+                                    SettingField {key: "{field.key}", field, draft}
+                                }
+                            }
+                            if !attribute.details.is_empty() {
+                                details {
+                                    summary { {bilingual("詳細設定".into(), "Advanced settings".into())} }
+                                    div { class: "balance-fields",
+                                        for field in attribute.details {
+                                            SettingField {key: "{field.key}", field: *field, draft}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for (ja, en, group) in [("投球・捕球", "Pitching and catching", PITCHING), ("試合進行", "Game processing", SCHEDULED)] {
+                if !laboratory || group[0].key == PITCHING[0].key {
+                fieldset { class: "balance-group", disabled,
+                    legend { {bilingual(ja.into(), en.into())} }
+                    for field in group {
+                        if !laboratory || !matches!(field.key, "pitch_execution_fatigue" | "pitch_third_base_risk_weight") {
+                            SettingField {key: "{field.key}", field: *field, draft}
+                        }
+                    }
+                }
+                }
+            }
     }
 }
 

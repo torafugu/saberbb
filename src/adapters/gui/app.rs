@@ -6,6 +6,7 @@ use super::{blocking, tables::{DataTable, ErrorPanel}, game::Games, tactics::Tac
 
 const MANAGEMENT_VIEW: u8 = 6;
 const TACTICS_VIEW: u8 = 7;
+const LABORATORY_VIEW: u8 = 8;
 
 #[component]
 pub fn App() -> Element {
@@ -72,8 +73,8 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
     let stats_team=if view()==1 {0} else {team()};
     let controller=use_context::<super::management::Controller>();
     let busy=controller.state.read().busy;
-    let headings = ["試合結果", "順位表", "打撃成績", "投手成績", "守備成績", "チーム・選手", "管理", "戦術"];
-    let navigation = [0, 1, 2, 3, 4, 5, TACTICS_VIEW, MANAGEMENT_VIEW];
+    let headings = ["試合結果", "順位表", "打撃成績", "投手成績", "守備成績", "チーム・選手", "管理", "戦術", "実験室"];
+    let navigation = [0, 1, 2, 3, 4, 5, TACTICS_VIEW, LABORATORY_VIEW, MANAGEMENT_VIEW];
     rsx! {
         aside { class:"sidebar",
             div { class:"brand", span { class:"brand-mark","S" } div { strong {"SABERBB"} small {"BASEBALL LAB"} } }
@@ -88,7 +89,7 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
         }
         main {
             header { class:"topbar", div {
-                    if view() != TACTICS_VIEW { p {class:"eyebrow","SEASON ARCHIVE / LIVE DATABASE"} }
+                    if !matches!(view(), TACTICS_VIEW | LABORATORY_VIEW) { p {class:"eyebrow","SEASON ARCHIVE / LIVE DATABASE"} }
                     h1 { {tr(headings[usize::from(view())])} }
                 }
                 if view() == MANAGEMENT_VIEW { super::locale::LanguageSwitch {disabled:busy} }
@@ -101,7 +102,7 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
                 div { class:"filters",
                     button {id:"back-to-games",class:"back-button",onclick:move |_|selected_game.set(None),{tr("← 一覧へ")}}
                 }
-            } else if !matches!(view(), MANAGEMENT_VIEW | TACTICS_VIEW) {
+            } else if !matches!(view(), MANAGEMENT_VIEW | TACTICS_VIEW | LABORATORY_VIEW) {
             div { class: if view() == 4 { "filters fielding-filters" } else { "filters" },
                 if view()==0 { label { {tr("シーズン")} select { id:format!("season-filter"), value:games_season().to_string(), onchange:move |e|{games_season.set(e.value().parse().unwrap_or(0));games_page.set(0);},
                     if catalog.seasons.is_empty() { option {value:"0",{tr("完了試合なし")}} }
@@ -161,6 +162,9 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
                 } },
                 5 => rsx!{ Teams {key:"team-{team()}",team:team(),refresh} },
                 TACTICS_VIEW => rsx! { Tactics {} },
+                LABORATORY_VIEW => rsx! { super::matchup_lab::MatchupLab {
+                    key: "lab-{refresh}", teams: catalog.teams.clone(), busy
+                } },
                 _ => rsx!{ super::management::Management { refresh } },
             }
         }
