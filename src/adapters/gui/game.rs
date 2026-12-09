@@ -179,37 +179,39 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
                 }
                 if let Some(b)=batting {if b.ball.launch_speed>0.0 {p {class:"muted",{bilingual(format!("打球速度 {:.1} km/h / 打球角度 {:.1}°",b.ball.launch_speed*3.6,b.ball.launch_angle),format!("Exit velocity {:.1} km/h / Launch angle {:.1}°",b.ball.launch_speed*3.6,b.ball.launch_angle))}}}}
             }
-            {pitch_sequence::render(&game.0, &c)}
-            {lineup::render(&game.0.away_team, &game.0.player_entries, c.count_seq, batting.map(|b| b.batter.id), false)}
-            {lineup::render(&game.0.home_team, &game.0.player_entries, c.count_seq, batting.map(|b| b.batter.id), true)}
-            section {class:"replay-runners",h3 {{tr("走者状況")}}
-                ReplayField {game: game.clone(), runners}
-                for steal in c.current_steal_views() {
-                    p { key: "{steal.seq}",
-                        {format!(
-                            "{} · {} · {}",
-                            steal.target_runner.as_ref().map(|runner| runner.full_name()).unwrap_or_else(|| "—".into()),
-                            tr(match steal.throw_target_base {
-                                Base::Home => "本塁",
-                                Base::First => "一塁",
-                                Base::Second => "二塁",
-                                Base::Third => "三塁",
-                            }),
-                            tr(match steal.ruling {
-                                Ruling::Out => "盗塁アウト",
-                                Ruling::Safe if caught_stealing => "盗塁で進塁",
-                                Ruling::Safe => "盗塁成功",
-                            }),
-                        )}
+            div {class:"replay-pitches",
+                {pitch_sequence::render(&game.0, &c)}
+                section {class:"replay-runners",
+                    ReplayField {game: game.clone(), runners}
+                    for steal in c.current_steal_views() {
+                        p { key: "{steal.seq}",
+                            {format!(
+                                "{} · {} · {}",
+                                steal.target_runner.as_ref().map(|runner| runner.full_name()).unwrap_or_else(|| "—".into()),
+                                tr(match steal.throw_target_base {
+                                    Base::Home => "本塁",
+                                    Base::First => "一塁",
+                                    Base::Second => "二塁",
+                                    Base::Third => "三塁",
+                                }),
+                                tr(match steal.ruling {
+                                    Ruling::Out => "盗塁アウト",
+                                    Ruling::Safe if caught_stealing => "盗塁で進塁",
+                                    Ruling::Safe => "盗塁成功",
+                                }),
+                            )}
+                        }
+                    }
+                    if let Some(r)=runners_view.as_ref(){
+                        p {{format!("{}: {}",tr("一塁"),r.runner_1st.as_ref().map(|p|p.full_name()).unwrap_or_else(||"—".into()))}}
+                        p {{format!("{}: {}",tr("二塁"),r.runner_2nd.as_ref().map(|p|p.full_name()).unwrap_or_else(||"—".into()))}}
+                        p {{format!("{}: {}",tr("三塁"),r.runner_3rd.as_ref().map(|p|p.full_name()).unwrap_or_else(||"—".into()))}}
                     }
                 }
-                if let Some(r)=runners_view.as_ref(){
-                    p {{format!("{}: {}",tr("一塁"),r.runner_1st.as_ref().map(|p|p.full_name()).unwrap_or_else(||"—".into()))}}
-                    p {{format!("{}: {}",tr("二塁"),r.runner_2nd.as_ref().map(|p|p.full_name()).unwrap_or_else(||"—".into()))}}
-                    p {{format!("{}: {}",tr("三塁"),r.runner_3rd.as_ref().map(|p|p.full_name()).unwrap_or_else(||"—".into()))}}
-                }
-            }}
-        }
+            }
+            {lineup::render(&game.0.away_team, &game.0.player_entries, c.count_seq, batting.map(|b| b.batter.id), false)}
+            {lineup::render(&game.0.home_team, &game.0.player_entries, c.count_seq, batting.map(|b| b.batter.id), true)}
+        } }
     }
 }
 

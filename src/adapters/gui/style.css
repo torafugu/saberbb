@@ -51,8 +51,8 @@
 .replay-layout { container-type: inline-size; }
 .replay-grid {
   display: grid;
-  grid-template-columns: minmax(0,1.1fr) minmax(0,1.4fr) repeat(2,minmax(0,1fr)) minmax(120px,.8fr);
-  grid-template-areas: "summary summary summary summary summary" "zone history away home runners";
+  grid-template-columns: minmax(0,2.5fr) repeat(2,minmax(0,1fr));
+  grid-template-areas: "summary summary summary" "pitches away home";
   gap: 10px;
   align-items: start;
 }
@@ -62,7 +62,15 @@
 .replay-summary .metric { display: flex; align-items: baseline; gap: 4px; }
 .replay-summary .metric strong { font-size: 17px; margin: 0; }
 .replay-summary h2, .replay-summary p { margin: 0; }
-.replay-zone { grid-area: zone; }
+.replay-pitches {
+  grid-area: pitches;
+  display: grid;
+  grid-template-columns: minmax(0,1.1fr) minmax(0,1.4fr);
+  grid-template-areas: "zone history" "runners runners";
+  gap: 10px;
+  align-items: start;
+}
+.replay-zone { grid-area: zone; margin: 0; }
 .replay-zone .pitch-zone { display: block; height: auto; aspect-ratio: 1.25; }
 .replay-zone figcaption { text-align: center; padding: 4px; }
 .replay-history { grid-area: history; }
@@ -76,13 +84,10 @@
 .replay-grid td, .replay-grid th { padding: 5px 4px; text-align: left; }
 .replay-lineup td:last-child, .replay-history td:last-child { white-space: normal; overflow-wrap: anywhere; }
 .replay-lineup .at-bat { background: #def1e9; font-weight: 700; }
-@container (max-width: 1050px) {
-  .replay-grid { grid-template-columns: minmax(0,1.1fr) minmax(0,1.4fr) repeat(2,minmax(0,1fr)); grid-template-areas: "summary summary summary summary" "zone history away home" "runners . . ."; }
-}
 @container (max-width: 760px) {
-  .replay-grid { grid-template-columns: repeat(2,minmax(0,1fr)); grid-template-areas: "summary summary" "zone history" "away home" "runners ."; }
+  .replay-grid { grid-template-columns: repeat(2,minmax(0,1fr)); grid-template-areas: "summary summary" "pitches pitches" "away home"; }
 }
 @container (max-width: 440px) {
-  .replay-grid { grid-template-areas: "summary summary" "zone zone" "history history" "away home" "runners runners"; }
+  .replay-pitches { grid-template-columns: minmax(0,1fr); grid-template-areas: "zone" "history" "runners"; }
   .replay-zone { width: min(100%,300px); justify-self: center; }
 }
