@@ -100,7 +100,6 @@ pub(super) fn render(game: &GameDetail, cursor: &GameCursor) -> Element {
                 }
             }
         }
-        figcaption {class:"muted","{label}"}
         }
         div {class:"replay-history table-scroll",table { aria_label: bilingual("配球履歴".into(),"Pitch sequence".into()),
             thead {tr {for label in [bilingual("球順".into(),"No.".into()),bilingual("球種".into(),"Pitch".into()),bilingual("球速".into(),"Speed".into()), bilingual("結果".into(),"Result".into())] {th {scope:"col","{label}"}}}}
