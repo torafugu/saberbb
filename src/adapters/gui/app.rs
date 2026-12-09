@@ -163,7 +163,7 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
                 5 => rsx!{ Teams {key:"team-{team()}",team:team(),refresh} },
                 TACTICS_VIEW => rsx! { Tactics {} },
                 LABORATORY_VIEW => rsx! { super::matchup_lab::MatchupLab {
-                    key: "lab-{refresh}", teams: catalog.teams.clone(), busy
+                    key: "lab-{refresh}", leagues: catalog.leagues.clone(), teams: catalog.teams.clone(), busy
                 } },
                 _ => rsx!{ super::management::Management { refresh } },
             }

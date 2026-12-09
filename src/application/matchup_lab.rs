@@ -11,6 +11,8 @@ use super::viewing::Choice;
 
 pub(crate) struct Participant {
     pub name: String,
+    pub team_id: u16,
+    pub league_id: u16,
     player: Player,
 }
 
@@ -48,10 +50,16 @@ pub(crate) fn load(teams: &[Choice]) -> Result<Laboratory> {
                 player.info.full_name(),
                 player.info.uniform_number
             );
-            if player.defense_skills.pitcher.is_some() {
-                pitchers.push(Participant { name, player });
-            } else if player.offense_skills.batter.is_some() {
-                batters.push(Participant { name, player });
+            let participant = Participant {
+                name,
+                team_id: team.id,
+                league_id: team.league,
+                player,
+            };
+            if participant.player.defense_skills.pitcher.is_some() {
+                pitchers.push(participant);
+            } else if participant.player.offense_skills.batter.is_some() {
+                batters.push(participant);
             }
         }
     }
