@@ -135,6 +135,7 @@ fn reset_season(conn: &mut rusqlite::Connection, year: i32) -> Result<()> {
          DELETE FROM player_game_contact_state;
          DELETE FROM player_game_pitching_decision;",
     )?;
+    saberbb::repositories::game_repository::clear_batting_timing_references(&tx)?;
     saberbb::repositories::pitcher_workload::clear(&tx)?;
     saberbb::repositories::position_player_workload::clear(&tx)?;
     saberbb::repositories::player_injuries::clear(&tx)?;

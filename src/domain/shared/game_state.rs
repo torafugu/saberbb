@@ -1,3 +1,4 @@
+use super::batting_timing_or::{BattingTimingOrReference, TimingCorrection};
 use super::game::{BattingResult, Count, Inning, PitchResult, TB};
 use super::player::{
     BatterInfo, CatcherInfo, FielderInfo, PitcherInfo, Position, RL, RunningSkills,
@@ -8,7 +9,7 @@ use crate::domain::resolver::batting_resolver::{
     BattingFactor, CountStatus, SwingContactResult, SwingContactType, adapt_to_pitch_at_count,
     calculate_batted_ball_with_metrics, calculate_batting_factor, calculate_swing_execution_error,
     calculate_swing_decision, evaluate_swing_contact_at_pitch, pre_trial_exit_speed_ms,
-    select_swing_execution,
+    individual_swing_timing_rating, select_swing_execution, with_swing_timing_execution_compression,
 };
 use crate::domain::resolver::fielding_physics::{
     CatchType, FieldPlayPlayResult, FielderRiskTolerance, FieldingCatchDiagnostics,
@@ -677,6 +678,7 @@ pub struct GameState {
     pub(crate) catcher_blocking: bool,
     pub(crate) observe_pitch_timing: bool,
     pub(crate) pitch_timing_eye_compression: Option<PitchTimingEyeCompression>,
+    pub(crate) batting_timing_or_reference: Option<BattingTimingOrReference>,
     pub(crate) batter_pitch_adaptation: PitchAdaptationMode,
     batter_pitch_history: HashMap<(i64, i64), BatterPitchHistory>,
     pub away_manager:Option<super::batting_personnel::Manager>,
@@ -747,6 +749,7 @@ impl GameState {
             catcher_blocking: false,
             observe_pitch_timing: false,
             pitch_timing_eye_compression: None,
+            batting_timing_or_reference: None,
             batter_pitch_adaptation: PitchAdaptationMode::Off,
             batter_pitch_history: HashMap::new(),
             away_manager:game_schedule.away_team.manager.clone(),home_manager:game_schedule.home_team.manager.clone(),
@@ -1818,6 +1821,22 @@ impl GameState {
             pitch_familiarity,
             ..PitchTimingObservation::for_game(self.observe_pitch_timing)
         };
+        let timing_correction = self.batting_timing_or_reference.and_then(|reference| {
+            let timing = batter.swing_timing();
+            reference.select(
+                batter.batting_eye,
+                timing,
+                observation,
+                individual_swing_timing_rating(timing),
+            )
+        });
+        let observation = match timing_correction {
+            Some(TimingCorrection::Eye(eye)) => PitchTimingObservation {
+                batting_eye_override: Some(eye),
+                ..observation
+            },
+            _ => observation,
+        };
         // Fork before either timing draw to reuse the same observation-noise samples.
         let trial_timings = intent_aim_audit::replay_pitch_timing(|trial| {
             let mut rng = self.rng.fork().ok_or(GameError::PairedContactRng)?;
@@ -1988,25 +2007,36 @@ impl GameState {
                 intent,
                 hit_and_run,
             )?;
-            let (swing_contact, paired_swing) = self.evaluate_swing_contact(
-                &batter,
-                (&pitched_ball, &expected_ball),
-                (&pitch_displacement, &trial_timings),
-                &batting_factor,
-                intent,
-            )?;
+            let mut swing_batter = batter;
+            let mut evaluate = |batter: &BatterInfo| {
+                self.evaluate_swing_contact(
+                    batter,
+                    (&pitched_ball, &expected_ball),
+                    (&pitch_displacement, &trial_timings),
+                    &batting_factor,
+                    intent,
+                )
+            };
+            let (swing_contact, paired_swing) = if let Some(TimingCorrection::SwingTiming(timing)) =
+                timing_correction
+            {
+                swing_batter.swing_timing = Some(timing);
+                with_swing_timing_execution_compression(None, || evaluate(&swing_batter))?
+            } else {
+                evaluate(&swing_batter)?
+            };
             record_lift_swing(intent, swing_contact.adjusted_contact_type);
 
             if self.record_contact_states {
                 let mut contact_state = crate::domain::shared::contact_state::build_contact_state(
-                    decision_count_seq, &batter, &pitched_ball, &swing_contact,
+                    decision_count_seq, &swing_batter, &pitched_ball, &swing_contact,
                 );
                 if let Some(state)=contact_state.state.as_mut() {
                     state.intent_batter=Some(crate::domain::shared::contact_state::IntentBatterContext {batter_id,is_top:self.is_top()});
                     state.batting_selection=batting_selection.clone();
                 }
                 crate::domain::shared::swing_prediction::attach_prediction(
-                    &mut contact_state, &batter, &pitched_ball, &expected_ball,
+                    &mut contact_state, &swing_batter, &pitched_ball, &expected_ball,
                 );
                 crate::domain::shared::observation_update::attach_observed_intent_plans(
                     &mut contact_state, self.game_result.id, batting_intent_decision,

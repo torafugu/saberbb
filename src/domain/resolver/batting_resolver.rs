@@ -488,6 +488,12 @@ pub(crate) fn with_swing_timing_execution_compression<T>(
     run()
 }
 
+pub(crate) fn individual_swing_timing_rating(rating: f64) -> f64 {
+    SWING_TIMING_EXECUTION_COMPRESSION_SCALE
+        .get()
+        .map_or(rating, |scale| compress_centered_ability(rating, scale))
+}
+
 fn timing_execution_scale(rating: f64, compression_scale: Option<f64>) -> f64 {
     let rating = compression_scale.map_or(rating, |scale| compress_centered_ability(rating, scale));
     swing_execution_scale(rating)

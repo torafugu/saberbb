@@ -65,6 +65,7 @@ fn reset_game_data(conn: &rusqlite::Connection, year: i32) -> Result<()> {
         conn.execute(&format!("DELETE FROM {table}"), [])
             .with_context(|| format!("failed to delete {table} rows"))?;
     }
+    crate::repositories::game_repository::clear_batting_timing_references(conn)?;
     crate::repositories::pitcher_workload::clear(conn)?;
     crate::repositories::position_player_workload::clear(conn)?;
     crate::repositories::stat_cache::clear(conn)?;

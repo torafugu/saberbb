@@ -105,6 +105,12 @@ const BATTING: &[Field] = &[
         kind: OptionalNumber,
     },
     Field {
+        key: "batting_timing_or_correction",
+        ja: "選球眼・スイングタイミングの上位補正（OR）",
+        en: "Upper-tail batting-eye or swing-timing correction",
+        kind: Toggle,
+    },
+    Field {
         key: "swing_speed_bonus_ms",
         ja: "スイング速度の加算（m/s）",
         en: "Swing speed bonus (m/s)",
@@ -367,6 +373,7 @@ mod tests {
             batter_pitch_adaptation: PitchAdaptationMode::Familiarity,
             swing_timing_execution_compression_scale: Some(0.5),
             batting_eye_timing_compression_scale: Some(0.5),
+            batting_timing_or_correction: true,
             position_player_execution_fatigue: false,
             player_injuries: false,
             player_form: false,
