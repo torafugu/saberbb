@@ -327,7 +327,7 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     let saved = load_balance_settings()?;
     anyhow::ensure!(
         saved.batter_pitch_adaptation == PitchAdaptationMode::Both
-            && saved.swing_speed_cap_ms == 32.5
+            && saved.swing_speed_cap_ms == Some(32.5)
             && saved.pitch_execution_fatigue
             && saved.scheduled_game_seed == Some(u64::MAX)
             && h.html().contains("Settings saved."),
@@ -335,7 +335,20 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     );
     h.click("management-schedule").await?;
     h.click("management-balance").await?;
-    anyhow::ensure!(h.html().contains("18446744073709551615"), "balance settings did not reload");
+    anyhow::ensure!(
+        h.html().contains("18446744073709551615"),
+        "balance settings did not reload"
+    );
+    h.click("balance-reset-defaults").await?;
+    anyhow::ensure!(
+        load_balance_settings()? == saved,
+        "reset must stay in the draft until saved"
+    );
+    h.click("balance-save").await?;
+    anyhow::ensure!(
+        load_balance_settings()? == crate::config::SimulationConfig::default(),
+        "saved reset did not restore the complete default profile",
+    );
     h.save(output, "management-balance")?;
     save_balance_settings(&original)?;
     h.click("management-generate").await?;

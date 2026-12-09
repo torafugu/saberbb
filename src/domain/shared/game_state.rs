@@ -1,4 +1,4 @@
-use super::batting_timing_or::{BattingTimingOrReference, TimingCorrection};
+use super::batting_timing_or::{SeasonBattingReference, TimingCorrection};
 use super::game::{BattingResult, Count, Inning, PitchResult, TB};
 use super::player::{
     BatterInfo, CatcherInfo, FielderInfo, PitcherInfo, Position, RL, RunningSkills,
@@ -678,7 +678,7 @@ pub struct GameState {
     pub(crate) catcher_blocking: bool,
     pub(crate) observe_pitch_timing: bool,
     pub(crate) pitch_timing_eye_compression: Option<PitchTimingEyeCompression>,
-    pub(crate) batting_timing_or_reference: Option<BattingTimingOrReference>,
+    pub(crate) batting_timing_or_reference: Option<(SeasonBattingReference, [bool; 2])>,
     pub(crate) batter_pitch_adaptation: PitchAdaptationMode,
     batter_pitch_history: HashMap<(i64, i64), BatterPitchHistory>,
     pub away_manager:Option<super::batting_personnel::Manager>,
@@ -1821,15 +1821,18 @@ impl GameState {
             pitch_familiarity,
             ..PitchTimingObservation::for_game(self.observe_pitch_timing)
         };
-        let timing_correction = self.batting_timing_or_reference.and_then(|reference| {
-            let timing = batter.swing_timing();
-            reference.select(
-                batter.batting_eye,
-                timing,
-                observation,
-                individual_swing_timing_rating(timing),
-            )
-        });
+        let timing_correction = self
+            .batting_timing_or_reference
+            .and_then(|(reference, axes)| {
+                let timing = batter.swing_timing();
+                reference.select(
+                    batter.batting_eye,
+                    timing,
+                    observation,
+                    individual_swing_timing_rating(timing),
+                    axes,
+                )
+            });
         let observation = match timing_correction {
             Some(TimingCorrection::Eye(eye)) => PitchTimingObservation {
                 batting_eye_override: Some(eye),

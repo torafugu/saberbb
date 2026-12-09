@@ -1,3 +1,4 @@
+use crate::domain::game_service::GAME_BATTING_EYE_REDUCTION;
 use crate::domain::resolver::batting_resolver::{
     SCHEDULED_BAT_TRANSFER_SCALE, SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION,
     SCHEDULED_TIMING_BAT_CONTROL_RETENTION,
@@ -64,7 +65,11 @@ impl AppConfig {
         let settings = self
             .legacy_simulation
             .clone()
-            .map(toml::Value::try_into::<SimulationConfig>)
+            .map(|value| {
+                let mut settings: SimulationConfig = value.clone().try_into()?;
+                settings.preserve_legacy_defaults(|key| value.get(key).is_some());
+                Ok::<_, toml::de::Error>(settings)
+            })
             .transpose()
             .context("Reading legacy [simulation] settings from default-config.toml")?
             .unwrap_or_default();
@@ -96,12 +101,74 @@ pub fn save_language(language: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct BattingAttributeAdjustment {
+    pub cap: Option<f64>,
+    pub multiplier: f64,
+    pub offset: f64,
+    pub upper_correction: bool,
+}
+
+impl Default for BattingAttributeAdjustment {
+    fn default() -> Self {
+        Self {
+            cap: None,
+            multiplier: 1.0,
+            offset: 0.0,
+            upper_correction: false,
+        }
+    }
+}
+
+impl BattingAttributeAdjustment {
+    pub(crate) fn apply(self, raw: f64) -> f64 {
+        let rating = raw * self.multiplier + self.offset;
+        self.cap.map_or(rating, |cap| rating.min(cap))
+    }
+
+    pub(crate) fn apply_with_p80(self, raw: f64, p80: Option<f64>) -> f64 {
+        let rating = self.apply(raw);
+        if self.upper_correction
+            && let Some(p80) = p80
+        {
+            let threshold = self.apply(p80);
+            rating - 0.5 * (rating - threshold).max(0.0)
+        } else {
+            rating
+        }
+    }
+
+    fn validate(self, name: &str) -> anyhow::Result<()> {
+        ensure!(
+            self.cap.is_none_or(f64::is_finite),
+            "simulation.{name}.cap must be finite"
+        );
+        ensure!(
+            self.multiplier.is_finite() && self.multiplier >= 0.0,
+            "simulation.{name}.multiplier must be finite and nonnegative"
+        );
+        ensure!(
+            self.offset.is_finite(),
+            "simulation.{name}.offset must be finite"
+        );
+        Ok(())
+    }
+}
+
 /// Settings for scheduled game processing and analysis.
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct SimulationConfig {
     pub swing_speed_bonus_ms: f64,
-    pub swing_speed_cap_ms: f64,
+    pub swing_speed_cap_ms: Option<f64>,
+    pub swing_speed_multiplier: f64,
+    pub swing_speed_upper_correction: bool,
+    pub swing_power: BattingAttributeAdjustment,
+    pub batting_eye: BattingAttributeAdjustment,
+    pub swing_timing: BattingAttributeAdjustment,
+    pub bat_control: BattingAttributeAdjustment,
+    pub attack_angle: BattingAttributeAdjustment,
     // Accept the retired setting in existing TOML files and saved JSON.
     #[doc(hidden)]
     #[serde(
@@ -142,26 +209,43 @@ impl Default for SimulationConfig {
     fn default() -> Self {
         Self {
             swing_speed_bonus_ms: 0.0,
-            swing_speed_cap_ms: 34.0,
+            swing_speed_cap_ms: Some(34.0),
+            swing_speed_multiplier: 1.0,
+            swing_speed_upper_correction: false,
+            swing_power: BattingAttributeAdjustment::default(),
+            batting_eye: BattingAttributeAdjustment {
+                offset: -GAME_BATTING_EYE_REDUCTION,
+                upper_correction: true,
+                ..Default::default()
+            },
+            swing_timing: BattingAttributeAdjustment {
+                upper_correction: true,
+                ..Default::default()
+            },
+            bat_control: BattingAttributeAdjustment {
+                upper_correction: true,
+                ..Default::default()
+            },
+            attack_angle: BattingAttributeAdjustment::default(),
             ignored_collision_power_retention: (),
-            bat_transfer_scale: SCHEDULED_BAT_TRANSFER_SCALE,
+            bat_transfer_scale: 1.0,
             swing_execution: "mixture".into(),
-            swing_timing_execution_compression_scale: None,
+            swing_timing_execution_compression_scale: Some(0.5),
             observe_pitch_timing: true,
-            batting_eye_timing_compression_scale: None,
-            batting_timing_or_correction: false,
-            batter_pitch_adaptation: PitchAdaptationMode::Off,
-            bat_control_upper_spatial_retention: SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION,
-            bat_control_upper_timing_retention: SCHEDULED_TIMING_BAT_CONTROL_RETENTION,
+            batting_eye_timing_compression_scale: Some(0.5),
+            batting_timing_or_correction: true,
+            batter_pitch_adaptation: PitchAdaptationMode::Both,
+            bat_control_upper_spatial_retention: 0.60,
+            bat_control_upper_timing_retention: 0.60,
             catcher_blocking: true,
-            pitch_border_1_2: false,
+            pitch_border_1_2: true,
             pitch_third_base_risk_weight: 0.0,
             pitch_location_error_floor: 0.0,
             pitch_location_irreducible_error: 0.20,
             pitch_control_cap: None,
             pitch_control_above_cap_scale: 0.0,
             pitch_around_0_2_edge_scale: 1.0,
-            pitch_execution_fatigue: false,
+            pitch_execution_fatigue: true,
             position_player_execution_fatigue: true,
             player_injuries: true,
             player_form: true,
@@ -171,6 +255,80 @@ impl Default for SimulationConfig {
 }
 
 impl SimulationConfig {
+    // Older partial settings inherited the defaults of the version that saved them.
+    pub(crate) fn preserve_legacy_defaults(&mut self, has: impl Fn(&str) -> bool) {
+        if [
+            "swing_speed_multiplier",
+            "swing_speed_upper_correction",
+            "swing_power",
+            "batting_eye",
+            "swing_timing",
+            "bat_control",
+            "attack_angle",
+        ]
+        .into_iter()
+        .any(&has)
+        {
+            return;
+        }
+        if !has("swing_timing_execution_compression_scale") {
+            self.swing_timing_execution_compression_scale = None;
+        }
+        if !has("batting_eye_timing_compression_scale") {
+            self.batting_eye_timing_compression_scale = None;
+        }
+        if !has("batting_timing_or_correction") {
+            self.batting_timing_or_correction = false;
+        }
+        if !has("batter_pitch_adaptation") {
+            self.batter_pitch_adaptation = PitchAdaptationMode::Off;
+        }
+        if !has("bat_control_upper_spatial_retention") {
+            self.bat_control_upper_spatial_retention = SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION;
+        }
+        if !has("bat_control_upper_timing_retention") {
+            self.bat_control_upper_timing_retention = SCHEDULED_TIMING_BAT_CONTROL_RETENTION;
+        }
+        if !has("bat_transfer_scale") {
+            self.bat_transfer_scale = SCHEDULED_BAT_TRANSFER_SCALE;
+        }
+        if !has("pitch_border_1_2") {
+            self.pitch_border_1_2 = false;
+        }
+        if !has("pitch_execution_fatigue") {
+            self.pitch_execution_fatigue = false;
+        }
+    }
+
+    pub(crate) fn swing_speed_adjustment(&self) -> BattingAttributeAdjustment {
+        BattingAttributeAdjustment {
+            cap: self.swing_speed_cap_ms,
+            multiplier: self.swing_speed_multiplier,
+            offset: self.swing_speed_bonus_ms,
+            upper_correction: self.swing_speed_upper_correction,
+        }
+    }
+
+    pub(crate) fn uses_roster_batting_correction(&self) -> bool {
+        self.swing_speed_upper_correction
+            || self.swing_power.upper_correction
+            || self.attack_angle.upper_correction
+    }
+
+    pub(crate) fn timing_or_axes(&self) -> [bool; 2] {
+        [
+            self.batting_eye.upper_correction,
+            self.swing_timing.upper_correction,
+        ]
+    }
+
+    pub(crate) fn effective_swing_timing_compression(&self) -> Option<f64> {
+        self.swing_timing
+            .upper_correction
+            .then_some(self.swing_timing_execution_compression_scale)
+            .flatten()
+    }
+
     pub fn swing_execution_model(
         &self,
     ) -> anyhow::Result<crate::domain::resolver::batting_resolver::SwingExecutionModel> {
@@ -199,7 +357,11 @@ impl SimulationConfig {
             (0.0..=1.0).contains(&timing),
             "simulation.bat_control_upper_timing_retention must be between 0 and 1"
         );
-        Ok([spatial, timing])
+        Ok(if self.bat_control.upper_correction {
+            [spatial, timing]
+        } else {
+            [1.0; 2]
+        })
     }
 
     pub(crate) fn batting_eye_timing_compression_scale(&self) -> anyhow::Result<Option<f64>> {
@@ -208,7 +370,11 @@ impl SimulationConfig {
             scale.is_none_or(|scale| scale.is_finite() && scale > 0.0),
             "simulation.batting_eye_timing_compression_scale must be finite and positive"
         );
-        Ok(scale)
+        Ok(if self.batting_eye.upper_correction {
+            scale
+        } else {
+            None
+        })
     }
 
     pub(crate) fn validate_collision_settings(&self) -> anyhow::Result<()> {
@@ -225,13 +391,24 @@ impl SimulationConfig {
         self.batting_eye_timing_compression_scale()?;
         self.bat_control_correction_retentions()?;
         ensure!(
-            self.swing_speed_bonus_ms.is_finite() && self.swing_speed_bonus_ms >= 0.0,
-            "simulation.swing_speed_bonus_ms must be finite and nonnegative"
+            self.swing_speed_bonus_ms.is_finite(),
+            "simulation.swing_speed_bonus_ms must be finite"
         );
         ensure!(
-            self.swing_speed_cap_ms.is_finite() && self.swing_speed_cap_ms > 0.0,
+            self.swing_speed_cap_ms
+                .is_none_or(|cap| cap.is_finite() && cap > 0.0),
             "simulation.swing_speed_cap_ms must be finite and positive"
         );
+        for (name, adjustment) in [
+            ("swing_speed", self.swing_speed_adjustment()),
+            ("swing_power", self.swing_power),
+            ("batting_eye", self.batting_eye),
+            ("swing_timing", self.swing_timing),
+            ("bat_control", self.bat_control),
+            ("attack_angle", self.attack_angle),
+        ] {
+            adjustment.validate(name)?;
+        }
         for (name, value, max) in [
             (
                 "pitch_third_base_risk_weight",
@@ -365,10 +542,12 @@ mod tests {
             "batting_eye_timing_compression_scale = inf",
             "batting_eye_timing_compression_scale = nan",
             "catcher_blocking = 1",
-            "swing_speed_bonus_ms = -1.0",
             "swing_speed_bonus_ms = inf",
             "swing_speed_cap_ms = 0.0",
             "swing_speed_cap_ms = nan",
+            "swing_speed_multiplier = -0.1",
+            "swing_power = { multiplier = -0.1 }",
+            "attack_angle = { offset = inf }",
             "bat_transfer_scale = 0.0",
             "bat_transfer_scale = 1.01",
             "bat_transfer_scale = nan",

@@ -21,8 +21,11 @@ fn stored(conn: &Connection) -> Result<Option<SimulationConfig>> {
         )
         .optional()?;
     json.map(|json| {
-        let settings: SimulationConfig =
+        let value: serde_json::Value =
             serde_json::from_str(&json).context("Reading simulation settings from the database")?;
+        let mut settings: SimulationConfig = serde_json::from_value(value.clone())
+            .context("Reading simulation settings from the database")?;
+        settings.preserve_legacy_defaults(|key| value.get(key).is_some());
         settings.validate()?;
         Ok(settings)
     })
@@ -80,6 +83,25 @@ mod tests {
     use crate::domain::shared::batter_pitch_history::PitchAdaptationMode;
 
     #[test]
+    fn older_partial_settings_preserve_the_old_defaults_and_explicit_values() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO simulation_settings VALUES (1, ?1)",
+            [r#"{"catcher_blocking":false,"swing_speed_cap_ms":33.0,"batting_timing_or_correction":true}"#],
+        ).unwrap();
+        let settings = stored(&conn).unwrap().unwrap();
+        assert_eq!(settings.swing_speed_cap_ms, Some(33.0));
+        assert_eq!(settings.swing_timing_execution_compression_scale, None);
+        assert_eq!(settings.batting_eye_timing_compression_scale, None);
+        assert_eq!(settings.bat_transfer_scale, 0.98);
+        assert!(!settings.catcher_blocking);
+        assert!(settings.batting_timing_or_correction);
+        save(&conn, &settings).unwrap();
+        assert_eq!(stored(&conn).unwrap(), Some(settings));
+    }
+
+    #[test]
     fn saved_settings_are_local_to_one_database_and_validation_preserves_them() {
         let one = Connection::open_in_memory().unwrap();
         let two = Connection::open_in_memory().unwrap();
@@ -90,7 +112,7 @@ mod tests {
             ..Default::default()
         };
         save(&one, &settings).unwrap();
-        settings.swing_speed_cap_ms = 0.0;
+        settings.swing_speed_cap_ms = Some(0.0);
         assert!(save(&one, &settings).is_err());
         let saved = load_or_import(&one).unwrap();
         assert_eq!(saved.batter_pitch_adaptation, PitchAdaptationMode::Both);

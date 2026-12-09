@@ -1,5 +1,5 @@
 use crate::domain::game_service::GAME_BATTING_EYE_REDUCTION;
-use crate::domain::shared::batting_timing_or::{AbilityUpperTail, BattingTimingOrReference};
+use crate::domain::shared::batting_timing_or::{AbilityUpperTail, SeasonBattingReference};
 use crate::repositories::db::FromRow;
 use crate::domain::shared::injury::InjuryHistory;
 use crate::config::SimulationConfig;
@@ -55,7 +55,7 @@ pub trait GameScheduleReader {
     fn load_batting_timing_or_reference(
         &self,
         _season: u16,
-    ) -> Result<Option<BattingTimingOrReference>, AppError> {
+    ) -> Result<Option<SeasonBattingReference>, AppError> {
         Ok(None)
     }
 
@@ -177,7 +177,7 @@ pub struct ReplayPregame {
     pub position_fatigue: BTreeMap<i64, f64>,
     pub batting_form: BTreeMap<i64, f64>,
     pub pitching_stats: SeasonPitchingStats,
-    pub batting_timing_or_reference: Option<BattingTimingOrReference>,
+    pub batting_timing_or_reference: Option<SeasonBattingReference>,
 }
 
 const SEASON_BATTER_ROSTER_SQL: &str = "
@@ -206,25 +206,37 @@ pub fn clear_batting_timing_references(conn: &Connection) -> rusqlite::Result<()
 fn roster_batting_timing_reference(
     conn: &Connection,
     season: u16,
-) -> Result<Option<BattingTimingOrReference>, AppError> {
+) -> Result<Option<SeasonBattingReference>, AppError> {
     let mut statement = conn.prepare(&SEASON_BATTER_ROSTER_SQL.replace("{projection}", "b.*"))?;
     let mut rows = statement.query([season])?;
     let mut eyes = Vec::new();
     let mut timings = Vec::new();
+    let [mut speeds, mut powers, mut angles] = std::array::from_fn(|_| Vec::new());
     while let Some(row) = rows.next()? {
         let batter = BatterInfo::from_row(row)?;
         eyes.push(batter.batting_eye - GAME_BATTING_EYE_REDUCTION);
         timings.push(batter.swing_timing());
+        speeds.push(batter.swing_speed);
+        powers.push(batter.swing_power);
+        angles.push(batter.attack_angle);
     }
     Ok(AbilityUpperTail::from_roster(eyes)
         .zip(AbilityUpperTail::from_roster(timings))
-        .map(|(eye, timing)| BattingTimingOrReference { eye, timing }))
+        .map(|(eye, timing)| SeasonBattingReference {
+            eye,
+            timing,
+            speed_power_angle_p80: Some([speeds, powers, angles].map(|ratings| {
+                AbilityUpperTail::from_roster(ratings)
+                    .expect("nonempty roster")
+                    .p80
+            })),
+        }))
 }
 
 fn saved_batting_timing_reference(
     conn: &Connection,
     season: u16,
-) -> rusqlite::Result<Option<BattingTimingOrReference>> {
+) -> Result<Option<SeasonBattingReference>, AppError> {
     let table_exists: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table'
                         AND name='season_batting_timing_reference')",
@@ -235,26 +247,63 @@ fn saved_batting_timing_reference(
         return Ok(None);
     }
 
-    conn.query_row(
-        "SELECT eye_median, eye_p80, timing_median, timing_p80
-         FROM season_batting_timing_reference WHERE season = ?1",
-        [season],
-        |row| {
-            Ok(BattingTimingOrReference {
-                eye: AbilityUpperTail { median: row.get(0)?, p80: row.get(1)? },
-                timing: AbilityUpperTail { median: row.get(2)?, p80: row.get(3)? },
-            })
-        },
-    )
-    .optional()
+    let upper_p80 = if super::fielding_scoring::has_column(
+        conn,
+        "season_batting_timing_reference",
+        "speed_power_angle_p80",
+    )? {
+        "speed_power_angle_p80"
+    } else {
+        "NULL"
+    };
+    let (mut reference, json) = match conn
+        .query_row(
+            &format!(
+                "SELECT eye_median, eye_p80, timing_median, timing_p80, {upper_p80}
+             FROM season_batting_timing_reference WHERE season = ?1"
+            ),
+            [season],
+            |row| {
+                Ok((
+                    SeasonBattingReference {
+                        eye: AbilityUpperTail {
+                            median: row.get(0)?,
+                            p80: row.get(1)?,
+                        },
+                        timing: AbilityUpperTail {
+                            median: row.get(2)?,
+                            p80: row.get(3)?,
+                        },
+                        speed_power_angle_p80: None,
+                    },
+                    row.get::<_, Option<String>>(4)?,
+                ))
+            },
+        )
+        .optional()?
+    {
+        Some(row) => row,
+        None => return Ok(None),
+    };
+    if let Some(json) = json {
+        reference.speed_power_angle_p80 =
+            Some(serde_json::from_str(&json).map_err(anyhow::Error::from)?);
+    }
+    Ok(Some(reference))
 }
 
 fn batting_timing_reference(
     conn: &Connection,
     season: u16,
-) -> Result<Option<BattingTimingOrReference>, AppError> {
+) -> Result<Option<SeasonBattingReference>, AppError> {
     match saved_batting_timing_reference(conn, season)? {
-        Some(reference) => Ok(Some(reference)),
+        Some(mut reference) => {
+            if reference.speed_power_angle_p80.is_none() {
+                reference.speed_power_angle_p80 = roster_batting_timing_reference(conn, season)?
+                    .and_then(|roster| roster.speed_power_angle_p80);
+            }
+            Ok(Some(reference))
+        }
         None => roster_batting_timing_reference(conn, season),
     }
 }
@@ -318,9 +367,12 @@ impl SqlGameRepository {
             |row| row.get(0),
         )?;
         let mut references = BTreeMap::new();
-        if super::simulation_settings::read_for_replay(conn)?.batting_timing_or_correction {
-            for game in games.iter().filter(|game| matches!(game.game_type, GameType::Regular)) {
-                if let std::collections::btree_map::Entry::Vacant(entry) = references.entry(game.season) {
+        let settings = super::simulation_settings::read_for_replay(conn)?;
+        if settings.batting_timing_or_correction || settings.uses_roster_batting_correction() {
+            for game in games {
+                if let std::collections::btree_map::Entry::Vacant(entry) =
+                    references.entry(game.season)
+                {
                     entry.insert(batting_timing_reference(conn, game.season)?);
                 }
             }
@@ -525,11 +577,15 @@ impl GameScheduleReader for SqlGameRepository {
 
     fn freeze_batting_timing_or_reference(&self, season: u16) -> Result<(), AppError> {
         let mut conn = self.db_client.get_conn()?;
-        if saved_batting_timing_reference(&conn, season)?.is_some() {
+        let complete = |conn: &Connection| -> Result<bool, AppError> {
+            Ok(saved_batting_timing_reference(conn, season)?
+                .is_some_and(|reference| reference.speed_power_angle_p80.is_some()))
+        };
+        if complete(&conn)? {
             return Ok(());
         }
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if saved_batting_timing_reference(&tx, season)?.is_none()
+        if !complete(&tx)?
             && let Some(reference) = roster_batting_timing_reference(&tx, season)?
         {
             tx.execute_batch(
@@ -538,14 +594,36 @@ impl GameScheduleReader for SqlGameRepository {
                     eye_median REAL NOT NULL,
                     eye_p80 REAL NOT NULL,
                     timing_median REAL NOT NULL,
-                    timing_p80 REAL NOT NULL
+                    timing_p80 REAL NOT NULL,
+                    speed_power_angle_p80 TEXT
                 )",
             )?;
+            if !super::fielding_scoring::has_column(
+                &tx,
+                "season_batting_timing_reference",
+                "speed_power_angle_p80",
+            )? {
+                tx.execute_batch(
+                    "ALTER TABLE season_batting_timing_reference ADD COLUMN speed_power_angle_p80 TEXT",
+                )?;
+            }
+            let upper_p80 = serde_json::to_string(&reference.speed_power_angle_p80)
+                .map_err(anyhow::Error::from)?;
             tx.execute(
-                "INSERT INTO season_batting_timing_reference VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT (season) DO NOTHING",
-                params![season, reference.eye.median, reference.eye.p80,
-                        reference.timing.median, reference.timing.p80],
+                "INSERT INTO season_batting_timing_reference
+                    (season, eye_median, eye_p80, timing_median, timing_p80, speed_power_angle_p80)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (season) DO UPDATE
+                    SET speed_power_angle_p80 = excluded.speed_power_angle_p80
+                    WHERE season_batting_timing_reference.speed_power_angle_p80 IS NULL",
+                params![
+                    season,
+                    reference.eye.median,
+                    reference.eye.p80,
+                    reference.timing.median,
+                    reference.timing.p80,
+                    upper_p80
+                ],
             )?;
         }
         tx.commit()?;
@@ -555,7 +633,7 @@ impl GameScheduleReader for SqlGameRepository {
     fn load_batting_timing_or_reference(
         &self,
         season: u16,
-    ) -> Result<Option<BattingTimingOrReference>, AppError> {
+    ) -> Result<Option<SeasonBattingReference>, AppError> {
         let conn = self.db_client.get_conn()?;
         batting_timing_reference(&conn, season)
     }

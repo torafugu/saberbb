@@ -4,7 +4,7 @@ use crate::domain::shared::pitcher_fatigue::PICKOFF_PITCH_EQUIVALENTS;
 use super::shared::game_state::{
     GameProgress, GameState, InningProgress, with_scheduled_outfield_setup,
 };
-use crate::config::SimulationConfig;
+use crate::config::{BattingAttributeAdjustment, SimulationConfig};
 use crate::domain::random_provider::RealRng;
 use crate::domain::random_provider::RandomProvider;
 use crate::domain::resolver::batting_calibration::with_calibrated_batting;
@@ -15,10 +15,13 @@ use crate::domain::resolver::batting_resolver::{
 use crate::domain::resolver::fielding_resolver::with_scheduled_outfield_air_direction;
 use crate::domain::resolver::pitching_resolver::{PitchLocationSettings, PitchTimingEyeCompression};
 use crate::domain::seeded_diagnostic::derived_seed;
-use crate::domain::shared::batting_timing_or::BattingTimingOrReference;
+use crate::domain::shared::batting_timing_or::SeasonBattingReference;
 use crate::domain::shared::game::{GameResult, GameSchedule, GameType, TB};
 use crate::domain::shared::injury::{apply_availability, sample_game_injuries};
-use crate::domain::shared::{player::Position, player_form::apply_player_form};
+use crate::domain::shared::{
+    player::{BatterInfo, Position},
+    player_form::apply_player_form,
+};
 use crate::domain::shared::stats::SeasonPitchingStats;
 use crate::domain::strategy::pitcher_evaluation::PitcherAttributeWeights;
 use crate::domain::strategy::pitching_strategy::PitchAroundZeroTwoEdgeScale;
@@ -39,19 +42,35 @@ pub const GAME_SWING_SPEED_BONUS_MS: f64 = 2.0;
 pub const GAME_BATTING_EYE_REDUCTION: f64 = 0.25;
 const OPENING_LINEUP_SWING_SPEED_CAP_MS: f64 = 35.5;
 
-struct LiveSwingSpeed {
-    bonus_ms: f64,
-    cap_ms: Option<f64>,
+fn adjusted_batter(
+    mut batter: BatterInfo,
+    settings: &SimulationConfig,
+    speed: BattingAttributeAdjustment,
+    upper_p80: Option<[f64; 3]>,
+) -> BatterInfo {
+    let [speed_p80, power_p80, angle_p80] = upper_p80.map_or([None; 3], |values| values.map(Some));
+    let timing = batter.swing_timing();
+    batter.swing_speed = speed.apply_with_p80(batter.swing_speed, speed_p80).max(0.0);
+    batter.swing_power = settings
+        .swing_power
+        .apply_with_p80(batter.swing_power, power_p80);
+    batter.batting_eye = settings.batting_eye.apply(batter.batting_eye);
+    // Keep using the original timing fallback before applying the independent control adjustment.
+    batter.swing_timing = Some(settings.swing_timing.apply(timing));
+    batter.bat_control = settings.bat_control.apply(batter.bat_control);
+    batter.attack_angle = settings
+        .attack_angle
+        .apply_with_p80(batter.attack_angle, angle_p80)
+        .clamp(-90.0, 90.0);
+    batter
 }
 
-impl LiveSwingSpeed {
-    fn apply(&self, roster_speed_ms: f64) -> f64 {
-        let live_speed = roster_speed_ms + self.bonus_ms;
-        self.cap_ms.map_or(live_speed, |cap| live_speed.min(cap))
-    }
-}
-
-fn apply_live_batting_abilities(schedule: &mut GameSchedule, speed: &LiveSwingSpeed) {
+fn apply_live_batting_abilities(
+    schedule: &mut GameSchedule,
+    settings: &SimulationConfig,
+    speed: BattingAttributeAdjustment,
+    upper_p80: Option<[f64; 3]>,
+) {
     for player in schedule
         .away_team
         .players
@@ -59,8 +78,7 @@ fn apply_live_batting_abilities(schedule: &mut GameSchedule, speed: &LiveSwingSp
         .chain(&mut schedule.home_team.players)
     {
         if let Some(batter) = &mut player.offense_skills.batter {
-            batter.swing_speed = speed.apply(batter.swing_speed);
-            batter.batting_eye -= GAME_BATTING_EYE_REDUCTION;
+            *batter = adjusted_batter(*batter, settings, speed, upper_p80);
         }
     }
 }
@@ -87,12 +105,14 @@ pub struct ScheduledGameSimulation {
 impl ScheduledGameSimulation {
     pub fn new(settings: SimulationConfig) -> Result<Self> {
         let execution_model = settings.swing_execution_model()?;
-        settings.validate_collision_settings()?;
-        let pitch_timing_eye_compression = settings.batting_eye_timing_compression_scale()?
-            .map(|scale| PitchTimingEyeCompression {
-                scale,
-                rating_offset: -GAME_BATTING_EYE_REDUCTION,
-            });
+        settings.validate()?;
+        let pitch_timing_eye_compression =
+            settings
+                .batting_eye_timing_compression_scale()?
+                .map(|scale| PitchTimingEyeCompression {
+                    scale,
+                    rating_offset: settings.batting_eye.apply(0.0),
+                });
         let bat_control_correction_retentions = settings.bat_control_correction_retentions()?;
         let pitch_location_error_floor = settings.pitch_location_error_floor;
         let pitch_location_irreducible_error = settings.pitch_location_irreducible_error;
@@ -122,14 +142,22 @@ impl ScheduledGameSimulation {
     }
 
     pub fn live_swing_speed_ms(&self, roster_speed_ms: f64) -> f64 {
-        self.live_swing_speed().apply(roster_speed_ms)
+        self.settings
+            .swing_speed_adjustment()
+            .apply(roster_speed_ms)
+            .max(0.0)
     }
 
-    fn live_swing_speed(&self) -> LiveSwingSpeed {
-        LiveSwingSpeed {
-            bonus_ms: self.settings.swing_speed_bonus_ms,
-            cap_ms: Some(self.settings.swing_speed_cap_ms),
-        }
+    /// Apply the scheduled batting adjustments using the same roster reference as the game.
+    pub fn live_batter_abilities(&self, batter: BatterInfo, pregame: &ReplayPregame) -> BatterInfo {
+        adjusted_batter(
+            batter,
+            &self.settings,
+            self.settings.swing_speed_adjustment(),
+            pregame
+                .batting_timing_or_reference
+                .and_then(|reference| reference.speed_power_angle_p80),
+        )
     }
 
     /// Read the history before this game and simulate it without saving the result.
@@ -146,8 +174,9 @@ impl ScheduledGameSimulation {
             pitching_stats: repo.load_pitcher_season_stats(&schedule)?,
             position_fatigue: repo.load_position_player_fatigue(&schedule)?,
             batting_form: repo.load_recent_batting_form(&schedule)?,
-            batting_timing_or_reference: if self.settings.batting_timing_or_correction
-                && matches!(schedule.game_type, GameType::Regular)
+            batting_timing_or_reference: if self.settings.uses_roster_batting_correction()
+                || (self.settings.batting_timing_or_correction
+                    && matches!(schedule.game_type, GameType::Regular))
             {
                 repo.load_batting_timing_or_reference(schedule.season)?
             } else {
@@ -215,18 +244,32 @@ impl ScheduledGameSimulation {
     ) -> Result<GameResult> {
         let settings = &self.settings;
         let mut lineup_source = schedule.clone();
+        let speed = settings.swing_speed_adjustment();
+        let roster = pregame.batting_timing_or_reference;
+        let upper_p80 = roster.and_then(|reference| reference.speed_power_angle_p80);
         apply_live_batting_abilities(
             &mut lineup_source,
-            &LiveSwingSpeed {
-                bonus_ms: settings.swing_speed_bonus_ms,
-                cap_ms: Some(OPENING_LINEUP_SWING_SPEED_CAP_MS),
+            settings,
+            BattingAttributeAdjustment {
+                cap: Some(OPENING_LINEUP_SWING_SPEED_CAP_MS),
+                ..speed
             },
+            upper_p80,
         );
-        apply_live_batting_abilities(&mut schedule, &self.live_swing_speed());
-        let timing_reference = (settings.batting_timing_or_correction
-            && matches!(schedule.game_type, GameType::Regular))
-        .then_some(pregame.batting_timing_or_reference)
-        .flatten();
+        apply_live_batting_abilities(&mut schedule, settings, speed, upper_p80);
+        let timing_reference = roster
+            .filter(|_| {
+                settings.batting_timing_or_correction
+                    && matches!(schedule.game_type, GameType::Regular)
+            })
+            .map(|mut reference| {
+                // The existing snapshot already includes the original eye offset.
+                let mut eye = settings.batting_eye;
+                eye.offset += GAME_BATTING_EYE_REDUCTION * eye.multiplier;
+                reference.eye = reference.eye.adjusted(eye);
+                reference.timing = reference.timing.adjusted(settings.swing_timing);
+                (reference, settings.timing_or_axes())
+            });
         let simulate = || {
             simulate_staffed_game(
                 schedule,
@@ -241,7 +284,7 @@ impl ScheduledGameSimulation {
                 record_contact_states,
                 Some(&lineup_source),
                 self.execution_model,
-                settings.swing_timing_execution_compression_scale,
+                settings.effective_swing_timing_compression(),
                 self.pitch_location_settings,
                 settings.pitch_execution_fatigue,
                 settings.position_player_execution_fatigue,
@@ -310,8 +353,12 @@ impl<R: GameRoundRepository> GameService<R> {
             .context(t!("error", "function" => "load_game_schedules_to_process"))?;
 
         // Capture the opening roster even if the correction is enabled later in the season.
-        let regular_seasons: BTreeSet<_> = game_schedules.iter()
-            .filter(|game| matches!(game.game_type, GameType::Regular))
+        let regular_seasons: BTreeSet<_> = game_schedules
+            .iter()
+            .filter(|game| {
+                settings.uses_roster_batting_correction()
+                    || matches!(game.game_type, GameType::Regular)
+            })
             .map(|game| game.season)
             .collect();
         for season in regular_seasons {
@@ -438,7 +485,7 @@ pub fn simulate_game_with_pregame(
         record_contact_states,
         lineup_source,
         settings.swing_execution_model()?,
-        settings.swing_timing_execution_compression_scale,
+        settings.effective_swing_timing_compression(),
         PitchLocationSettings::default(),
         false,
         settings.position_player_execution_fatigue,
@@ -473,7 +520,7 @@ fn simulate_staffed_game(
     catcher_blocking: bool,
     observe_pitch_timing: bool,
     pitch_timing_eye_compression: Option<PitchTimingEyeCompression>,
-    batting_timing_or_reference: Option<BattingTimingOrReference>,
+    batting_timing_or_reference: Option<(SeasonBattingReference, [bool; 2])>,
     batter_pitch_adaptation: PitchAdaptationMode,
     bat_control_correction_retentions: [f64; 2],
 ) -> Result<GameResult> {
@@ -1089,20 +1136,41 @@ mod tests {
     }
 
     #[test]
-    fn live_swing_speed_cap_applies_after_the_bonus() {
-        let settings = LiveSwingSpeed {
-            bonus_ms: 2.0,
-            cap_ms: Some(35.5),
+    fn live_batting_attributes_apply_multiplier_offset_cap_and_upper_tail() {
+        let adjustment = BattingAttributeAdjustment {
+            offset: 2.0,
+            multiplier: 2.0,
+            cap: Some(36.0),
+            upper_correction: true,
         };
-        assert_eq!(settings.apply(32.0), 34.0);
-        assert_eq!(settings.apply(34.0), 35.5);
+        let mut batter = player(2).batter().unwrap();
+        batter.swing_speed = 18.0;
+        batter.batting_eye = 0.25;
+        batter.swing_timing = None;
+        let raw_control = batter.bat_control;
+        let settings = SimulationConfig {
+            bat_control: BattingAttributeAdjustment {
+                offset: 0.5,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let adjusted = adjusted_batter(batter, &settings, adjustment, Some([15.0, 0.0, 0.0]));
+        assert_eq!(adjusted.swing_speed, 34.0);
+        assert_eq!(adjusted.batting_eye, 0.0);
+        assert_eq!(adjusted.bat_control, raw_control + 0.5);
+        assert_eq!(adjusted.swing_timing(), raw_control);
         assert_eq!(
-            LiveSwingSpeed {
-                bonus_ms: 2.0,
-                cap_ms: None
-            }
-            .apply(34.0),
+            adjusted_batter(batter, &settings, adjustment, None).swing_speed,
             36.0
+        );
+        let uncapped = BattingAttributeAdjustment {
+            cap: None,
+            ..adjustment
+        };
+        assert_eq!(
+            adjusted_batter(batter, &settings, uncapped, None).swing_speed,
+            38.0
         );
     }
 
@@ -1179,7 +1247,7 @@ mod tests {
         let replay = |spatial, timing| {
             with_bat_control_correction_axes_trial(spatial, timing, || run(&simulation))
         };
-        assert_eq!(live, replay(0.75, 0.75));
+        assert_eq!(live, replay(0.60, 0.60));
         for (spatial, timing) in [(0.75, 1.0), (1.0, 0.75), (1.0, 1.0)] {
             let custom = ScheduledGameSimulation::new(SimulationConfig {
                 bat_control_upper_spatial_retention: spatial,
