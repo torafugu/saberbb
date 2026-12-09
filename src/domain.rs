@@ -1,4 +1,6 @@
 pub mod game_service;
+#[cfg(feature = "gui")]
+pub(crate) mod matchup_lab;
 pub mod seeded_diagnostic;
 pub mod diagnostic_batting_config;
 pub mod holdout_schedule;

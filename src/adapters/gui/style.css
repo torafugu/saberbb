@@ -33,3 +33,12 @@
 .tactics-table .tactics-weight { text-align: right; }
 .balance-group{width:100%;min-width:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:8px 20px;border:1px solid #dde5e1;border-radius:6px;padding:12px 16px;margin:0 0 18px}.balance-group legend{font-weight:700;padding:0 6px}.balance-group label{display:block}.balance-group .diagnostics-option{align-self:center;margin-bottom:0}.balance-settings .toolbar{margin-bottom:0}
 .balance-batting{display:block}.balance-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:8px 16px}.balance-batting>.balance-fields{grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr))}.balance-attributes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,480px),1fr));gap:12px}.balance-attribute{min-width:0;border:1px solid #dde5e1;border-radius:6px;padding:8px 12px;margin:0}.balance-attribute-help{margin:8px 0 12px}.balance-attribute summary{cursor:pointer;margin-top:6px}.balance-attribute details .balance-fields{margin-top:8px}
+
+.lab-settings { margin-bottom: 16px; }
+.lab-settings > p { margin: 0 0 16px; }
+.lab-matchup-fields select, .lab-matchup-fields input { width: 100%; }
+.lab-balance { width: 100%; margin-bottom: 16px; }
+.lab-balance summary { font-weight: 700; cursor: pointer; }
+.lab-results .table-scroll { max-height: none; }
+.lab-results tbody th { position: static; background: transparent; color: inherit; }
+.lab-results td { font-variant-numeric: tabular-nums; }

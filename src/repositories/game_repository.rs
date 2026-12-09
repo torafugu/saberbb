@@ -1,4 +1,3 @@
-use crate::domain::game_service::GAME_BATTING_EYE_REDUCTION;
 use crate::domain::shared::batting_timing_or::{AbilityUpperTail, SeasonBattingReference};
 use crate::repositories::db::FromRow;
 use crate::domain::shared::injury::InjuryHistory;
@@ -209,28 +208,11 @@ fn roster_batting_timing_reference(
 ) -> Result<Option<SeasonBattingReference>, AppError> {
     let mut statement = conn.prepare(&SEASON_BATTER_ROSTER_SQL.replace("{projection}", "b.*"))?;
     let mut rows = statement.query([season])?;
-    let mut eyes = Vec::new();
-    let mut timings = Vec::new();
-    let [mut speeds, mut powers, mut angles] = std::array::from_fn(|_| Vec::new());
+    let mut batters = Vec::new();
     while let Some(row) = rows.next()? {
-        let batter = BatterInfo::from_row(row)?;
-        eyes.push(batter.batting_eye - GAME_BATTING_EYE_REDUCTION);
-        timings.push(batter.swing_timing());
-        speeds.push(batter.swing_speed);
-        powers.push(batter.swing_power);
-        angles.push(batter.attack_angle);
+        batters.push(BatterInfo::from_row(row)?);
     }
-    Ok(AbilityUpperTail::from_roster(eyes)
-        .zip(AbilityUpperTail::from_roster(timings))
-        .map(|(eye, timing)| SeasonBattingReference {
-            eye,
-            timing,
-            speed_power_angle_p80: Some([speeds, powers, angles].map(|ratings| {
-                AbilityUpperTail::from_roster(ratings)
-                    .expect("nonempty roster")
-                    .p80
-            })),
-        }))
+    Ok(SeasonBattingReference::from_batters(batters))
 }
 
 fn saved_batting_timing_reference(

@@ -50,6 +50,31 @@ pub(super) enum TimingCorrection {
 }
 
 impl SeasonBattingReference {
+    pub(crate) fn from_batters(
+        batters: impl IntoIterator<Item = super::player::BatterInfo>,
+    ) -> Option<Self> {
+        use crate::domain::game_service::GAME_BATTING_EYE_REDUCTION;
+
+        let [mut eyes, mut timings, mut speeds, mut powers, mut angles] =
+            std::array::from_fn(|_| Vec::new());
+        for batter in batters {
+            eyes.push(batter.batting_eye - GAME_BATTING_EYE_REDUCTION);
+            timings.push(batter.swing_timing());
+            speeds.push(batter.swing_speed);
+            powers.push(batter.swing_power);
+            angles.push(batter.attack_angle);
+        }
+        Some(Self {
+            eye: AbilityUpperTail::from_roster(eyes)?,
+            timing: AbilityUpperTail::from_roster(timings)?,
+            speed_power_angle_p80: Some([speeds, powers, angles].map(|ratings| {
+                AbilityUpperTail::from_roster(ratings)
+                    .expect("nonempty roster")
+                    .p80
+            })),
+        })
+    }
+
     pub(super) fn select(
         self,
         eye: f64,
