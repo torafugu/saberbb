@@ -1,4 +1,5 @@
 mod pitch_sequence;
+mod lineup;
 use super::locale::{tr,bilingual};
 use dioxus::prelude::*;
 use std::sync::Arc;
@@ -153,8 +154,8 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
         }
         p {class:"muted",{bilingual(format!("{}回{} · プレー {} / {} · {} 攻撃",c.inning_seq,half,current+1,max+1,c.current_batting_team_name()),format!("{} {} · Play {} / {} · {} batting",half,c.inning_seq,current+1,max+1,c.current_batting_team_name()))}}
         DataTable {data:current_board,interactive:false,show_heading:false}
-        div {class:"split",
-            section {class:"panel",div {class:"card-body",
+        div {class:"replay-layout", div {class:"replay-grid",
+            section {class:"replay-summary",
                 if let Some(play) = pickoff {
                     if let Some(runner) = &play.target_runner {
                         h3 { "{pitcher} → {runner.full_name()}" }
@@ -176,10 +177,12 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
                         p {class:"muted", {tr("ウエスト")}}
                     }
                 }
-                {pitch_sequence::render(&game.0, &c)}
                 if let Some(b)=batting {if b.ball.launch_speed>0.0 {p {class:"muted",{bilingual(format!("打球速度 {:.1} km/h / 打球角度 {:.1}°",b.ball.launch_speed*3.6,b.ball.launch_angle),format!("Exit velocity {:.1} km/h / Launch angle {:.1}°",b.ball.launch_speed*3.6,b.ball.launch_angle))}}}}
-            }}
-            section {class:"panel",div {class:"card-body",h3 {{tr("走者状況")}}
+            }
+            {pitch_sequence::render(&game.0, &c)}
+            {lineup::render(&game.0.away_team, &game.0.player_entries, c.count_seq, batting.map(|b| b.batter.id), false)}
+            {lineup::render(&game.0.home_team, &game.0.player_entries, c.count_seq, batting.map(|b| b.batter.id), true)}
+            section {class:"replay-runners",h3 {{tr("走者状況")}}
                 ReplayField {game: game.clone(), runners}
                 for steal in c.current_steal_views() {
                     p { key: "{steal.seq}",

@@ -1,0 +1,44 @@
+use super::{bilingual, tr};
+use crate::domain::shared::{game_stats::PlayerGameEntryView, team::Team};
+use dioxus::prelude::*;
+
+pub(super) fn render(
+    team: &Team,
+    entries: &[PlayerGameEntryView],
+    count_seq: u16,
+    batter: Option<i64>,
+    home: bool,
+) -> Element {
+    let mut active: Vec<_> = entries
+        .iter()
+        .filter(|e| {
+            e.team_id == team.id && (e.start_count_seq..=e.end_count_seq).contains(&count_seq)
+        })
+        .collect();
+    // A pitcher outside the batting order follows the nine hitters in DH games.
+    active.sort_by_key(|e| (e.batting_order == 0, e.batting_order));
+    let side = if home {
+        bilingual("後攻".into(), "Home".into())
+    } else {
+        bilingual("先攻".into(), "Away".into())
+    };
+    rsx! {
+        section {class:if home {"replay-lineup lineup-home"} else {"replay-lineup lineup-away"},
+            h3 {small {"{side}"} "{team.name}"}
+            table { aria_label:format!("{side} · {}", team.name),
+                thead {tr {
+                    th {scope:"col",{bilingual("順".into(),"No.".into())}}
+                    th {scope:"col",{bilingual("守".into(),"Pos.".into())}}
+                    th {scope:"col",{tr("選手")}}
+                }}
+                tbody {for entry in active {
+                    tr {key:"{entry.player.id}", class:if Some(entry.player.id)==batter {"at-bat"} else {""},
+                        td {if entry.batting_order>0 {"{entry.batting_order}"} else {"—"}}
+                        td {"{entry.position}"}
+                        td {"{entry.player.full_name()}"}
+                    }
+                }}
+            }
+        }
+    }
+}
