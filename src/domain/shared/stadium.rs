@@ -159,7 +159,7 @@ impl Stadium {
 
     /// Draw the playing surface and highlight each occupied base in first-to-third order.
     pub fn replay_svg(&self, occupied: [bool; 3]) -> Document {
-        field_svg(self, occupied, false)
+        field_svg(self, Some(occupied))
     }
 
     pub fn fence_distance_at_angle(&self, angle: f64) -> Result<f64, GameError> {
@@ -208,10 +208,12 @@ pub fn draw(document: Document) {
 }
 
 pub fn generate_svg() -> Document {
-    field_svg(&Stadium::default(), [false; 3], true)
+    field_svg(&Stadium::default(), None)
 }
 
-fn field_svg(stadium: &Stadium, occupied: [bool; 3], show_fielders: bool) -> Document {
+fn field_svg(stadium: &Stadium, replay_occupancy: Option<[bool; 3]>) -> Document {
+    const FENCE_STROKE_WIDTH: f64 = 7.0;
+    let occupied = replay_occupancy.unwrap_or_default();
     let width: f64 = 900.0;
     let height: f64 = 820.0;
     let home_x = width / 2.0;
@@ -223,13 +225,26 @@ fn field_svg(stadium: &Stadium, occupied: [bool; 3], show_fielders: bool) -> Doc
         .min((height - home_y - 20.0) / bounds.y0.abs());
     let to_svg =
         Affine::translate(Vec2::new(home_x, home_y)) * Affine::scale_non_uniform(scale, -scale);
-    let fence = (to_svg * &stadium.fence_line).to_svg();
+    let fence_path = to_svg * &stadium.fence_line;
+    let fence = fence_path.to_svg();
+    let (x, y, svg_width, svg_height) = if replay_occupancy.is_some() {
+        // Allow half the fence stroke and half a unit for anti-aliasing.
+        let padding = (FENCE_STROKE_WIDTH + 1.0) / 2.0;
+        let bounds = fence_path.bounding_box();
+        (
+            bounds.x0 - padding,
+            bounds.y0 - padding,
+            bounds.width() + padding * 2.0,
+            bounds.height() + padding * 2.0,
+        )
+    } else {
+        (0.0, 0.0, width, height)
+    };
 
     let mut document = Document::new()
-        .set("width", width)
-        .set("height", height)
-        .set("viewBox", format!("0 0 {} {}", width, height))
-        .set("style", "background: #333");
+        .set("width", svg_width)
+        .set("height", svg_height)
+        .set("viewBox", (x, y, svg_width, svg_height));
 
     let px = |value: f64| value * scale;
 
@@ -243,15 +258,14 @@ fn field_svg(stadium: &Stadium, occupied: [bool; 3], show_fielders: bool) -> Doc
     let p3b_x = home_x - offset;
     let p3b_y = home_y - offset;
 
-    // Stands (outermost area)
-    document = document.add(
-        Rectangle::new()
-            .set("x", 0)
-            .set("y", 0)
-            .set("width", width)
-            .set("height", height)
-            .set("fill", "#555555"),
-    );
+    if replay_occupancy.is_none() {
+        document = document.add(
+            Rectangle::new()
+                .set("width", width)
+                .set("height", height)
+                .set("fill", "#555555"),
+        );
+    }
 
     // Use the same fence path as the simulation. Clip the fair territory to it
     // so the foul lines and outfield grass follow the recorded park geometry.
@@ -299,7 +313,7 @@ fn field_svg(stadium: &Stadium, occupied: [bool; 3], show_fielders: bool) -> Doc
             .set("d", fence)
             .set("fill", "none")
             .set("stroke", "#f8f8f8")
-            .set("stroke-width", 7)
+            .set("stroke-width", FENCE_STROKE_WIDTH)
             .set("stroke-linejoin", "round"),
     );
 
@@ -421,7 +435,7 @@ fn field_svg(stadium: &Stadium, occupied: [bool; 3], show_fielders: bool) -> Doc
             .set("stroke", "none"),
     );
 
-    if show_fielders {
+    if replay_occupancy.is_none() {
         // Players (polar coordinates)
         let players = vec![
             ("P", PolarPosition::new(MOUND_DISTANCE, 0.0)),
@@ -603,6 +617,21 @@ mod tests {
                 .find(|element| element.contains(&attribute))
                 .unwrap()
         };
+        let view_box = svg
+            .split_once(r#"viewBox=""#)
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        let bounds: Vec<f64> = view_box
+            .split_ascii_whitespace()
+            .map(|value| value.parse().unwrap())
+            .collect();
+        assert!(bounds[0] > 0.0 && bounds[1] > 0.0);
+        assert!(bounds[2] < 900.0 && bounds[3] < 820.0);
+        assert!(!svg.contains("#555555"));
+        assert!(generate_svg().to_string().contains("#555555"));
         assert!(element("fence").starts_with("path "));
         let default_svg = Stadium::default()
             .replay_svg([true, false, true])
