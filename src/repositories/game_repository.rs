@@ -936,7 +936,7 @@ impl GamePlayByPlayReader for SqlGameRepository {
         game_id: u32,
     ) -> Result<Vec<PlayerGameBattingView>, AppError> {
         info!("load_batting_result_histories() started");
-        let query = "SELECT pgb.*,
+        let query = "SELECT pgb.*, skills.batting_side,
                 bi.first_name AS batter_first_name,
                 bi.last_name AS batter_last_name,
                 bi.age AS batter_age,
@@ -944,6 +944,7 @@ impl GamePlayByPlayReader for SqlGameRepository {
             FROM player_game_batting pgb
             LEFT JOIN 
                 player_info bi ON pgb.batter_id = bi.id
+            LEFT JOIN batter_info skills ON skills.player_id = pgb.batter_id
             WHERE pgb.game_id = ?1";
         self.db_client
             .query_rows::<PlayerGameBattingView>(query, params![game_id])

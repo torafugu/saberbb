@@ -908,6 +908,7 @@ impl FromRow for PlayerGameBattingView {
             .map(|(distance, angle)| PolarPosition::new(distance, angle));
 
         let batting_result_view = PlayerGameBattingView {
+            batting_side: row.get("batting_side")?,
             catcher_passed_ball: match row.as_ref().column_index("catcher_passed_ball") {
                 Ok(index) => row.get::<_, Option<bool>>(index)?.unwrap_or(false),
                 Err(rusqlite::Error::InvalidColumnName(_)) => false,
