@@ -71,6 +71,7 @@ pub(super) fn render(game: &GameDetail, cursor: &GameCursor) -> Element {
     }
     let label = tr("投球コース（捕手視点）");
     rsx! {
+        figure {class:"replay-zone",
         svg {class:"pitch-zone", view_box:"{left} {top} {right-left} {bottom-top}",role:"img","aria-label":"{label}",
             // Catcher's mask, chest protector, bent legs and mitt.
             g {fill:"#dae4e0",stroke:"#aabbb4",stroke_width:"3",stroke_linejoin:"round",
@@ -99,8 +100,9 @@ pub(super) fn render(game: &GameDetail, cursor: &GameCursor) -> Element {
                 }
             }
         }
-        p {class:"muted","{label}"}
-        div {class:"table-scroll",table { aria_label: bilingual("配球履歴".into(),"Pitch sequence".into()),
+        figcaption {class:"muted","{label}"}
+        }
+        div {class:"replay-history table-scroll",table { aria_label: bilingual("配球履歴".into(),"Pitch sequence".into()),
             thead {tr {for label in [bilingual("球順".into(),"No.".into()),bilingual("球種".into(),"Pitch".into()),bilingual("球速".into(),"Speed".into()), bilingual("結果".into(),"Result".into())] {th {scope:"col","{label}"}}}}
             tbody {for (i,(b,p)) in pitches.iter().enumerate() {
                 tr {key:"{b.count_seq}",td {"{i+1}"} td {"{p.pitch_type}"} td {"{p.speed*3.6:.1} km/h"} td {{pitch_result(b,p.actual_location.x,p.actual_location.y)}}}
