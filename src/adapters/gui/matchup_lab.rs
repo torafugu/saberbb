@@ -81,6 +81,8 @@ fn LaboratoryForm(data: Laboratory, busy: bool) -> Element {
         .filter(|(key, value)| inputs.draft.get(*key) != Some(*value))
         .count();
     let disabled = running() || busy;
+    let appearances_id = "lab-appearances";
+    let run_id = "lab-run";
     let outcome_ref = outcome.read();
     let result = outcome_ref
         .as_ref()
@@ -111,8 +113,8 @@ fn LaboratoryForm(data: Laboratory, busy: bool) -> Element {
                     onselect: move |value| batter.set(value),
                 }
                 div {
-                    label { r#for: "lab-appearances", {label("打席数（各条件）", "Plate appearances per arm")} }
-                    input { id: "lab-appearances", r#type: "number", min: "1", max: "{MAX_APPEARANCES}",
+                    label { r#for: appearances_id, {label("打席数（各条件）", "Plate appearances per arm")} }
+                    input { id: appearances_id, r#type: "number", min: "1", max: "{MAX_APPEARANCES}",
                         step: "1", value: appearances(), oninput: move |e| appearances.set(e.value()) }
                 }
                 div {
@@ -133,7 +135,7 @@ fn LaboratoryForm(data: Laboratory, busy: bool) -> Element {
                 }
             }
             div { class: "toolbar",
-                button { id: "lab-run", class: "primary", disabled,
+                button { id: run_id, class: "primary", disabled,
                     onclick: move |_| {
                         let data = data.clone();
                         let inputs = inputs.clone();
