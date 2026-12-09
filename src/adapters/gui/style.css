@@ -72,11 +72,10 @@
 }
 .replay-zone { grid-area: zone; margin: 0; }
 .replay-zone .pitch-zone { display: block; height: auto; aspect-ratio: 1.25; }
-.replay-zone figcaption { text-align: center; padding: 4px; }
 .replay-history { grid-area: history; }
 .lineup-away { grid-area: away; }
 .lineup-home { grid-area: home; }
-.replay-runners { grid-area: runners; width: 100%; max-width: 190px; padding: 8px; }
+.replay-runners { grid-area: runners; padding: 8px; }
 .replay-runners p { margin: 4px 0; }
 .replay-lineup, .replay-history, .replay-runners { background: white; border: 1px solid #dde5e1; border-radius: 7px; }
 .replay-lineup h3 { padding: 8px; overflow-wrap: anywhere; }
