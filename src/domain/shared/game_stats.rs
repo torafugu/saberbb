@@ -32,6 +32,8 @@ impl PlayerGameEntryView {
 
 #[derive(Clone, Serialize, Deserialize, Debug, Validate)]
 pub struct PlayerGameBattingView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batting_side: Option<super::player::RL>,
     #[serde(default)]
     pub catcher_passed_ball: bool,
     pub count_seq: u16,

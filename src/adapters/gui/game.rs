@@ -1,3 +1,4 @@
+mod pitch_sequence;
 use super::locale::{tr,bilingual};
 use dioxus::prelude::*;
 use std::sync::Arc;
@@ -171,12 +172,11 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
                     p {class:"muted", {tr("ヒットエンドラン")}}
                 }
                 if let Some(p)=pitching {
-                    p {"{p.ball.pitch_type:?} · {p.ball.speed*3.6:.1} km/h"}
                     if p.ball.aim_zone.is_pitchout() {
                         p {class:"muted", {tr("ウエスト")}}
                     }
-                    PitchZone {x:p.ball.actual_location.x,y:p.ball.actual_location.y}
                 }
+                {pitch_sequence::render(&game.0, &c)}
                 if let Some(b)=batting {if b.ball.launch_speed>0.0 {p {class:"muted",{bilingual(format!("打球速度 {:.1} km/h / 打球角度 {:.1}°",b.ball.launch_speed*3.6,b.ball.launch_angle),format!("Exit velocity {:.1} km/h / Launch angle {:.1}°",b.ball.launch_speed*3.6,b.ball.launch_angle))}}}}
             }}
             section {class:"panel",div {class:"card-body",h3 {{tr("走者状況")}}
@@ -219,21 +219,5 @@ fn ReplayField(game: SharedGame, runners: [bool; 3]) -> Element {
         div { class: "field", role: "img", aria_label: accessibility_label,
             dangerous_inner_html: drawing,
         }
-    }
-}
-
-#[component]
-fn PitchZone(x:f64,y:f64)->Element {
-    let extent=x.abs().max(y.abs()).max(2.0)+0.4;
-    rsx!{
-        svg {class:"pitch-zone",view_box:"{-extent} {-extent} {extent*2.0} {extent*2.0}",role:"img","aria-label":tr("投球コース（捕手視点）"),
-            rect {x:"-1",y:"-1",width:"2",height:"2",fill:"#e0efe5",stroke:"#406a5d",stroke_width:"0.025"}
-            for offset in [-1.0/3.0,1.0/3.0]{
-                line {x1:"{offset}",y1:"-1",x2:"{offset}",y2:"1",stroke:"#a9c8ba",stroke_width:"0.015"}
-                line {x1:"-1",y1:"{offset}",x2:"1",y2:"{offset}",stroke:"#a9c8ba",stroke_width:"0.015"}
-            }
-            circle {cx:"{x}",cy:"{-y}",r:"0.11",fill:"#d6553e",stroke:"white",stroke_width:"0.03"}
-        }
-        p {class:"muted",{bilingual(format!("捕手視点 / コース X {x:.2}, Y {y:.2}"),format!("Catcher view / Location X {x:.2}, Y {y:.2}"))}}
     }
 }
