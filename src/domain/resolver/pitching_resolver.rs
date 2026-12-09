@@ -57,6 +57,12 @@ thread_local! {
 }
 
 impl PitchTimingObservation {
+    pub(crate) fn position_sigma(self, batting_eye: f64) -> f64 {
+        let eye = self.batting_eye_override.unwrap_or(batting_eye);
+        (pitch_timing_observation_sigma_m(eye) * (1.0 - self.pitch_familiarity))
+            .max(self.position_noise_floor_m)
+    }
+
     pub(crate) fn for_game(enabled: bool) -> Self {
         Self {
             enabled,

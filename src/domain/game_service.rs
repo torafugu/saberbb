@@ -15,6 +15,7 @@ use crate::domain::resolver::batting_resolver::{
 use crate::domain::resolver::fielding_resolver::with_scheduled_outfield_air_direction;
 use crate::domain::resolver::pitching_resolver::{PitchLocationSettings, PitchTimingEyeCompression};
 use crate::domain::seeded_diagnostic::derived_seed;
+use crate::domain::shared::batting_timing_or::BattingTimingOrReference;
 use crate::domain::shared::game::{GameResult, GameSchedule, GameType, TB};
 use crate::domain::shared::injury::{apply_availability, sample_game_injuries};
 use crate::domain::shared::{player::Position, player_form::apply_player_form};
@@ -26,7 +27,7 @@ use crate::domain::strategy::position_player_usage::{
     DEFENSIVE_CHANGE_FIRST_INNING, PINCH_HIT_FIRST_INNING, PINCH_HIT_MAX_RUN_DIFFERENCE,
     PositionPlayerPregame, PositionPlayers,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use crate::domain::strategy::batting_strategy::BattingStrategySettings;
 use crate::repositories::game_repository::{GameRoundRepository, GameScheduleReader, ReplayPregame};
 use crate::t;
@@ -145,6 +146,13 @@ impl ScheduledGameSimulation {
             pitching_stats: repo.load_pitcher_season_stats(&schedule)?,
             position_fatigue: repo.load_position_player_fatigue(&schedule)?,
             batting_form: repo.load_recent_batting_form(&schedule)?,
+            batting_timing_or_reference: if self.settings.batting_timing_or_correction
+                && matches!(schedule.game_type, GameType::Regular)
+            {
+                repo.load_batting_timing_or_reference(schedule.season)?
+            } else {
+                None
+            },
         };
         if self.settings.player_form {
             apply_player_form(&mut schedule, self.settings.scheduled_game_seed);
@@ -215,6 +223,10 @@ impl ScheduledGameSimulation {
             },
         );
         apply_live_batting_abilities(&mut schedule, &self.live_swing_speed());
+        let timing_reference = (settings.batting_timing_or_correction
+            && matches!(schedule.game_type, GameType::Regular))
+        .then_some(pregame.batting_timing_or_reference)
+        .flatten();
         let simulate = || {
             simulate_staffed_game(
                 schedule,
@@ -238,6 +250,7 @@ impl ScheduledGameSimulation {
                 settings.catcher_blocking,
                 settings.observe_pitch_timing,
                 self.pitch_timing_eye_compression,
+                timing_reference,
                 settings.batter_pitch_adaptation,
                 self.bat_control_correction_retentions,
             )
@@ -295,6 +308,15 @@ impl<R: GameRoundRepository> GameService<R> {
             .repo
             .load_game_schedules_to_process()
             .context(t!("error", "function" => "load_game_schedules_to_process"))?;
+
+        // Capture the opening roster even if the correction is enabled later in the season.
+        let regular_seasons: BTreeSet<_> = game_schedules.iter()
+            .filter(|game| matches!(game.game_type, GameType::Regular))
+            .map(|game| game.season)
+            .collect();
+        for season in regular_seasons {
+            self.repo.freeze_batting_timing_or_reference(season)?;
+        }
 
         // TODO: Check postponement
         for game_schedule in game_schedules {
@@ -426,6 +448,7 @@ pub fn simulate_game_with_pregame(
         settings.observe_pitch_timing,
         settings.batting_eye_timing_compression_scale()?
             .map(|scale| PitchTimingEyeCompression { scale, rating_offset: 0.0 }),
+        None,
         settings.batter_pitch_adaptation,
         settings.bat_control_correction_retentions()?,
     )
@@ -450,6 +473,7 @@ fn simulate_staffed_game(
     catcher_blocking: bool,
     observe_pitch_timing: bool,
     pitch_timing_eye_compression: Option<PitchTimingEyeCompression>,
+    batting_timing_or_reference: Option<BattingTimingOrReference>,
     batter_pitch_adaptation: PitchAdaptationMode,
     bat_control_correction_retentions: [f64; 2],
 ) -> Result<GameResult> {
@@ -476,6 +500,7 @@ fn simulate_staffed_game(
     state.catcher_blocking = catcher_blocking;
     state.observe_pitch_timing = observe_pitch_timing;
     state.pitch_timing_eye_compression = pitch_timing_eye_compression;
+    state.batting_timing_or_reference = batting_timing_or_reference;
     state.batter_pitch_adaptation = batter_pitch_adaptation;
     if lineup_source.is_some() {
         ensure!(

@@ -7,7 +7,7 @@ use crate::domain::{
     resolver::{
         batting_resolver::{SwingContactType, with_swing_timing_execution_compression},
         pitching_resolver::{
-            PitchTimingEyeCompression, PitchTimingObservation, pitch_timing_observation_sigma_m,
+            PitchTimingEyeCompression, PitchTimingObservation,
         },
     },
     shared::ball::{BattedBall, OutboundResult},
@@ -237,14 +237,6 @@ fn group_eligible(batter: &BatterInfo, thresholds: [f64; 3]) -> bool {
     .any(|(rating, threshold)| rating >= threshold)
 }
 
-fn observation_sigma(batter: &BatterInfo, observation: PitchTimingObservation) -> f64 {
-    let eye = observation
-        .batting_eye_override
-        .unwrap_or(batter.batting_eye);
-    (pitch_timing_observation_sigma_m(eye) * (1.0 - observation.pitch_familiarity))
-        .max(observation.position_noise_floor_m)
-}
-
 /// Compute independent sensor policies from the same unmodified batter and observation.
 pub(super) fn replay_joint_displacements(
     batter_id: i64,
@@ -277,7 +269,7 @@ pub(super) fn replay_joint_displacements(
     let group_eligible = group_eligible(batter, reference.contact_upper_thresholds);
     let group_selected = group_eligible
         && observation.enabled
-        && observation_sigma(batter, group) > observation_sigma(batter, individual);
+        && group.position_sigma(batter.batting_eye) > individual.position_sigma(batter.batting_eye);
 
     let eye = batter.batting_eye;
     let candidate = PitchTimingObservation {
@@ -285,7 +277,7 @@ pub(super) fn replay_joint_displacements(
         ..observation
     };
     let reduced_eye = (observation.enabled
-        && observation_sigma(batter, candidate) > observation_sigma(batter, observation))
+        && candidate.position_sigma(batter.batting_eye) > observation.position_sigma(batter.batting_eye))
     .then(|| estimate(eye, candidate))
     .transpose()?;
 

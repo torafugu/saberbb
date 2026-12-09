@@ -267,6 +267,7 @@ impl GameState {
             catcher_blocking: self.catcher_blocking,
             observe_pitch_timing: self.observe_pitch_timing,
             pitch_timing_eye_compression: self.pitch_timing_eye_compression,
+            batting_timing_or_reference: self.batting_timing_or_reference,
             batter_pitch_adaptation: self.batter_pitch_adaptation,
             batter_pitch_history: self.batter_pitch_history.clone(),
             record_contact_states: false,

@@ -1,3 +1,6 @@
+use crate::domain::game_service::GAME_BATTING_EYE_REDUCTION;
+use crate::domain::shared::batting_timing_or::{AbilityUpperTail, BattingTimingOrReference};
+use crate::repositories::db::FromRow;
 use crate::domain::shared::injury::InjuryHistory;
 use crate::config::SimulationConfig;
 use crate::domain::shared::game::{
@@ -26,7 +29,7 @@ use crate::repositories::sql_helper::game_stat_helper::{
 };
 use anyhow::Result;
 use chrono::NaiveDate;
-use rusqlite::params;
+use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeMap;
 use tracing::info;
 
@@ -45,6 +48,17 @@ pub trait GameRoundWriter {
 pub trait GameScheduleReader {
     fn load_game_schedules_to_process(&self) -> Result<Vec<GameSchedule>, AppError>;
     fn load_season_roster_swing_powers(&self, season: u16) -> Result<Vec<f64>, AppError>;
+    fn freeze_batting_timing_or_reference(&self, _season: u16) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    fn load_batting_timing_or_reference(
+        &self,
+        _season: u16,
+    ) -> Result<Option<BattingTimingOrReference>, AppError> {
+        Ok(None)
+    }
+
     fn load_player_injury_history(&self, _game: &GameSchedule) -> Result<InjuryHistory, AppError> {
         Ok(Default::default())
     }
@@ -163,6 +177,86 @@ pub struct ReplayPregame {
     pub position_fatigue: BTreeMap<i64, f64>,
     pub batting_form: BTreeMap<i64, f64>,
     pub pitching_stats: SeasonPitchingStats,
+    pub batting_timing_or_reference: Option<BattingTimingOrReference>,
+}
+
+const SEASON_BATTER_ROSTER_SQL: &str = "
+    WITH season_games AS (
+        SELECT away_team_id, home_team_id, game_type FROM game WHERE season = ?1
+    ), roster_games AS (
+        SELECT away_team_id, home_team_id FROM season_games
+        WHERE game_type = 'Regular'
+           OR NOT EXISTS (SELECT 1 FROM season_games WHERE game_type = 'Regular')
+    ), roster_teams AS (
+        SELECT away_team_id AS team_id FROM roster_games
+        UNION
+        SELECT home_team_id FROM roster_games
+    )
+    SELECT {projection}
+    FROM roster_teams r
+    JOIN player_info p ON p.team_id = r.team_id
+    JOIN defense_skills d ON d.player_id = p.id
+    JOIN batter_info b ON b.player_id = p.id
+    WHERE d.position <> 'P' COLLATE NOCASE";
+
+pub fn clear_batting_timing_references(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch("DROP TABLE IF EXISTS season_batting_timing_reference")
+}
+
+fn roster_batting_timing_reference(
+    conn: &Connection,
+    season: u16,
+) -> Result<Option<BattingTimingOrReference>, AppError> {
+    let mut statement = conn.prepare(&SEASON_BATTER_ROSTER_SQL.replace("{projection}", "b.*"))?;
+    let mut rows = statement.query([season])?;
+    let mut eyes = Vec::new();
+    let mut timings = Vec::new();
+    while let Some(row) = rows.next()? {
+        let batter = BatterInfo::from_row(row)?;
+        eyes.push(batter.batting_eye - GAME_BATTING_EYE_REDUCTION);
+        timings.push(batter.swing_timing());
+    }
+    Ok(AbilityUpperTail::from_roster(eyes)
+        .zip(AbilityUpperTail::from_roster(timings))
+        .map(|(eye, timing)| BattingTimingOrReference { eye, timing }))
+}
+
+fn saved_batting_timing_reference(
+    conn: &Connection,
+    season: u16,
+) -> rusqlite::Result<Option<BattingTimingOrReference>> {
+    let table_exists: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table'
+                        AND name='season_batting_timing_reference')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !table_exists {
+        return Ok(None);
+    }
+
+    conn.query_row(
+        "SELECT eye_median, eye_p80, timing_median, timing_p80
+         FROM season_batting_timing_reference WHERE season = ?1",
+        [season],
+        |row| {
+            Ok(BattingTimingOrReference {
+                eye: AbilityUpperTail { median: row.get(0)?, p80: row.get(1)? },
+                timing: AbilityUpperTail { median: row.get(2)?, p80: row.get(3)? },
+            })
+        },
+    )
+    .optional()
+}
+
+fn batting_timing_reference(
+    conn: &Connection,
+    season: u16,
+) -> Result<Option<BattingTimingOrReference>, AppError> {
+    match saved_batting_timing_reference(conn, season)? {
+        Some(reference) => Ok(Some(reference)),
+        None => roster_batting_timing_reference(conn, season),
+    }
 }
 
 impl SqlGameRepository {
@@ -192,25 +286,7 @@ impl SqlGameRepository {
         attribute: &str,
     ) -> Result<Vec<f64>, AppError> {
         let conn = self.db_client.get_conn()?;
-        let mut stmt = conn.prepare(&format!(
-            "WITH season_games AS (
-                SELECT away_team_id, home_team_id, game_type FROM game WHERE season = ?1
-            ), roster_games AS (
-                SELECT away_team_id, home_team_id FROM season_games
-                WHERE game_type = 'Regular'
-                   OR NOT EXISTS (SELECT 1 FROM season_games WHERE game_type = 'Regular')
-            ), roster_teams AS (
-                SELECT away_team_id AS team_id FROM roster_games
-                UNION
-                SELECT home_team_id FROM roster_games
-            )
-            SELECT b.{attribute}
-            FROM roster_teams r
-            JOIN player_info p ON p.team_id = r.team_id
-            JOIN defense_skills d ON d.player_id = p.id
-            JOIN batter_info b ON b.player_id = p.id
-            WHERE d.position <> 'P' COLLATE NOCASE",
-        ))?;
+        let mut stmt = conn.prepare(&SEASON_BATTER_ROSTER_SQL.replace("{projection}", &format!("b.{attribute}")))?;
         let values = stmt.query_map(params![season], |row| row.get(0))?;
         Ok(values.collect::<Result<Vec<_>, _>>()?)
     }
@@ -241,8 +317,19 @@ impl SqlGameRepository {
             [],
             |row| row.get(0),
         )?;
+        let mut references = BTreeMap::new();
+        if super::simulation_settings::read_for_replay(conn)?.batting_timing_or_correction {
+            for game in games.iter().filter(|game| matches!(game.game_type, GameType::Regular)) {
+                if let std::collections::btree_map::Entry::Vacant(entry) = references.entry(game.season) {
+                    entry.insert(batting_timing_reference(conn, game.season)?);
+                }
+            }
+        }
         if !has_history {
-            return Ok(games.iter().map(|_| ReplayPregame::default()).collect());
+            return Ok(games.iter().map(|game| ReplayPregame {
+                batting_timing_or_reference: references.get(&game.season).copied().flatten(),
+                ..Default::default()
+            }).collect());
         }
         anyhow::ensure!(
             super::stat_cache::is_ready(conn)?,
@@ -252,6 +339,7 @@ impl SqlGameRepository {
             .iter()
             .map(|game| {
                 Ok(ReplayPregame {
+                    batting_timing_or_reference: references.get(&game.season).copied().flatten(),
                     pitcher_loads: super::pitcher_workload::load_before_game(conn, game)?,
                     position_fatigue: if personalized {
                         super::position_player_workload::load_before_game(conn, game)?
@@ -433,6 +521,43 @@ impl GameScheduleReader for SqlGameRepository {
 
     fn load_season_roster_swing_powers(&self, season: u16) -> Result<Vec<f64>, AppError> {
         self.load_season_roster_batter_attribute(season, "swing_power")
+    }
+
+    fn freeze_batting_timing_or_reference(&self, season: u16) -> Result<(), AppError> {
+        let mut conn = self.db_client.get_conn()?;
+        if saved_batting_timing_reference(&conn, season)?.is_some() {
+            return Ok(());
+        }
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if saved_batting_timing_reference(&tx, season)?.is_none()
+            && let Some(reference) = roster_batting_timing_reference(&tx, season)?
+        {
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS season_batting_timing_reference (
+                    season INTEGER PRIMARY KEY,
+                    eye_median REAL NOT NULL,
+                    eye_p80 REAL NOT NULL,
+                    timing_median REAL NOT NULL,
+                    timing_p80 REAL NOT NULL
+                )",
+            )?;
+            tx.execute(
+                "INSERT INTO season_batting_timing_reference VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (season) DO NOTHING",
+                params![season, reference.eye.median, reference.eye.p80,
+                        reference.timing.median, reference.timing.p80],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn load_batting_timing_or_reference(
+        &self,
+        season: u16,
+    ) -> Result<Option<BattingTimingOrReference>, AppError> {
+        let conn = self.db_client.get_conn()?;
+        batting_timing_reference(&conn, season)
     }
 
     fn load_player_injury_history(&self, game: &GameSchedule) -> Result<InjuryHistory, AppError> {
