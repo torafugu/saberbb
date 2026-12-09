@@ -549,6 +549,22 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
         let orphans:i64=db.get_conn()?.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE player_id NOT IN (SELECT id FROM player_info)"),[],|r|r.get(0))?;
         anyhow::ensure!(orphans==0,"{table} retained rows for deleted players");
     }
+    // The seed has one league. Move one team temporarily to exercise independent
+    // league filters with players in both leagues.
+    let catalog = viewing::catalog()?;
+    let home = &catalog.teams[0];
+    let rival = &catalog.teams[1];
+    let alternate_league: u16 = db.get_conn()?.query_row(
+        "INSERT INTO league (name, number_of_games, max_inning, base_four_seam_speed)
+         VALUES ('Laboratory test league', 6, 12, 40.833) RETURNING id",
+        [],
+        |row| row.get(0),
+    )?;
+    db.get_conn()?.execute(
+        "UPDATE team SET league_id = ?1 WHERE id = ?2",
+        rusqlite::params![alternate_league, rival.id],
+    )?;
+    h.click("refresh").await?;
     h.click("nav-8").await?;
     let laboratory = h.html();
     anyhow::ensure!(
@@ -576,7 +592,44 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
             && count("game")? == 0,
         "selected matchup must finish without saving settings or game results",
     );
+    let options = |html: &str, id: &str| -> anyhow::Result<String> {
+        let (_, markup) = html.split_once(&format!("id=\"{id}\""))
+            .ok_or_else(|| anyhow::anyhow!("missing select {id}"))?;
+        Ok(markup.split_once("</select>").unwrap_or_default().0.to_owned())
+    };
+    h.input("lab-pitcher-team", "change", &home.id.to_string()).await?;
+    h.input("lab-batter-league", "change", &alternate_league.to_string()).await?;
+    let filtered = h.html();
+    let pitchers = options(&filtered, "lab-pitcher")?;
+    let batters = options(&filtered, "lab-batter")?;
+    let batter_teams = options(&filtered, "lab-batter-team")?;
+    anyhow::ensure!(
+        pitchers.contains(&home.name) && !pitchers.contains(&rival.name)
+            && batters.contains(&rival.name) && !batters.contains(&home.name)
+            && batter_teams.contains(&rival.name) && !batter_teams.contains(&home.name)
+            && batters.contains("平均打者（右打ち）・全登録選手"),
+        "the pitcher team and batter league filters must operate independently",
+    );
+    h.click("lab-run").await?;
+    anyhow::ensure!(h.html().contains("id=\"lab-results\""), "filtered matchup must remain runnable");
+    h.input("lab-pitcher-league", "change", &alternate_league.to_string()).await?;
+    let switched = h.html();
+    let pitchers = options(&switched, "lab-pitcher")?;
+    anyhow::ensure!(
+        pitchers.contains(&rival.name)
+            && !pitchers.contains(&home.name)
+            && !switched.contains("id=\"lab-results\""),
+        "the league change must reset the team filter and invalidate an excluded participant",
+    );
+    h.click("lab-run").await?;
+    anyhow::ensure!(h.html().contains("id=\"lab-results\""), "filtered matchup must remain runnable");
     h.save(output, "laboratory")?;
+    db.get_conn()?.execute(
+        "UPDATE team SET league_id = ?1 WHERE id = ?2",
+        rusqlite::params![rival.league, rival.id],
+    )?;
+    db.get_conn()?.execute("DELETE FROM league WHERE id = ?1", [alternate_league])?;
+    h.click("refresh").await?;
     h.click("nav-6").await?;
     h.click("management-schedule").await?;
     h.input("manage-schedule-process-games","change","false").await?;

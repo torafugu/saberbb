@@ -1,5 +1,5 @@
 use super::balance_settings::{BalanceFields, Draft, parse_draft, to_draft};
-use super::locale::bilingual;
+use super::locale::{bilingual, tr};
 use super::{blocking, tables::ErrorPanel};
 use crate::application::matchup_lab::{self, Comparison, Laboratory, Participant};
 use crate::application::viewing::Choice;
@@ -12,9 +12,10 @@ fn label(ja: &str, en: &str) -> String {
 }
 
 #[component]
-pub(super) fn MatchupLab(teams: Vec<Choice>, busy: bool) -> Element {
+pub(super) fn MatchupLab(leagues: Vec<Choice>, teams: Vec<Choice>, busy: bool) -> Element {
+    let roster_teams = teams.clone();
     let data = use_resource(move || {
-        let teams = teams.clone();
+        let teams = roster_teams.clone();
         blocking(move || matchup_lab::load(&teams))
     });
     match data.read().as_ref() {
@@ -25,7 +26,7 @@ pub(super) fn MatchupLab(teams: Vec<Choice>, busy: bool) -> Element {
         Some(Ok(data)) if data.pitchers().is_empty() || data.batters().is_empty() => rsx! {
             p { class: "panel tactics-heading", {label("管理画面で選手を作成すると実験できます。", "Generate players in Management to run a comparison.")} }
         },
-        Some(Ok(data)) => rsx! { LaboratoryForm { data: data.clone(), busy } },
+        Some(Ok(data)) => rsx! { LaboratoryForm { data: data.clone(), leagues, teams, busy } },
     }
 }
 
@@ -60,11 +61,16 @@ impl RunInputs {
 }
 
 #[component]
-fn LaboratoryForm(data: Laboratory, busy: bool) -> Element {
+fn LaboratoryForm(
+    data: Laboratory,
+    leagues: Vec<Choice>,
+    teams: Vec<Choice>,
+    busy: bool,
+) -> Element {
     let baseline = use_hook(|| to_draft(data.baseline()));
     let mut draft = use_signal(|| baseline.clone());
-    let mut pitcher = use_signal(|| None::<usize>);
-    let mut batter = use_signal(|| None::<usize>);
+    let pitcher = use_signal(|| None::<usize>);
+    let batter = use_signal(|| None::<usize>);
     let mut appearances = use_signal(|| "2000".to_owned());
     let mut seed = use_signal(|| "42".to_owned());
     let mut running = use_signal(|| false);
@@ -96,21 +102,19 @@ fn LaboratoryForm(data: Laboratory, busy: bool) -> Element {
             )} }
             fieldset { class: "balance-group lab-matchup-fields", disabled,
                 legend { {label("対戦条件", "Matchup setup")} }
-                ParticipantSelect {
-                    id: "lab-pitcher",
+                ParticipantPicker {
+                    prefix: "lab-pitcher",
                     title: label("投手", "Pitcher"),
-                    average: label("平均投手（右投げ）", "Average pitcher (right-handed)"),
-                    choices: data.pitchers().iter().map(|p: &Participant| p.name.clone()).collect::<Vec<_>>(),
-                    selected: pitcher(),
-                    onselect: move |value| pitcher.set(value),
+                    average: label("平均投手（右投げ）・全登録選手", "Average pitcher (right-handed) · all rosters"),
+                    data: data.clone(), leagues: leagues.clone(), teams: teams.clone(),
+                    is_pitcher: true, selected: pitcher,
                 }
-                ParticipantSelect {
-                    id: "lab-batter",
+                ParticipantPicker {
+                    prefix: "lab-batter",
                     title: label("打者", "Batter"),
-                    average: label("平均打者（右打ち）", "Average batter (right-handed)"),
-                    choices: data.batters().iter().map(|p: &Participant| p.name.clone()).collect::<Vec<_>>(),
-                    selected: batter(),
-                    onselect: move |value| batter.set(value),
+                    average: label("平均打者（右打ち）・全登録選手", "Average batter (right-handed) · all rosters"),
+                    data: data.clone(), leagues, teams,
+                    is_pitcher: false, selected: batter,
                 }
                 div {
                     label { r#for: appearances_id, {label("打席数（各条件）", "Plate appearances per arm")} }
@@ -164,23 +168,108 @@ fn LaboratoryForm(data: Laboratory, busy: bool) -> Element {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+struct RosterFilter {
+    league: u16,
+    team: u16,
+}
+
+impl RosterFilter {
+    fn includes(self, participant: &Participant) -> bool {
+        (self.league == 0 || self.league == participant.league_id)
+            && (self.team == 0 || self.team == participant.team_id)
+    }
+}
+
+fn participants(data: &Laboratory, is_pitcher: bool) -> &[Participant] {
+    if is_pitcher {
+        data.pitchers()
+    } else {
+        data.batters()
+    }
+}
+
 #[component]
-fn ParticipantSelect(
-    id: &'static str,
+fn ParticipantPicker(
+    prefix: &'static str,
     title: String,
     average: String,
-    choices: Vec<String>,
-    selected: Option<usize>,
-    onselect: EventHandler<Option<usize>>,
+    data: Laboratory,
+    leagues: Vec<Choice>,
+    teams: Vec<Choice>,
+    is_pitcher: bool,
+    mut selected: Signal<Option<usize>>,
 ) -> Element {
+    let mut filter = use_signal(RosterFilter::default);
+    let current = filter();
+    let league_id = format!("{prefix}-league");
+    let team_id = format!("{prefix}-team");
+
+    let update_data = data.clone();
+    let set_filter = use_callback(move |next: RosterFilter| {
+        if selected.peek().is_some_and(|index| {
+            participants(&update_data, is_pitcher)
+                .get(index)
+                .is_none_or(|participant| !next.includes(participant))
+        }) {
+            selected.set(None);
+        }
+        filter.set(next);
+    });
+    let visible_participants = participants(&data, is_pitcher)
+        .iter()
+        .enumerate()
+        .filter(|(_, participant)| current.includes(participant))
+        .collect::<Vec<_>>();
+
     rsx! {
-        div {
-            label { r#for: id, "{title}" }
-            select { id, onchange: move |event| onselect.call(event.value().parse().ok()),
-                option { value: "", selected: selected.is_none(), "{average}" }
-                for (index, name) in choices.iter().enumerate() {
-                    option { key: "{index}", value: "{index}", selected: selected == Some(index), "{name}" }
+        fieldset { class: "lab-participant",
+            legend { "{title}" }
+            div { class: "lab-roster-filters",
+                div {
+                    label { r#for: league_id.clone(), {tr("リーグ")} }
+                    select { id: league_id, value: current.league.to_string(),
+                        onchange: move |event| {
+                            let league = event.value().parse().unwrap_or(0);
+                            if league != current.league {
+                                set_filter.call(RosterFilter { league, team: 0 });
+                            }
+                        },
+                        option { value: "0", selected: current.league == 0, {tr("全リーグ")} }
+                        for league in &leagues {
+                            option { key: "{league.id}", value: "{league.id}",
+                                selected: current.league == league.id, "{league.name}" }
+                        }
+                    }
                 }
+                div {
+                    label { r#for: team_id.clone(), {tr("チーム")} }
+                    select { id: team_id, value: current.team.to_string(),
+                        onchange: move |event| {
+                            set_filter.call(RosterFilter {
+                                team: event.value().parse().unwrap_or(0), ..current
+                            });
+                        },
+                        option { value: "0", selected: current.team == 0, {tr("全チーム")} }
+                        for team in teams.iter().filter(|team| current.league == 0 || current.league == team.league) {
+                            option { key: "{team.id}", value: "{team.id}",
+                                selected: current.team == team.id, "{team.name}" }
+                        }
+                    }
+                }
+            }
+            label { r#for: prefix, {label("選手", "Player")} }
+            select { id: prefix,
+                value: selected().map_or_else(String::new, |index| index.to_string()),
+                onchange: move |event| selected.set(event.value().parse().ok()),
+                option { value: "", selected: selected().is_none(), "{average}" }
+                for (index, participant) in &visible_participants {
+                    option { key: "{index}", value: "{index}",
+                        selected: selected() == Some(*index), "{participant.name}" }
+                }
+            }
+            if visible_participants.is_empty() {
+                small { role: "status", {label("条件に一致する登録選手がいません。", "No roster players match these filters.")} }
             }
         }
     }

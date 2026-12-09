@@ -42,3 +42,8 @@
 .lab-results .table-scroll { max-height: none; }
 .lab-results tbody th { position: static; background: transparent; color: inherit; }
 .lab-results td { font-variant-numeric: tabular-nums; }
+.lab-matchup-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 850px) { .lab-matchup-fields { grid-template-columns: minmax(0, 1fr); } }
+.lab-participant { min-width: 0; margin: 0; padding: 0 12px 12px; border: 1px solid #dde5e1; border-radius: 6px; }
+.lab-roster-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.lab-participant small { display: block; margin-top: 6px; }
