@@ -75,6 +75,19 @@ pub struct BattedBall {
     pub outbound_result: OutboundResult,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ReplayTravel {
+    Ground,
+    LineDrive,
+    Fly { launch_angle: f64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReplaySegment {
+    pub to: PolarPosition,
+    pub travel: ReplayTravel,
+}
+
 impl BattedBall {
     pub fn new(
         launch_speed: f64,
@@ -122,32 +135,50 @@ impl BattedBall {
     }
 
     /// Recorded horizontal trajectory landmarks through fielding or the end of flight.
-    pub fn replay_path(&self, time_to_field: Option<f64>) -> Vec<PolarPosition> {
+    pub fn replay_path(&self, time_to_field: Option<f64>) -> Vec<ReplaySegment> {
         if self.launch_speed <= 0.0 {
             return Vec::new();
         }
         let end = time_to_field.filter(|&t| t >= 0.0 && t < self.total_time);
+        let position_at = |time| {
+            let (distance, angle, ..) =
+                crate::domain::resolver::fielding_physics::estimate_ball_state_at_time(time, self);
+            PolarPosition::new(distance, angle)
+        };
+        let mut travel = match self.trajectory() {
+            TrajectoryType::Grounder => ReplayTravel::Ground,
+            TrajectoryType::Fly | TrajectoryType::PopUp => ReplayTravel::Fly {
+                launch_angle: self.launch_angle,
+            },
+            _ => ReplayTravel::LineDrive,
+        };
         let mut events = [
-            self.first_bounce_time.zip(self.first_bounce_position),
-            self.fence_impact_time.zip(self.fence_impact_position),
+            self.first_bounce_time
+                .map(|t| (t, self.first_bounce_position, true)),
+            self.fence_impact_time
+                .map(|t| (t, self.fence_impact_position, false)),
         ];
-        if let [Some((bounce, _)), Some((fence, _))] = events
+        if let [Some((bounce, ..)), Some((fence, ..))] = events
             && fence < bounce
         {
             events.swap(0, 1);
         }
         let mut points = Vec::with_capacity(3);
-        for (time, position) in events.into_iter().flatten() {
+        for (time, position, bounce) in events.into_iter().flatten() {
             if time >= 0.0 && time < end.unwrap_or(self.total_time) {
-                points.push(position);
+                points.push(ReplaySegment {
+                    to: position.unwrap_or_else(|| position_at(time)),
+                    travel,
+                });
+                if bounce {
+                    travel = ReplayTravel::Ground;
+                }
             }
         }
-        let endpoint = end.map_or(self.final_position, |time| {
-            let (distance, angle, ..) =
-                crate::domain::resolver::fielding_physics::estimate_ball_state_at_time(time, self);
-            PolarPosition::new(distance, angle)
+        points.push(ReplaySegment {
+            to: end.map_or(self.final_position, position_at),
+            travel,
         });
-        points.push(endpoint);
         points
     }
 
@@ -397,18 +428,37 @@ mod tests {
         hit.fence_impact_time = Some(1.0);
         hit.first_bounce_position = Some(bounce);
         hit.first_bounce_time = Some(2.0);
+        let endpoints = |time| hit.replay_path(time).into_iter().map(|s| s.to).collect::<Vec<_>>();
         assert_eq!(
-            hit.replay_path(None),
+            endpoints(None),
             vec![fence, bounce, hit.final_position]
         );
         assert_eq!(
-            hit.replay_path(Some(1.5)),
+            endpoints(Some(1.5)),
             vec![fence, PolarPosition::new(90.0, 0.0)]
         );
         assert_eq!(
-            hit.replay_path(Some(0.5)),
+            endpoints(Some(0.5)),
             vec![PolarPosition::new(50.0, 0.0)]
         );
+    }
+
+    #[test]
+    fn replay_switches_from_air_to_ground_only_after_the_bounce() {
+        let mut hit = ball(80.0, 10.0, 35.0, 40.0);
+        hit.first_bounce_time = Some(1.5);
+        hit.first_bounce_position = Some(PolarPosition::new(60.0, 10.0));
+        let flight = ReplayTravel::Fly { launch_angle: 40.0 };
+        let styles = |hit: &BattedBall, time| {
+            hit.replay_path(time)
+                .into_iter()
+                .map(|s| s.travel)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(styles(&hit, None), [flight, ReplayTravel::Ground]);
+        assert_eq!(styles(&hit, Some(1.5)), [flight]);
+        hit.launch_angle = 5.0;
+        assert_eq!(styles(&hit, None), [ReplayTravel::Ground; 2]);
     }
 
     fn assert_near(actual: f64, expected: f64) {

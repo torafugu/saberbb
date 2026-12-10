@@ -212,7 +212,7 @@ fn ReplayField(
     game: SharedGame,
     runners: [bool; 3],
     positions: crate::domain::shared::stadium::FieldingPositions,
-    ball_path: Vec<crate::domain::util::PolarPosition>,
+    ball_path: Vec<crate::domain::shared::ball::ReplaySegment>,
 ) -> Element {
     let stadium = &game.0.stadium;
     let accessibility_label = format!(
