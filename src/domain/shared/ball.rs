@@ -121,6 +121,36 @@ impl BattedBall {
         }
     }
 
+    /// Recorded horizontal trajectory landmarks through fielding or the end of flight.
+    pub fn replay_path(&self, time_to_field: Option<f64>) -> Vec<PolarPosition> {
+        if self.launch_speed <= 0.0 {
+            return Vec::new();
+        }
+        let end = time_to_field.filter(|&t| t >= 0.0 && t < self.total_time);
+        let mut events = [
+            self.first_bounce_time.zip(self.first_bounce_position),
+            self.fence_impact_time.zip(self.fence_impact_position),
+        ];
+        if let [Some((bounce, _)), Some((fence, _))] = events
+            && fence < bounce
+        {
+            events.swap(0, 1);
+        }
+        let mut points = Vec::with_capacity(3);
+        for (time, position) in events.into_iter().flatten() {
+            if time >= 0.0 && time < end.unwrap_or(self.total_time) {
+                points.push(position);
+            }
+        }
+        let endpoint = end.map_or(self.final_position, |time| {
+            let (distance, angle, ..) =
+                crate::domain::resolver::fielding_physics::estimate_ball_state_at_time(time, self);
+            PolarPosition::new(distance, angle)
+        });
+        points.push(endpoint);
+        points
+    }
+
     pub fn distance(&self) -> f64 {
         self.final_position.distance
     }
@@ -356,6 +386,30 @@ impl PitchedBall {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_path_stops_at_fielding_and_orders_recorded_impacts() {
+        assert!(BattedBall::default().replay_path(None).is_empty());
+        let mut hit = ball(40.0, 0.0, 35.0, 18.0);
+        let fence = PolarPosition::new(100.0, 0.0);
+        let bounce = PolarPosition::new(80.0, 0.0);
+        hit.fence_impact_position = Some(fence);
+        hit.fence_impact_time = Some(1.0);
+        hit.first_bounce_position = Some(bounce);
+        hit.first_bounce_time = Some(2.0);
+        assert_eq!(
+            hit.replay_path(None),
+            vec![fence, bounce, hit.final_position]
+        );
+        assert_eq!(
+            hit.replay_path(Some(1.5)),
+            vec![fence, PolarPosition::new(90.0, 0.0)]
+        );
+        assert_eq!(
+            hit.replay_path(Some(0.5)),
+            vec![PolarPosition::new(50.0, 0.0)]
+        );
+    }
 
     fn assert_near(actual: f64, expected: f64) {
         assert!(
