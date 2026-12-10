@@ -84,6 +84,7 @@ impl GameState {
         play: impl FnOnce(&mut GameState) -> Result<(), GameError>,
     ) -> Result<(), GameError> {
         let before = self.inning_state.clone();
+        let fielders_before = self.replay_fielders;
         let seq = self.count_seq;
         let count_len = self.inning.counts.len();
         let scores = (self.away_total_point, self.home_total_point);
@@ -96,6 +97,7 @@ impl GameState {
         }
 
         self.inning_state = before;
+        self.replay_fielders = fielders_before;
         self.count_seq = seq;
         self.inning.counts.truncate(count_len);
         (self.away_total_point, self.home_total_point) = scores;

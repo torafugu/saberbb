@@ -415,6 +415,8 @@ pub(crate) type ThrowPlan = [Option<ThrowLeg>; 2];
 
 #[derive(Clone, Copy)]
 pub(crate) struct ThrowLeg {
+    pub from: PolarPosition,
+    pub to: PolarPosition,
     pub thrower: FieldingCredit,
     pub receiver: FieldingCredit,
     pub receiver_catching: f64,
@@ -430,6 +432,8 @@ impl ThrowLeg {
         to: &PolarPosition,
     ) -> Self {
         Self {
+            from: *from,
+            to: *to,
             thrower: FieldingCredit {
                 fielder_id: thrower.id,
                 position: thrower.position,

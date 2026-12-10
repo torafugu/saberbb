@@ -37,7 +37,7 @@ use crate::domain::shared::ball::{BallLocation, BattedBall, FieldedBall, Outboun
 use crate::domain::shared::game::{GameResult, GameSchedule};
 use crate::domain::shared::game_stats::{PlayerGameBattingMetrics, PlayerGameFieldingCandidate};
 use crate::domain::shared::pitcher_fatigue::PitchExecutionFatigue;
-use crate::domain::shared::stadium::{Base, Stadium};
+use crate::domain::shared::stadium::{Base, FieldingPositions, Stadium};
 use crate::domain::strategy::baserunning_strategy::{ExtraBaseTendency, HIT_AND_RUN_STEAL, plan_steal};
 use crate::domain::strategy::batting_strategy::{BattedBallIntent, BattingStrategy, BattingStrategySettings, SwingExecution, decide_batting_intent};
 use crate::domain::strategy::pitching_strategy::pitchout::PitchoutPolicy;
@@ -660,6 +660,7 @@ pub enum GameProgress {
 
 #[derive(Debug)]
 pub struct GameState {
+    replay_fielders: FieldingPositions,
     /// Collect detailed contact diagnostics only for analysis runs.
     pub record_contact_states: bool,
     pub(crate) track_position_player_workload: bool,
@@ -734,6 +735,7 @@ impl GameState {
 
         let outfield = OUTFIELD_SETUP.get();
         Ok(GameState {
+            replay_fielders: FieldingPositions::default(),
             record_contact_states: false,
             track_position_player_workload: pregame.is_some(),
             entering_position_fatigue: None,
@@ -1143,6 +1145,27 @@ impl GameState {
         point
     }
 
+    fn record_throw_positions(
+        positions: &mut FieldingPositions,
+        defense: &DefensePlayResult,
+        throws: ThrowPlan,
+        miss: Option<DefenseMisplay>,
+    ) {
+        if throws.iter().all(Option::is_none) {
+            positions.set(
+                defense.final_fielder_position,
+                defense.throw_target_base.polar_position(),
+            );
+        }
+        for leg in throws.into_iter().flatten() {
+            positions.set(leg.thrower.position, leg.from);
+            positions.set(leg.receiver.position, leg.to);
+            if miss.and_then(DefenseMisplay::failed_thrower) == Some(leg.thrower) {
+                break;
+            }
+        }
+    }
+
     fn resolve_fly_catch(
         &mut self,
         pitcher_id: i64,
@@ -1168,7 +1191,7 @@ impl GameState {
             let before = &self.inning_state.runners;
             let ordinary = before.after_tagup(&defense_play_result)?;
             let mut runner_advance_result = ordinary;
-            if let Some(misplay) = DefenseMisplay::sample(
+            let miss = DefenseMisplay::sample(
                 throws,
                 ordinary.ruling,
                 defense_play_result.play_type,
@@ -1177,7 +1200,14 @@ impl GameState {
                     .target_runner
                     .map(|_| ordinary.runner_time - ordinary.defense_time),
                 self.rng.as_mut(),
-            ) {
+            );
+            Self::record_throw_positions(
+                &mut self.replay_fielders,
+                &defense_play_result,
+                throws,
+                miss,
+            );
+            if let Some(misplay) = miss {
                 defense_play_result.defense_time += misplay.delay_sec();
                 runner_advance_result = before.after_tagup(&defense_play_result)?;
                 if misplay.ball_is_loose()
@@ -1236,14 +1266,16 @@ impl GameState {
         {
             let runners = &self.inning_state.runners;
             let mut actual = ordinary;
-            if let Some(misplay) = DefenseMisplay::sample(
+            let miss = DefenseMisplay::sample(
                 throws,
                 ordinary.ruling,
                 defense.play_type,
                 defense.putout_fielder(),
                 Some(-ordinary.time_difference),
                 self.rng.as_mut(),
-            ) {
+            );
+            Self::record_throw_positions(&mut self.replay_fielders, &defense, throws, miss);
+            if let Some(misplay) = miss {
                 defense.defense_time += misplay.delay_sec();
                 actual = runners.after_liner_retouch(&defense, ordinary.runner_time)?;
                 followup_misplay = Some(misplay.score(
@@ -1500,6 +1532,8 @@ impl GameState {
                     .throw_target_base
                     .polar_position(),
             );
+            self.replay_fielders.set(leg.thrower.position, leg.from);
+            self.replay_fielders.set(leg.receiver.position, leg.to);
             let misplay = DefenseMisplay::sample(
                 [Some(leg), None],
                 ordinary.ruling,
@@ -1623,6 +1657,10 @@ impl GameState {
         self.update_baserunner_fatigue();
         self.inning_state.active_pitcher = Some(active_pitcher);
 
+        for fielder in self.current_fielders() {
+            self.replay_fielders
+                .set(fielder.position, fielder.polar_position);
+        }
         let pitches_before = self.game_result.player_pitchings.len();
         let result = match balk::sample(&pitcher, &self.inning_state.runners, self.rng.as_mut()) {
             Some(balk::Balk::InterruptedDelivery) => {
@@ -2505,6 +2543,14 @@ impl GameState {
     }
 
     fn record_fielding_candidates(&mut self, play: &FieldPlayPlayResult<'_>) {
+        for attempt in
+            std::iter::once(&play.primary_interception).chain(play.covering_interception.iter())
+        {
+            self.replay_fielders.set(
+                attempt.fielder.position,
+                PolarPosition::new(attempt.catch_distance_m, attempt.catch_spray_angle_deg),
+            );
+        }
         if self.track_position_player_workload {
             let work = &mut self.game_result.position_player_workloads;
             for attempt in
@@ -2619,6 +2665,12 @@ impl GameState {
                 .target_runner
                 .map(|_| ordinary_first.runner_time - ordinary_first.defense_time),
             self.rng.as_mut(),
+        );
+        Self::record_throw_positions(
+            &mut self.replay_fielders,
+            &defense_play_result,
+            throws,
+            first_misplay,
         );
         let mut runner_advance_result = ordinary_first;
         if let Some(misplay) = first_misplay {
@@ -2873,6 +2925,7 @@ impl GameState {
         };
 
         self.inning.add_count(Count {
+            fielding_positions: Some(self.replay_fielders),
             hit_and_run: false,
             seq: self.count_seq,
             ball: self.inning_state.ball,

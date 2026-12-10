@@ -17,9 +17,9 @@ const UPDATE_GAME_RESULT_SQL: &str =
     "UPDATE game SET actual_date = ?1, away_points = ?2, home_points = ?3 WHERE id = ?4";
 const INSERT_INNING_SQL: &str = "INSERT INTO inning (game_id, seq, tb) VALUES (?1, ?2, ?3)";
 const INSERT_COUNT_SQL: &str = "INSERT INTO count (
-        game_id, inning_seq, inning_tb, seq, point, ball, strike, out
+        game_id, inning_seq, inning_tb, seq, point, ball, strike, out, fielding_positions
     ) VALUES (
-        ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+        ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
     )";
 
 #[tracing::instrument(skip(db_client, tx, game), fields(game_id = %game.id), err)]
@@ -85,7 +85,12 @@ fn insert_count(
             count.point,
             count.ball,
             count.strike,
-            count.out
+            count.out,
+            count
+                .fielding_positions
+                .map(|positions| serde_json::to_string(&positions))
+                .transpose()
+                .map_err(anyhow::Error::from)?
         ],
     )?;
     if count.hit_and_run {
@@ -325,6 +330,14 @@ impl FromRow for Count {
 
     fn from_row(row: &rusqlite::Row) -> Result<Self, Self::Error> {
         let count = Count {
+            fielding_positions: match row.as_ref().column_index("fielding_positions") {
+                Ok(index) => row
+                    .get::<_, Option<String>>(index)?
+                    .map(|json| serde_json::from_str(&json))
+                    .transpose()
+                    .map_err(anyhow::Error::from)?,
+                Err(_) => None,
+            },
             hit_and_run: match row.as_ref().column_index("hit_and_run") {
                 Ok(index) => row.get(index)?,
                 Err(_) => false,

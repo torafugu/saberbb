@@ -261,6 +261,7 @@ impl GameState {
                 live.game_result.position_player_workloads.clone();
         }
         GameState {
+            replay_fielders: live.replay_fielders,
             pitch_location_settings: self.pitch_location_settings,
             pitch_border_1_2: self.pitch_border_1_2,
             third_base_pitch_risk_weight: self.third_base_pitch_risk_weight,

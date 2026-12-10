@@ -257,6 +257,13 @@ impl DefenseMisplay {
         }
     }
 
+    pub(super) fn failed_thrower(self) -> Option<FieldingCredit> {
+        match self {
+            Self::Throw(miss) => Some(miss.leg.thrower),
+            Self::Touch { .. } => None,
+        }
+    }
+
     pub(super) fn ball_is_loose(self) -> bool {
         matches!(self, Self::Throw(_))
     }
@@ -702,6 +709,8 @@ mod tests {
     #[test]
     fn tight_runner_deadlines_raise_throwing_risk_at_the_same_distance() {
         let leg = ThrowLeg {
+            from: Default::default(),
+            to: Default::default(),
             thrower: FieldingCredit {
                 fielder_id: 5,
                 position: Position::TB,
@@ -741,6 +750,8 @@ mod tests {
         };
         let legs = [
             ThrowLeg {
+                from: Default::default(),
+                to: Default::default(),
                 thrower: right,
                 receiver: short,
                 receiver_catching: 1.0,
@@ -748,6 +759,8 @@ mod tests {
                 thrower_prep_sec: 0.60,
             },
             ThrowLeg {
+                from: Default::default(),
+                to: Default::default(),
                 thrower: short,
                 receiver: catcher,
                 receiver_catching: 1.0,
@@ -812,6 +825,8 @@ mod tests {
         };
         let miss = ThrowMisplay {
             leg: ThrowLeg {
+                from: Default::default(),
+                to: Default::default(),
                 thrower: FieldingCredit {
                     fielder_id: 6,
                     position: Position::SS,

@@ -5,11 +5,10 @@ use crate::domain::shared::game_state::{
     ActiveBatter, ActiveCatcher, ActiveFielder, ActivePitcher, ActivePlayer, GameError,
 };
 use crate::domain::shared::player::Player;
-use crate::domain::shared::stadium::MOUND_DISTANCE;
+use crate::domain::shared::stadium::FieldingPositions;
 use crate::domain::strategy::position_player_usage::{
     ManagerLineupStrategy, PositionPlayerPregame,
 };
-use crate::domain::util::PolarPosition;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -173,18 +172,8 @@ fn player_in_role(
     position: Position,
     batting_order: Option<u8>,
 ) -> Result<ActivePlayer, GameError> {
-    let polar_position = match position {
-        Position::P => PolarPosition::new(MOUND_DISTANCE, 0.0),
-        Position::C => PolarPosition::new(0.0, 0.0),
-        Position::FB => PolarPosition::new(35.0, 33.0),
-        Position::SB => PolarPosition::new(40.0, 18.0),
-        Position::TB => PolarPosition::new(35.0, -33.0),
-        Position::SS => PolarPosition::new(40.0, -18.0),
-        Position::RF => PolarPosition::new(80.0, 26.0),
-        Position::CF => PolarPosition::new(90.0, 0.0),
-        Position::LF => PolarPosition::new(80.0, -26.0),
-        Position::DH | Position::PH => {
-            return Ok(ActivePlayer {
+    let Some(polar_position) = FieldingPositions::default().get(position) else {
+        return Ok(ActivePlayer {
                 id: player.info.id,
                 batting_order,
                 batter: Some(player.batter()?),
@@ -195,7 +184,6 @@ fn player_in_role(
                 pitcher: None,
                 catcher: None,
             });
-        }
     };
 
     Ok(ActivePlayer {

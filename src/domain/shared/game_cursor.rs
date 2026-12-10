@@ -931,6 +931,7 @@ mod tests {
             counts: count_seqs
                 .iter()
                 .map(|seq| Count {
+                    fielding_positions: None,
                     hit_and_run: false,
                     seq: *seq,
                     point: 0,
@@ -1044,6 +1045,7 @@ mod tests {
 
     fn count(seq: u16, point: u8) -> Count {
         Count {
+            fielding_positions: None,
             hit_and_run: false,
             seq,
             point,

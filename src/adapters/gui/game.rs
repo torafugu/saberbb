@@ -157,7 +157,7 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
             div {class:"replay-pitches",
                 {pitch_sequence::render(&game.0, &c, matchups.read().as_ref().map(Result::as_ref))}
                 section {class:"replay-runners",
-                    ReplayField {game: game.clone(), runners}
+                    ReplayField {game: game.clone(), runners, positions: count.fielding_positions.unwrap_or_default()}
                     if let Some(play) = pickoff {
                         p {
                             if let Some(runner) = &play.target_runner { "{runner.full_name()} · " }
@@ -201,10 +201,21 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
 }
 
 #[component]
-fn ReplayField(game: SharedGame, runners: [bool; 3]) -> Element {
+fn ReplayField(
+    game: SharedGame,
+    runners: [bool; 3],
+    positions: crate::domain::shared::stadium::FieldingPositions,
+) -> Element {
     let stadium = &game.0.stadium;
-    let accessibility_label = format!("{} · {}", stadium.name, tr("塁上の走者"));
-    let drawing = stadium.replay_svg(runners).to_string();
+    let accessibility_label = format!(
+        "{} · {}",
+        stadium.name,
+        bilingual(
+            "守備位置と塁上の走者".into(),
+            "Fielders and baserunners".into()
+        )
+    );
+    let drawing = stadium.replay_fielders_svg(runners, positions).to_string();
     rsx! {
         div { class: "field", role: "img", aria_label: accessibility_label,
             dangerous_inner_html: drawing,

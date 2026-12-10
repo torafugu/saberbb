@@ -399,6 +399,9 @@ impl GameResultWriter for SqlGameRepository {
     fn update_game_result(&mut self, game: &GameResult) -> Result<(), AppError> {
         info!("save_game_result() started");
         self.db_client.transaction(|tx| {
+            if !super::fielding_scoring::has_column(tx, "count", "fielding_positions")? {
+                tx.execute_batch("ALTER TABLE count ADD COLUMN fielding_positions TEXT")?;
+            }
             update_game_result_header(&self.db_client, tx, game)?;
             super::batting_stat_cache::ensure_catcher_pitch_columns(tx)?;
             super::fielding_scoring::ensure_schema(tx)?;
@@ -742,6 +745,7 @@ impl GameDetailReader for SqlGameRepository {
         game.player_battings = self.load_player_game_batting_views(game.id)?;
         game.player_runnings = self.load_player_game_running_views(game.id)?;
         let conn = self.db_client.get_conn()?;
+        restore_legacy_fielders(&conn, &mut game)?;
         game.pitcher_fatigue = super::pitcher_workload::load_game(&conn, game.id)?;
 
         // Workload and game statistics are saved together for recent games.
@@ -759,6 +763,80 @@ impl GameDetailReader for SqlGameRepository {
 
         Ok(game)
     }
+}
+
+fn restore_legacy_fielders(conn: &Connection, game: &mut GameDetail) -> Result<(), AppError> {
+    use crate::domain::resolver::{
+        fielding_physics::estimate_ball_state_at_time, running_resolver::RunningEvent,
+    };
+    use crate::domain::shared::stadium::FieldingPositions;
+    use crate::domain::util::PolarPosition;
+
+    if !game
+        .innings
+        .iter()
+        .flat_map(|inning| &inning.counts)
+        .any(|c| c.fielding_positions.is_none())
+        || !super::fielding_scoring::has_column(
+            conn,
+            "player_game_fielding",
+            "final_fielder_position",
+        )?
+    {
+        return Ok(());
+    }
+    let battings: BTreeMap<_, _> = game
+        .player_battings
+        .iter()
+        .filter(|b| b.ball.launch_speed > 0.0)
+        .map(|b| (b.count_seq, b))
+        .collect();
+    let running: BTreeMap<_, _> = game
+        .player_runnings
+        .iter()
+        .filter_map(|r| {
+            let leg = match r.event {
+                RunningEvent::GrounderPlay | RunningEvent::TagUp | RunningEvent::Retouch => 1,
+                RunningEvent::DoublePlay => 2,
+                _ => return None,
+            };
+            Some(((r.count_seq, leg), r))
+        })
+        .collect();
+    let mut restored = BTreeMap::<u16, FieldingPositions>::new();
+    let mut stmt = conn.prepare(
+        "SELECT count_seq,seq,catch_fielder_position,final_fielder_position,time_to_field
+        FROM player_game_fielding WHERE game_id=?1 AND seq>0 ORDER BY count_seq,seq",
+    )?;
+    let mut rows = stmt.query([game.id])?;
+    while let Some(row) = rows.next()? {
+        let seq = row.get::<_, u16>(0)?;
+        let Some(batting) = battings.get(&seq) else {
+            continue;
+        };
+        let leg = row.get::<_, u8>(1)?;
+        let positions = restored.entry(seq).or_default();
+        if leg == 1 {
+            let role: Position = row.get(2)?;
+            let (distance, angle, ..) = estimate_ball_state_at_time(row.get(4)?, &batting.ball);
+            positions.set(role, PolarPosition::new(distance, angle));
+        }
+        if let Some(play) = running.get(&(seq, leg))
+            && let Some(role) = row.get::<_, Option<Position>>(3)?
+        {
+            positions.set(role, play.throw_target_base.polar_position());
+        }
+    }
+    for count in game
+        .innings
+        .iter_mut()
+        .flat_map(|inning| &mut inning.counts)
+    {
+        if count.fielding_positions.is_none() {
+            count.fielding_positions = restored.remove(&count.seq);
+        }
+    }
+    Ok(())
 }
 
 impl GamePlayerReader for SqlGameRepository {
@@ -2295,6 +2373,11 @@ mod tests {
         seed_teams(&repo);
         seed_players(&repo);
         seed_game(&repo, 1, 2026, 1, 1, None);
+        let mut positions = crate::domain::shared::stadium::FieldingPositions::default();
+        positions.set(
+            Position::SS,
+            crate::domain::shared::stadium::Base::Second.polar_position(),
+        );
         let game = GameResult {
             position_player_workloads: Default::default(),
             injuries: Vec::new(),
@@ -2306,6 +2389,7 @@ mod tests {
                 seq: 1,
                 tb: TB::Top,
                 counts: vec![Count {
+                    fielding_positions: Some(positions),
                     hit_and_run: false,
                     seq: 1,
                     ball: 1,
@@ -2314,6 +2398,7 @@ mod tests {
                     out: 0,
                 }, Count {
                     seq: 2,
+                    fielding_positions: None,
                     hit_and_run: true,
                     ball: 1,
                     strike: 2,
@@ -2358,6 +2443,8 @@ mod tests {
         assert_eq!(counts, 2);
         let mut counts = repo.load_counts(1, 1, TB::Top).unwrap();
         counts.sort_by_key(|count| count.seq);
+        assert_eq!(counts[0].fielding_positions, Some(positions));
+        assert_eq!(counts[1].fielding_positions, None);
         assert!(!counts[0].hit_and_run);
         assert!(counts[1].hit_and_run);
         std::fs::remove_file(path).ok();
@@ -2891,6 +2978,7 @@ mod tests {
                     seq: 1,
                     tb: TB::Top,
                     counts: vec![Count {
+                        fielding_positions: None,
                         hit_and_run: false,
                         seq: 1,
                         ball: 0,
@@ -2904,6 +2992,7 @@ mod tests {
                     tb: TB::Bottom,
                     counts: vec![
                         Count {
+                            fielding_positions: None,
                             hit_and_run: false,
                             seq: 2,
                             ball: 0,
@@ -2912,6 +3001,7 @@ mod tests {
                             out: 1,
                         },
                         Count {
+                            fielding_positions: None,
                             hit_and_run: false,
                             seq: 4,
                             ball: 0,
@@ -2925,6 +3015,7 @@ mod tests {
                     seq: 2,
                     tb: TB::Top,
                     counts: vec![Count {
+                        fielding_positions: None,
                         hit_and_run: false,
                         seq: 3,
                         ball: 0,
@@ -3040,6 +3131,7 @@ mod tests {
         seed_players(&repo);
         seed_game(&repo, 1, 2026, 1, 1, None);
         let count = Count {
+            fielding_positions: None,
             hit_and_run: false,
             seq: 1,
             ball: 1,

@@ -373,7 +373,7 @@ mod tests {
     fn final_box_score_cursor_includes_later_half_innings() {
         use crate::domain::shared::game::{Count,Inning,TB,GameType};
         use crate::domain::shared::team::Team;
-        let count = |seq| Count {seq,hit_and_run:false,point:0,ball:0,strike:0,out:3};
+        let count = |seq| Count {seq,fielding_positions:None,hit_and_run:false,point:0,ball:0,strike:0,out:3};
         let game = GameDetail {id:1,actual_date:NaiveDate::from_ymd_opt(2026,4,1).unwrap(),away_team:Team::min(1,"A"),home_team:Team::min(2,"B"),game_type:GameType::Regular,stadium:Default::default(),
             innings:vec![Inning {seq:1,tb:TB::Top,counts:vec![count(1),count(2)]},Inning {seq:1,tb:TB::Bottom,counts:vec![count(3)]},Inning {seq:2,tb:TB::Top,counts:vec![count(9)]}],
             away_points:0,home_points:0,player_entries:vec![],player_pitchings:vec![],pitcher_fatigue:Default::default(),pitcher_runs:Default::default(),player_pitching_decisions:vec![],player_home_runs:vec![],player_battings:vec![],player_runnings:vec![]};
