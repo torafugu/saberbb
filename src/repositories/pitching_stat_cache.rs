@@ -87,7 +87,19 @@ pub(super) struct GamePitching {
     current_pitcher: Option<i64>,
 }
 
+impl Line {
+    fn earned_runs(&self) -> u32 {
+        self.runs.saturating_sub(self.unearned_runs).saturating_sub(self.unclassified_runs)
+    }
+}
+
 impl GamePitching {
+    pub(super) fn era(&self, pitcher: i64) -> Option<f64> {
+        let line = self.lines.get(&pitcher)?;
+        (line.outs > 0 && line.unclassified_runs == 0)
+            .then(|| 27.0 * f64::from(line.earned_runs()) / f64::from(line.outs))
+    }
+
     pub(super) fn start_half(&mut self) {
         self.responsible.clear();
         self.tainted.clear();
@@ -222,10 +234,7 @@ impl GamePitching {
                     .iter()
                     .any(|side| side.first_pitcher == Some(player) && !side.used_reliever);
             let qs_eligible = line.started && line.outs >= 18;
-            let earned_runs = line
-                .runs
-                .saturating_sub(line.unearned_runs)
-                .saturating_sub(line.unclassified_runs);
+            let earned_runs = line.earned_runs();
             // A quality start is definite when every run is classified, or when the
             // raw run count is already low enough that earned runs cannot exceed three.
             let clear_quality_start = if line.unclassified_runs == 0 {

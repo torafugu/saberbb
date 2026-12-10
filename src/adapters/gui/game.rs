@@ -106,6 +106,8 @@ fn GameLoaded(game:SharedGame)->Element {
 
 #[component]
 fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
+    let id = game.0.id;
+    let matchups = use_resource(move || async move { blocking(move || viewing::replay_matchups(id)).await });
     let mut c=cursor.read().clone();
     if !c.has_counts(){return rsx!{p {class:"empty",{tr("この試合の一球記録はありません。")}}};}
     let count=c.current_count();
@@ -180,7 +182,7 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
                 if let Some(b)=batting {if b.ball.launch_speed>0.0 {p {class:"muted",{bilingual(format!("打球速度 {:.1} km/h / 打球角度 {:.1}°",b.ball.launch_speed*3.6,b.ball.launch_angle),format!("Exit velocity {:.1} km/h / Launch angle {:.1}°",b.ball.launch_speed*3.6,b.ball.launch_angle))}}}}
             }
             div {class:"replay-pitches",
-                {pitch_sequence::render(&game.0, &c)}
+                {pitch_sequence::render(&game.0, &c, matchups.read().as_ref().map(Result::as_ref))}
                 section {class:"replay-runners",
                     ReplayField {game: game.clone(), runners}
                     for steal in c.current_steal_views() {

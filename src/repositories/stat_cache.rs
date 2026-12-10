@@ -1,5 +1,6 @@
 //! Derived, per-game additive statistics. Rates are calculated after summing counts.
 use super::{batting_stat_cache, pitching_stat_cache};
+pub(crate) use batting_stat_cache::{load_replay_matchups, ReplayMatchups};
 use crate::repositories::db::DbClient;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
@@ -156,6 +157,30 @@ mod tests {
             INSERT INTO count(game_id,seq,inning_seq,inning_tb,point) VALUES(1,1,1,'Top',1),(1,2,1,'Top',0),(2,1,1,'Top',2);
             INSERT INTO player_game_pitching_decision VALUES(1,10,'Win');").unwrap();
     }
+    #[test]
+    fn matchup_replay_counts_only_earlier_games_and_plays() {
+        let conn = fixture();
+        conn.execute_batch("
+            ALTER TABLE game ADD COLUMN season INTEGER DEFAULT 2026;
+            ALTER TABLE game ADD COLUMN seq INTEGER DEFAULT 1;
+            ALTER TABLE game ADD COLUMN game_type TEXT DEFAULT 'Regular';
+            CREATE TABLE pitcher_info(player_id INTEGER, throw_side TEXT);
+            INSERT INTO pitcher_info VALUES(10,'Left');
+            INSERT INTO player_game_entry VALUES(1,1,'DH',1,2),(2,1,'DH',1,1),(1,10,'P',1,2);
+            UPDATE count SET out=seq-1 WHERE game_id=1;
+        ").unwrap();
+        refresh_game(&conn, 1).unwrap();
+        refresh_game(&conn, 2).unwrap();
+        let first = load_replay_matchups(&conn, 1).unwrap();
+        assert_eq!(first.throws[&10], crate::domain::shared::player::RL::Left);
+        let opening = &first.plays[&1];
+        assert_eq!((opening.season_at_bats, opening.season_hits, opening.era), (1, 1, None));
+        let next = &first.plays[&2];
+        assert_eq!((next.season_at_bats, next.season_hits, next.era), (2, 1, Some(27.0)));
+        let second = load_replay_matchups(&conn, 2).unwrap();
+        assert_eq!((second.plays[&1].season_at_bats, second.plays[&1].season_hits), (3, 2));
+    }
+
     #[test]
     fn refresh_is_idempotent_and_replaces_contributions_in_totals() {
         let conn=fixture();refresh_game(&conn,1).unwrap();refresh_game(&conn,2).unwrap();refresh_game(&conn,1).unwrap();

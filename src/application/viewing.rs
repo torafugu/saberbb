@@ -263,7 +263,7 @@ pub fn season_standings(season:u16, league:u16, catalog:&Catalog)->Result<TableD
     Ok(standings_table(standings,league,0,catalog))
 }
 
-fn decimal_rate(value:f64)->String {
+pub(crate) fn decimal_rate(value:f64)->String {
     let value=format!("{value:.3}");
     value.strip_prefix('0').unwrap_or(&value).to_string()
 }
@@ -432,4 +432,14 @@ mod tests {
         assert_eq!(table.rows[0][13],".250");assert_eq!(table.rows[0][14],"2.50");
     }
 
+}
+
+pub(crate) use crate::repositories::stat_cache::ReplayMatchups;
+
+pub(crate) fn replay_matchups(game: u32) -> Result<ReplayMatchups> {
+    use crate::repositories::{db::DbClient, stat_cache};
+    let db = DbClient::new()?;
+    stat_cache::ensure_ready(&db)?;
+    let conn = db.get_conn()?;
+    stat_cache::load_replay_matchups(&conn, game)
 }
