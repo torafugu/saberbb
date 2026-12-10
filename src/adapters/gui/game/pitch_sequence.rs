@@ -21,27 +21,22 @@ pub(super) fn render(
     game: &GameDetail,
     cursor: &GameCursor,
     matchups: Option<Result<&super::viewing::ReplayMatchups, &String>>,
-) -> Element {
-    let Some(start) = game
+) -> Option<(Element, Element)> {
+    let start = game
         .innings
         .iter()
         .find(|i| i.is(cursor.inning_seq, cursor.inning_tb))
-        .and_then(|i| i.counts.iter().map(|c| c.seq).min())
-    else {
-        return rsx! {};
-    };
+        .and_then(|i| i.counts.iter().map(|c| c.seq).min())?;
     let mut history: Vec<_> = game
         .player_battings
         .iter()
         .filter(|b| (start..=cursor.count_seq).contains(&b.count_seq))
         .collect();
     history.sort_unstable_by_key(|b| b.count_seq);
-    let Some(last) = history.last().copied() else {
-        return rsx! {};
-    };
+    let last = history.last().copied()?;
     // A runner-only play between plate appearances has no active pitch sequence.
     if last.count_seq < cursor.count_seq && !continues_at_bat(last.result) {
-        return rsx! {};
+        return None;
     }
     let first = history[..history.len() - 1]
         .iter()
@@ -58,7 +53,7 @@ pub(super) fn render(
         })
         .collect();
     if pitches.is_empty() {
-        return rsx! {};
+        return None;
     }
 
     let mut left = -178.0_f64;
@@ -74,7 +69,7 @@ pub(super) fn render(
         bottom = bottom.max(y + 12.0);
     }
     let label = tr("投球コース（捕手視点）");
-    rsx! {
+    let sequence = rsx! {
         figure {class:"replay-zone",
         svg {class:"pitch-zone", view_box:"{left} {top} {right-left} {bottom-top}",role:"img","aria-label":"{label}",
             // Catcher's mask, chest protector, bent legs and mitt.
@@ -106,18 +101,23 @@ pub(super) fn render(
         }
         }
         div {class:"replay-history",
-            match matchups {
-                Some(Ok(stats)) => matchup_cards(game, cursor.count_seq, last, stats),
-                Some(Err(error)) => rsx! {p {class:"error","{error}"}},
-                None => rsx! {p {class:"muted",{tr("試合詳細を読み込み中…")}}},
-            }
             div {class:"table-scroll",table { aria_label: bilingual("配球履歴".into(),"Pitch sequence".into()),
             thead {tr {for label in [bilingual("球順".into(),"No.".into()),bilingual("球種".into(),"Pitch".into()),bilingual("球速".into(),"Speed".into()), bilingual("結果".into(),"Result".into())] {th {scope:"col","{label}"}}}}
             tbody {for (i,(b,p)) in pitches.iter().enumerate() {
                 tr {key:"{b.count_seq}",td {"{i+1}"} td {"{p.pitch_type}"} td {"{p.speed*3.6:.1} km/h"} td {{pitch_result(b,p.actual_location.x,p.actual_location.y)}}}
             }}
         }}}
-    }
+    };
+    let matchup = rsx! {
+        div {class:"replay-matchup",
+            match matchups {
+                Some(Ok(stats)) => matchup_cards(game, cursor.count_seq, last, stats),
+                Some(Err(error)) => rsx! {p {class:"error","{error}"}},
+                None => rsx! {p {class:"muted",{tr("試合詳細を読み込み中…")}}},
+            }
+        }
+    };
+    Some((sequence, matchup))
 }
 
 fn pitch_result(b: &PlayerGameBattingView, x: f64, y: f64) -> String {
