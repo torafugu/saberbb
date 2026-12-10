@@ -53,6 +53,11 @@ impl Harness {
     }
 }
 
+fn replay_index_is(html: &str, index: usize) -> bool {
+    html.split("<input ").skip(1).filter_map(|input| input.split_once('>'))
+        .any(|(attrs, _)| attrs.contains("type=\"range\"") && attrs.contains(&format!("value=\"{index}\"")))
+}
+
 pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     std::fs::create_dir_all(output)?;
     dioxus::html::set_event_converter(Box::new(SerializedHtmlEventConverter));
@@ -65,7 +70,7 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     h.click(&first).await?;
     anyhow::ensure!(h.html().contains("試合概要"),"game selection did not open detail");
     h.click("game-tab-1").await?;
-    anyhow::ensure!(h.html().contains("プレー 1 /"),"replay did not start at first pitch");
+    anyhow::ensure!(replay_index_is(&h.html(), 0),"replay did not start at first pitch");
     anyhow::ensure!(
         h.html().contains(r#"id="stadium-boundary""#)
             && h.html().contains(r#"id="fence""#)
@@ -73,9 +78,9 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
         "the replay must render the shared stadium SVG",
     );
     h.click("replay-next").await?;
-    anyhow::ensure!(h.html().contains("プレー 2 /"),"next pitch did not advance");
+    anyhow::ensure!(replay_index_is(&h.html(), 1),"next pitch did not advance");
     h.click("replay-prev").await?;
-    anyhow::ensure!(h.html().contains("プレー 1 /"),"previous pitch did not return");
+    anyhow::ensure!(replay_index_is(&h.html(), 0),"previous pitch did not return");
     h.save(output,"replay")?;
     h.click("game-tab-2").await?;anyhow::ensure!(h.html().contains(">PA<"),"game batting table missing");
     h.click("game-tab-3").await?;

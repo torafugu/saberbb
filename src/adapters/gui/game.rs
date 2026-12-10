@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::application::viewing::{self,Catalog};
 use crate::domain::resolver::running_resolver::RunningEvent;
 use crate::domain::shared::{
-    game::GameDetail, game_cursor::GameCursor, game_state::Ruling, player::Position, stadium::Base,
+    game::GameDetail, game_cursor::GameCursor, game_state::Ruling, stadium::Base,
 };
 use super::{blocking,tables::{DataTable,ErrorPanel}};
 
@@ -117,36 +117,12 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
     let max=positions.len().saturating_sub(1);
     let current_board = viewing::scoreboard(&c.current_scoreboard());
     let batting=c.current_batting_view();
-    let batter=batting.map(|b|b.batter.full_name()).unwrap_or_else(||"—".into());
     let runners_view = c.current_running_view();
     let pickoff = runners_view.as_ref().filter(|play| play.event.is_pickoff());
-    let outcome = if let Some(play) = pickoff {
-        tr(match (play.event, play.ruling) {
-            (RunningEvent::PickoffError, _) => "牽制悪送球",
-            (_, Ruling::Out) => "牽制アウト",
-            _ => "牽制球・帰塁",
-        })
-    } else {
-        batting.and_then(|b| b.outcome().ok()).unwrap_or_else(|| tr("記録なし"))
-    };
     let pitching=c.current_pitching_view().ok();
-    let pitcher_id = pitching.map(|p| p.pitcher_id).or_else(|| batting.map(|b| b.pitcher_id))
-        .or_else(|| {
-            pickoff?;
-            let defense = if matches!(c.inning_tb, crate::domain::shared::game::TB::Top) {
-                game.0.home_team.id
-            } else {
-                game.0.away_team.id
-            };
-            game.0.player_entries.iter()
-                .find(|entry| entry.is_position(defense, Position::P, c.count_seq))
-                .map(|entry| entry.player.id)
-        });
-    let pitcher = game.0.player_entries.iter().find(|entry| Some(entry.player.id) == pitcher_id)
-        .map(|entry| entry.player.full_name()).unwrap_or_else(|| "—".into());
     let caught_stealing = c.current_steal_views().any(|play| play.ruling == Ruling::Out);
     let runners=[c.has_runner_on_first(),c.has_runner_on_second(),c.has_runner_on_third()];
-    let half=if matches!(c.inning_tb,crate::domain::shared::game::TB::Top){tr("表")}else{tr("裏")};
+    let inning = crate::I18nManager::global().inning(c.inning_seq, c.inning_tb);
     rsx!{
         div {class:"replay-controls",
             button {id:format!("replay-prev"),disabled:current==0,onclick:move |_|cursor.write().prev(),{tr("← 前の球")}}
@@ -154,23 +130,20 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
                 oninput:move |e|{if let Ok(index)=e.value().parse::<usize>(){if let Some((inning,tb,seq))=positions.get(index){let mut c=cursor.write();c.inning_seq=*inning;c.inning_tb=*tb;c.count_seq=*seq;}}}}
             button {id:format!("replay-next"),disabled:current==max,onclick:move |_|cursor.write().next(),{tr("次の球 →")}}
         }
-        p {class:"muted",{bilingual(format!("{}回{} · プレー {} / {} · {} 攻撃",c.inning_seq,half,current+1,max+1,c.current_batting_team_name()),format!("{} {} · Play {} / {} · {} batting",half,c.inning_seq,current+1,max+1,c.current_batting_team_name()))}}
         DataTable {data:current_board,interactive:false,show_heading:false}
         div {class:"replay-layout", div {class:"replay-grid",
             section {class:"replay-summary",
-                if let Some(play) = pickoff {
-                    if let Some(runner) = &play.target_runner {
-                        h3 { "{pitcher} → {runner.full_name()}" }
+                div {class:"replay-count",
+                    strong {"{inning}"}
+                    for (label, color, value) in [("BALL", "ball", count.ball), ("STRIKE", "strike", count.strike), ("OUT", "out", count.out)] {
+                        span {class:"replay-count-group {color}", role:"img", aria_label:"{label} {value}",
+                            span {"{label}"}
+                            for _ in 0..value {
+                                span {class:"count-light"}
+                            }
+                        }
                     }
-                } else {
-                    h3 {"{pitcher} → {batter}"}
                 }
-                div {class:"metric-grid",
-                    div {class:"metric",small {"BALL"}strong {"{count.ball}"}}
-                    div {class:"metric",small {"STRIKE"}strong {"{count.strike}"}}
-                    div {class:"metric",small {"OUT"}strong {"{count.out}"}}
-                }
-                h2 {"{outcome}"}
                 if count.hit_and_run {
                     p {class:"muted", {tr("ヒットエンドラン")}}
                 }
@@ -185,6 +158,16 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
                 {pitch_sequence::render(&game.0, &c, matchups.read().as_ref().map(Result::as_ref))}
                 section {class:"replay-runners",
                     ReplayField {game: game.clone(), runners}
+                    if let Some(play) = pickoff {
+                        p {
+                            if let Some(runner) = &play.target_runner { "{runner.full_name()} · " }
+                            {tr(match (play.event, play.ruling) {
+                                (RunningEvent::PickoffError, _) => "牽制悪送球",
+                                (_, Ruling::Out) => "牽制アウト",
+                                _ => "牽制球・帰塁",
+                            })}
+                        }
+                    }
                     for steal in c.current_steal_views() {
                         p { key: "{steal.seq}",
                             {format!(
