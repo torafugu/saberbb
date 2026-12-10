@@ -95,3 +95,14 @@
   }
   .replay-zone, .replay-runners { width: min(100%,300px); justify-self: center; }
 }
+
+.matchup-card { display: grid; grid-template-columns: auto minmax(0,1fr); border-bottom: 1px solid #dde5e1; }
+.matchup-card h3 { align-self: stretch; align-content: center; background: #edf4f1; padding: 5px; font-size: 12px; }
+.matchup-card header { display: flex; align-items: baseline; justify-content: space-between; gap: 4px; padding: 5px 7px; background: #f5f8f6; }
+.matchup-card header strong { overflow-wrap: anywhere; }
+.matchup-card header span { white-space: nowrap; font-size: 12px; }
+.matchup-pitching { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); margin: 0; text-align: center; }
+.matchup-pitching dt, .matchup-average span { font-size: 12px; color: #526b60; }
+.matchup-pitching dd { margin: 0; padding: 2px; }
+.matchup-average, .matchup-results { margin: 0; padding: 2px 7px; font-size: 13px; }
+.matchup-hit { color: #a33227; font-weight: 600; }

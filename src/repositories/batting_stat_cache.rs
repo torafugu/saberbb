@@ -136,7 +136,11 @@ pub(super) fn fill(conn: &Connection, game: Option<u32>) -> Result<()> {
     Ok(())
 }
 
-fn fill_game(conn: &Connection, game: u32) -> Result<()> {
+fn score_game(
+    conn: &Connection,
+    game: u32,
+    mut on_play: impl FnMut(u32, Option<i64>, Option<i64>, &BTreeMap<i64, Line>, &GamePitching),
+) -> Result<(BTreeMap<i64, Line>, GamePitching)> {
     let mut lines = BTreeMap::<i64, Line>::new();
     let mut pitching = GamePitching::default();
     let mut entries =
@@ -525,8 +529,14 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
         {
             pitching.record_runs(pitcher, points, &scorers);
         }
+        on_play(seq, pitcher, batter, &lines, &pitching);
     }
 
+    Ok((lines, pitching))
+}
+
+fn fill_game(conn: &Connection, game: u32) -> Result<()> {
+    let (lines, pitching) = score_game(conn, game, |_, _, _, _, _| {})?;
     let mut insert = conn.prepare_cached(&format!(
         "INSERT INTO game_batting_stat_cache(game_id,player_id,{COUNTS})
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,1,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)"
@@ -556,4 +566,47 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
         ])?;
     }
     pitching.save(conn, game)
+}
+
+/// Cumulative batting and pitching figures after each recorded play.
+#[derive(Default)]
+pub(crate) struct ReplayMatchups {
+    pub throws: BTreeMap<i64, RL>,
+    pub plays: BTreeMap<u32, ReplayFigures>,
+}
+
+pub(crate) struct ReplayFigures {
+    pub pitcher: Option<i64>,
+    pub era: Option<f64>,
+    pub season_at_bats: u32,
+    pub season_hits: u32,
+}
+
+pub(crate) fn load_replay_matchups(conn: &Connection, game: u32) -> Result<ReplayMatchups> {
+    let mut query = conn.prepare(
+        "SELECT b.player_id, SUM(b.ab), SUM(b.single+b.double+b.triple+b.homerun)
+         FROM game current JOIN game g ON g.season=current.season AND g.game_type=current.game_type
+         JOIN game_batting_stat_cache b ON b.game_id=g.id
+         WHERE current.id=?1 AND g.actual_date!='1900-01-01'
+           AND (g.actual_date,COALESCE(g.seq,0),g.id)<(current.actual_date,COALESCE(current.seq,0),current.id)
+           AND b.player_id IN (SELECT player_id FROM player_game_entry WHERE game_id=?1)
+         GROUP BY b.player_id")?;
+    let prior = query.query_map([game], |r| Ok((r.get::<_, i64>(0)?, (r.get::<_, u32>(1)?, r.get::<_, u32>(2)?))))?
+        .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+    let mut hands = conn.prepare("SELECT player_id,throw_side FROM pitcher_info
+        WHERE player_id IN (SELECT player_id FROM player_game_entry WHERE game_id=?1)")?;
+    let throws = hands.query_map([game], |r| Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    let mut plays = BTreeMap::new();
+    score_game(conn, game, |seq, pitcher, batter, lines, pitching| {
+        let (mut ab, mut hits) = batter.and_then(|id| prior.get(&id).copied()).unwrap_or_default();
+        if let Some(line) = batter.and_then(|id| lines.get(&id)) {
+            ab += line.ab;
+            hits += line.single + line.double + line.triple + line.homerun;
+        }
+        plays.insert(seq, ReplayFigures {
+            pitcher, era: pitcher.and_then(|id| pitching.era(id)),
+            season_at_bats: ab, season_hits: hits,
+        });
+    })?;
+    Ok(ReplayMatchups { throws, plays })
 }

@@ -17,7 +17,11 @@ fn continues_at_bat(result: BattingResult) -> bool {
     ) || result.is_balk()
 }
 
-pub(super) fn render(game: &GameDetail, cursor: &GameCursor) -> Element {
+pub(super) fn render(
+    game: &GameDetail,
+    cursor: &GameCursor,
+    matchups: Option<Result<&super::viewing::ReplayMatchups, &String>>,
+) -> Element {
     let Some(start) = game
         .innings
         .iter()
@@ -101,12 +105,18 @@ pub(super) fn render(game: &GameDetail, cursor: &GameCursor) -> Element {
             }
         }
         }
-        div {class:"replay-history table-scroll",table { aria_label: bilingual("配球履歴".into(),"Pitch sequence".into()),
+        div {class:"replay-history",
+            match matchups {
+                Some(Ok(stats)) => matchup_cards(game, cursor.count_seq, last, stats),
+                Some(Err(error)) => rsx! {p {class:"error","{error}"}},
+                None => rsx! {p {class:"muted",{tr("試合詳細を読み込み中…")}}},
+            }
+            div {class:"table-scroll",table { aria_label: bilingual("配球履歴".into(),"Pitch sequence".into()),
             thead {tr {for label in [bilingual("球順".into(),"No.".into()),bilingual("球種".into(),"Pitch".into()),bilingual("球速".into(),"Speed".into()), bilingual("結果".into(),"Result".into())] {th {scope:"col","{label}"}}}}
             tbody {for (i,(b,p)) in pitches.iter().enumerate() {
                 tr {key:"{b.count_seq}",td {"{i+1}"} td {"{p.pitch_type}"} td {"{p.speed*3.6:.1} km/h"} td {{pitch_result(b,p.actual_location.x,p.actual_location.y)}}}
             }}
-        }}
+        }}}
     }
 }
 
@@ -119,5 +129,100 @@ fn pitch_result(b: &PlayerGameBattingView, x: f64, y: f64) -> String {
         }
     } else {
         b.outcome().unwrap_or_else(|_| b.result.to_string())
+    }
+}
+
+fn matchup_cards(
+    game: &GameDetail,
+    seq: u16,
+    batter: &PlayerGameBattingView,
+    stats: &super::viewing::ReplayMatchups,
+) -> Element {
+    let current = stats.plays.get(&u32::from(seq));
+    let pitcher = current
+        .and_then(|play| play.pitcher)
+        .unwrap_or(batter.pitcher_id);
+    let name = game
+        .player_entries
+        .iter()
+        .find(|entry| entry.player.id == pitcher)
+        .map(|entry| entry.player.full_name())
+        .unwrap_or_else(|| "—".into());
+    let pitches = game
+        .player_pitchings
+        .iter()
+        .filter(|p| p.pitcher_id == pitcher && p.count_seq <= seq)
+        .count();
+    let mut results = Vec::new();
+    let mut faced = 0;
+    for play in game
+        .player_battings
+        .iter()
+        .filter(|b| b.count_seq <= seq && !continues_at_bat(b.result))
+    {
+        if play.pitcher_id == pitcher {
+            faced += 1;
+        }
+        if play.batter.id == batter.batter.id {
+            results.push(play);
+        }
+    }
+    results.sort_unstable_by_key(|play| play.count_seq);
+    let era = current
+        .and_then(|p| p.era)
+        .map(|v| format!("{v:.2}"))
+        .unwrap_or_else(|| "—".into());
+    let batting_line = stats
+        .plays
+        .get(&u32::from(batter.count_seq))
+        .map(|p| {
+            let avg = if p.season_at_bats == 0 {
+                "—".into()
+            } else {
+                super::viewing::decimal_rate(f64::from(p.season_hits) / f64::from(p.season_at_bats))
+            };
+            format!("{avg} ({}–{})", p.season_at_bats, p.season_hits)
+        })
+        .unwrap_or_else(|| "—".into());
+    let throws = match stats.throws.get(&pitcher) {
+        Some(RL::Right) => bilingual("右投".into(), "RHP".into()),
+        Some(RL::Left) => bilingual("左投".into(), "LHP".into()),
+        None => "—".into(),
+    };
+    let bats = match batter.batting_side {
+        Some(RL::Right) => bilingual("右打".into(), "Bats R".into()),
+        Some(RL::Left) => bilingual("左打".into(), "Bats L".into()),
+        None => "—".into(),
+    };
+    rsx! {
+        section {class:"matchup-card",
+            h3 {{tr("投手")}}
+            div {
+                header {strong {"{name}"} span {"{throws}"}}
+                dl {class:"matchup-pitching",
+                    for (label, value) in [
+                        (bilingual("投球数".into(),"Pitches".into()),pitches.to_string()),
+                        (bilingual("打者数".into(),"BF".into()),faced.to_string()),
+                        (bilingual("防御率".into(),"ERA".into()),era)
+                    ] {div {dt {"{label}"} dd {"{value}"}}}
+                }
+            }
+        }
+        section {class:"matchup-card",
+            h3 {{bilingual("打者".into(),"Batter".into())}}
+            div {
+                header {strong {"{batter.batter.full_name()}"} span {"{bats}"}}
+                p {class:"matchup-average",span {{bilingual("打率".into(),"AVG".into())}} " {batting_line}"}
+                p {class:"matchup-results",
+                    if results.is_empty() {"—"}
+                    for (i,play) in results.iter().enumerate() {
+                        if i>0 {" / "}
+                        span {class:if matches!(play.result, BattingResult::Single | BattingResult::Double | BattingResult::Triple | BattingResult::HomeRun) {"matchup-hit"} else {""},
+                            {play.outcome().unwrap_or_else(|_| play.result.to_string())}
+                        }
+                    }
+                }
+            }
+        }
     }
 }
