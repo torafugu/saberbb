@@ -983,6 +983,7 @@ mod tests {
 
     fn batting_view(count_seq: u16, batter_id: i64) -> PlayerGameBattingView {
         PlayerGameBattingView {
+            time_to_field: None,
             batting_side: None,
             catcher_passed_ball: false,
             count_seq,
@@ -1005,6 +1006,7 @@ mod tests {
         result: BattingResult,
     ) -> PlayerGameBattingView {
         PlayerGameBattingView {
+            time_to_field: None,
             batting_side: None,
             catcher_passed_ball: false,
             count_seq,

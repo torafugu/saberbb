@@ -220,7 +220,16 @@ impl Stadium {
         occupied: [bool; 3],
         positions: FieldingPositions,
     ) -> Document {
-        field_svg(self, Some(occupied), positions)
+        self.replay_play_svg(occupied, positions, &[])
+    }
+
+    pub fn replay_play_svg(
+        &self,
+        occupied: [bool; 3],
+        positions: FieldingPositions,
+        ball_path: &[PolarPosition],
+    ) -> Document {
+        field_svg(self, Some(occupied), positions, ball_path)
     }
 
     pub fn fence_distance_at_angle(&self, angle: f64) -> Result<f64, GameError> {
@@ -269,13 +278,14 @@ pub fn draw(document: Document) {
 }
 
 pub fn generate_svg() -> Document {
-    field_svg(&Stadium::default(), None, FieldingPositions::default())
+    field_svg(&Stadium::default(), None, FieldingPositions::default(), &[])
 }
 
 fn field_svg(
     stadium: &Stadium,
     replay_occupancy: Option<[bool; 3]>,
     positions: FieldingPositions,
+    ball_path: &[PolarPosition],
 ) -> Document {
     const FENCE_STROKE_WIDTH: f64 = 7.0;
     let occupied = replay_occupancy.unwrap_or_default();
@@ -499,6 +509,32 @@ fn field_svg(
             .set("fill", "white")
             .set("stroke", "none"),
     );
+
+    if let Some(endpoint) = ball_path.last() {
+        let mut line = Data::new().move_to((home_x, home_y));
+        for point in ball_path {
+            line = line.line_to(polar_to_svg(home_x, home_y, point, scale));
+        }
+        let (x, y) = polar_to_svg(home_x, home_y, endpoint, scale);
+        let path = Path::new().set("d", line).set("fill", "none");
+        document = document.add(
+            svg::node::element::Group::new()
+                .set("id", "batted-ball-path")
+                .set("clip-path", "url(#stadium-boundary)")
+                .set("stroke-linejoin", "round")
+                .add(path.clone().set("stroke", "white").set("stroke-width", 7))
+                .add(path.set("stroke", "#c54b18").set("stroke-width", 4))
+                .add(
+                    Circle::new()
+                        .set("cx", x)
+                        .set("cy", y)
+                        .set("r", 7)
+                        .set("fill", "#c54b18")
+                        .set("stroke", "white")
+                        .set("stroke-width", 2),
+                ),
+        );
+    }
 
     let replay = replay_occupancy.is_some();
     let mut labels = Vec::<(f64, f64)>::new();

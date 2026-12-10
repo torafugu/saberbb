@@ -161,7 +161,8 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
                 div {class:"replay-column", {sequence}}
                 div {class:"replay-column",
                     section {class:"replay-runners",
-                        ReplayField {game: game.clone(), runners, positions: count.fielding_positions.unwrap_or_default()}
+                        ReplayField {game: game.clone(), runners, positions: count.fielding_positions.unwrap_or_default(),
+                            ball_path: batting.map(|b| b.ball.replay_path(b.time_to_field)).unwrap_or_default()}
                         if let Some(play) = pickoff {
                             p {
                                 if let Some(runner) = &play.target_runner { "{runner.full_name()} · " }
@@ -211,6 +212,7 @@ fn ReplayField(
     game: SharedGame,
     runners: [bool; 3],
     positions: crate::domain::shared::stadium::FieldingPositions,
+    ball_path: Vec<crate::domain::util::PolarPosition>,
 ) -> Element {
     let stadium = &game.0.stadium;
     let accessibility_label = format!(
@@ -221,7 +223,18 @@ fn ReplayField(
             "Fielders and baserunners".into()
         )
     );
-    let drawing = stadium.replay_fielders_svg(runners, positions).to_string();
+    let accessibility_label = if ball_path.is_empty() {
+        accessibility_label
+    } else {
+        format!(
+            "{} · {}",
+            accessibility_label,
+            bilingual("打球の軌跡".into(), "Batted-ball path".into())
+        )
+    };
+    let drawing = stadium
+        .replay_play_svg(runners, positions, &ball_path)
+        .to_string();
     rsx! {
         div { class: "field", role: "img", aria_label: accessibility_label,
             dangerous_inner_html: drawing,
