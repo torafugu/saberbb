@@ -57,11 +57,15 @@
   align-items: start;
 }
 .replay-grid > * { min-width: 0; margin: 0; }
-.replay-summary { grid-area: summary; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 10px 0; }
-.replay-summary .metric-grid { margin: 0; gap: 14px; }
-.replay-summary .metric { display: flex; align-items: baseline; gap: 4px; }
-.replay-summary .metric strong { font-size: 17px; margin: 0; }
-.replay-summary h2, .replay-summary p { margin: 0; }
+.replay-summary { grid-area: summary; padding: 10px 0; }
+.replay-summary p { margin: 0; }
+.replay-count, .replay-count-group { display: inline-flex; align-items: center; white-space: nowrap; }
+.replay-count { gap: clamp(6px, 1vw, 14px); }
+.replay-count-group { gap: 2px; font-size: 12px; font-weight: 700; }
+.count-light { width: 11px; height: 11px; border: 1px solid #0003; border-radius: 50%; background: var(--light); }
+.replay-count-group.ball { --light: #15ac47; }
+.replay-count-group.strike { --light: #f1c900; }
+.replay-count-group.out { --light: #e64338; }
 .replay-pitches {
   grid-area: pitches;
   display: grid;
