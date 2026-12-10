@@ -123,6 +123,9 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
     let caught_stealing = c.current_steal_views().any(|play| play.ruling == Ruling::Out);
     let runners=[c.has_runner_on_first(),c.has_runner_on_second(),c.has_runner_on_third()];
     let inning = crate::I18nManager::global().inning(c.inning_seq, c.inning_tb);
+    let (sequence, matchup) = pitch_sequence::render(
+        &game.0, &c, matchups.read().as_ref().map(Result::as_ref),
+    ).unzip();
     rsx!{
         div {class:"replay-controls",
             button {id:format!("replay-prev"),disabled:current==0,onclick:move |_|cursor.write().prev(),{tr("← 前の球")}}
@@ -155,43 +158,46 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
                 if let Some(b)=batting {if b.ball.launch_speed>0.0 {p {class:"muted",{bilingual(format!("打球速度 {:.1} km/h / 打球角度 {:.1}°",b.ball.launch_speed*3.6,b.ball.launch_angle),format!("Exit velocity {:.1} km/h / Launch angle {:.1}°",b.ball.launch_speed*3.6,b.ball.launch_angle))}}}}
             }
             div {class:"replay-pitches",
-                {pitch_sequence::render(&game.0, &c, matchups.read().as_ref().map(Result::as_ref))}
-                section {class:"replay-runners",
-                    ReplayField {game: game.clone(), runners, positions: count.fielding_positions.unwrap_or_default()}
-                    if let Some(play) = pickoff {
-                        p {
-                            if let Some(runner) = &play.target_runner { "{runner.full_name()} · " }
-                            {tr(match (play.event, play.ruling) {
-                                (RunningEvent::PickoffError, _) => "牽制悪送球",
-                                (_, Ruling::Out) => "牽制アウト",
-                                _ => "牽制球・帰塁",
-                            })}
+                div {class:"replay-column", {sequence}}
+                div {class:"replay-column",
+                    section {class:"replay-runners",
+                        ReplayField {game: game.clone(), runners, positions: count.fielding_positions.unwrap_or_default()}
+                        if let Some(play) = pickoff {
+                            p {
+                                if let Some(runner) = &play.target_runner { "{runner.full_name()} · " }
+                                {tr(match (play.event, play.ruling) {
+                                    (RunningEvent::PickoffError, _) => "牽制悪送球",
+                                    (_, Ruling::Out) => "牽制アウト",
+                                    _ => "牽制球・帰塁",
+                                })}
+                            }
+                        }
+                        for steal in c.current_steal_views() {
+                            p { key: "{steal.seq}",
+                                {format!(
+                                    "{} · {} · {}",
+                                    steal.target_runner.as_ref().map(|runner| runner.full_name()).unwrap_or_else(|| "—".into()),
+                                    tr(match steal.throw_target_base {
+                                        Base::Home => "本塁",
+                                        Base::First => "一塁",
+                                        Base::Second => "二塁",
+                                        Base::Third => "三塁",
+                                    }),
+                                    tr(match steal.ruling {
+                                        Ruling::Out => "盗塁アウト",
+                                        Ruling::Safe if caught_stealing => "盗塁で進塁",
+                                        Ruling::Safe => "盗塁成功",
+                                    }),
+                                )}
+                            }
+                        }
+                        if let Some(r)=runners_view.as_ref(){
+                            p {{format!("{}: {}",tr("一塁"),r.runner_1st.as_ref().map(|p|p.full_name()).unwrap_or_else(||"—".into()))}}
+                            p {{format!("{}: {}",tr("二塁"),r.runner_2nd.as_ref().map(|p|p.full_name()).unwrap_or_else(||"—".into()))}}
+                            p {{format!("{}: {}",tr("三塁"),r.runner_3rd.as_ref().map(|p|p.full_name()).unwrap_or_else(||"—".into()))}}
                         }
                     }
-                    for steal in c.current_steal_views() {
-                        p { key: "{steal.seq}",
-                            {format!(
-                                "{} · {} · {}",
-                                steal.target_runner.as_ref().map(|runner| runner.full_name()).unwrap_or_else(|| "—".into()),
-                                tr(match steal.throw_target_base {
-                                    Base::Home => "本塁",
-                                    Base::First => "一塁",
-                                    Base::Second => "二塁",
-                                    Base::Third => "三塁",
-                                }),
-                                tr(match steal.ruling {
-                                    Ruling::Out => "盗塁アウト",
-                                    Ruling::Safe if caught_stealing => "盗塁で進塁",
-                                    Ruling::Safe => "盗塁成功",
-                                }),
-                            )}
-                        }
-                    }
-                    if let Some(r)=runners_view.as_ref(){
-                        p {{format!("{}: {}",tr("一塁"),r.runner_1st.as_ref().map(|p|p.full_name()).unwrap_or_else(||"—".into()))}}
-                        p {{format!("{}: {}",tr("二塁"),r.runner_2nd.as_ref().map(|p|p.full_name()).unwrap_or_else(||"—".into()))}}
-                        p {{format!("{}: {}",tr("三塁"),r.runner_3rd.as_ref().map(|p|p.full_name()).unwrap_or_else(||"—".into()))}}
-                    }
+                    {matchup}
                 }
             }
             {lineup::render(&game.0.away_team, &game.0.player_entries, c.count_seq, batting.map(|b| b.batter.id), false)}
