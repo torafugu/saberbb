@@ -192,10 +192,12 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
                                 )}
                             }
                         }
-                        if let Some(r)=runners_view.as_ref(){
-                            p {{format!("{}: {}",tr("一塁"),r.runner_1st.as_ref().map(|p|p.full_name()).unwrap_or_else(||"—".into()))}}
-                            p {{format!("{}: {}",tr("二塁"),r.runner_2nd.as_ref().map(|p|p.full_name()).unwrap_or_else(||"—".into()))}}
-                            p {{format!("{}: {}",tr("三塁"),r.runner_3rd.as_ref().map(|p|p.full_name()).unwrap_or_else(||"—".into()))}}
+                        if let Some(play) = runners_view.as_ref() {
+                            for (base, runner) in [("一塁", &play.runner_1st), ("二塁", &play.runner_2nd), ("三塁", &play.runner_3rd)] {
+                                if let Some(runner) = runner {
+                                    p { key: "{base}", {format!("{}: {}", tr(base), runner.full_name())} }
+                                }
+                            }
                         }
                     }
                     {matchup}
