@@ -154,8 +154,8 @@ mod tests {
                  (1,1,0,'FB',4,14), (1,1,0,'CF',5,15), (1,11,0,'RF',6,16),
                  (1,1,0,'DH',7,17), (2,1,0,'SS',2,12), (3,1,0,'SS',2,12);
              WITH RECURSIVE seq(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM seq WHERE n<10)
-             INSERT INTO count SELECT 1,1,'Top',n,0,0,0,0 FROM seq;
-             INSERT INTO count VALUES (1,1,'Bottom',11,0,0,0,0),
+             INSERT INTO count (game_id,inning_seq,inning_tb,seq,point,ball,strike,out) SELECT 1,1,'Top',n,0,0,0,0 FROM seq;
+             INSERT INTO count (game_id,inning_seq,inning_tb,seq,point,ball,strike,out) VALUES (1,1,'Bottom',11,0,0,0,0),
                                       (2,1,'Top',1,0,0,0,0),(3,1,'Top',1,0,0,0,0);
              INSERT INTO player_game_batting VALUES
                  (1,1,'Strikeout',NULL),(1,3,'WildPitch',1),

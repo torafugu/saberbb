@@ -537,6 +537,8 @@ impl Inning {
 
 #[derive(Clone, Copy, Serialize, Deserialize, Debug, Validate)]
 pub struct Count {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fielding_positions: Option<super::stadium::FieldingPositions>,
     pub seq: u16,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hit_and_run: bool,

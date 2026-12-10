@@ -1,5 +1,6 @@
 use crate::domain::shared::game::BASE_DISTANCE;
 use crate::domain::shared::game_state::{GameError, WindCondition};
+use crate::domain::shared::player::Position;
 use crate::domain::util::PolarPosition;
 use crate::proj_dirs;
 use crate::t;
@@ -11,6 +12,58 @@ use svg::Document;
 use svg::node::element::path::Data;
 use svg::node::element::{Circle, ClipPath, Line as svgLine, Path, Rectangle, Text};
 use validator::Validate;
+
+/// Polar distance (centimetres) and angle (hundredths of a degree), in scorebook order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldingPositions([[i32; 2]; 9]);
+
+impl Default for FieldingPositions {
+    fn default() -> Self {
+        Self([
+            [(MOUND_DISTANCE * 100.0) as i32, 0],
+            [0, 0],
+            [3500, 3300],
+            [4000, 1800],
+            [3500, -3300],
+            [4000, -1800],
+            [8000, -2600],
+            [9000, 0],
+            [8000, 2600],
+        ])
+    }
+}
+
+impl FieldingPositions {
+    const ROLES: [Position; 9] = [
+        Position::P,
+        Position::C,
+        Position::FB,
+        Position::SB,
+        Position::TB,
+        Position::SS,
+        Position::LF,
+        Position::CF,
+        Position::RF,
+    ];
+
+    pub fn get(&self, role: Position) -> Option<PolarPosition> {
+        let index = Self::ROLES.iter().position(|&p| p == role)?;
+        let [distance, angle] = self.0[index];
+        Some(PolarPosition::new(
+            f64::from(distance) / 100.0,
+            f64::from(angle) / 100.0,
+        ))
+    }
+
+    pub fn set(&mut self, role: Position, point: PolarPosition) {
+        if let Some(i) = Self::ROLES.iter().position(|&p| p == role) {
+            self.0[i] = [
+                (point.distance * 100.0).round() as i32,
+                (point.angle * 100.0).round() as i32,
+            ];
+        }
+    }
+}
 
 pub const MOUND_DISTANCE: f64 = 18.44;
 
@@ -159,7 +212,15 @@ impl Stadium {
 
     /// Draw the playing surface and highlight each occupied base in first-to-third order.
     pub fn replay_svg(&self, occupied: [bool; 3]) -> Document {
-        field_svg(self, Some(occupied))
+        self.replay_fielders_svg(occupied, FieldingPositions::default())
+    }
+
+    pub fn replay_fielders_svg(
+        &self,
+        occupied: [bool; 3],
+        positions: FieldingPositions,
+    ) -> Document {
+        field_svg(self, Some(occupied), positions)
     }
 
     pub fn fence_distance_at_angle(&self, angle: f64) -> Result<f64, GameError> {
@@ -208,10 +269,14 @@ pub fn draw(document: Document) {
 }
 
 pub fn generate_svg() -> Document {
-    field_svg(&Stadium::default(), None)
+    field_svg(&Stadium::default(), None, FieldingPositions::default())
 }
 
-fn field_svg(stadium: &Stadium, replay_occupancy: Option<[bool; 3]>) -> Document {
+fn field_svg(
+    stadium: &Stadium,
+    replay_occupancy: Option<[bool; 3]>,
+    positions: FieldingPositions,
+) -> Document {
     const FENCE_STROKE_WIDTH: f64 = 7.0;
     let occupied = replay_occupancy.unwrap_or_default();
     let width: f64 = 900.0;
@@ -435,41 +500,47 @@ fn field_svg(stadium: &Stadium, replay_occupancy: Option<[bool; 3]>) -> Document
             .set("stroke", "none"),
     );
 
-    if replay_occupancy.is_none() {
-        // Players (polar coordinates)
-        let players = vec![
-            ("P", PolarPosition::new(MOUND_DISTANCE, 0.0)),
-            ("C", PolarPosition::new(0.0, 0.0)),
-            ("1B", PolarPosition::new(35.0, 33.0)),
-            ("2B", PolarPosition::new(40.0, 18.0)),
-            ("3B", PolarPosition::new(35.0, -33.0)),
-            ("SS", PolarPosition::new(40.0, -18.0)),
-            ("CF", PolarPosition::new(90.0, 0.0)),
-            ("LF", PolarPosition::new(80.0, -26.0)),
-            ("RF", PolarPosition::new(80.0, 26.0)),
-        ];
-
-        for (name, pos) in &players {
-            let (px, py) = polar_to_svg(home_x, home_y, pos, scale);
-            document = document.add(
-                Circle::new()
-                    .set("cx", px)
-                    .set("cy", py)
-                    .set("r", 4)
-                    .set("fill", "#ff4444")
-                    .set("stroke", "#fff")
-                    .set("stroke-width", 1),
-            );
-
-            document = document.add(
-                Text::new(*name)
-                    .set("x", px + 11.0)
-                    .set("y", py + 4.0)
-                    .set("fill", "white")
-                    .set("font-size", 12)
-                    .set("font-weight", "bold"),
-            );
+    let replay = replay_occupancy.is_some();
+    let mut labels = Vec::<(f64, f64)>::new();
+    for (role, name) in FieldingPositions::ROLES
+        .into_iter()
+        .zip(["P", "C", "1B", "2B", "3B", "SS", "LF", "CF", "RF"])
+    {
+        let pos = positions.get(role).expect("fielding role");
+        let (x, y) = polar_to_svg(home_x, home_y, &pos, scale);
+        document = document.add(
+            Circle::new()
+                .set("data-position", name)
+                .set("cx", x)
+                .set("cy", y)
+                .set("r", if replay { 5 } else { 4 })
+                .set("fill", if replay { "#264c85" } else { "#ff4444" })
+                .set("stroke", "white")
+                .set("stroke-width", if replay { 2 } else { 1 }),
+        );
+        let mut label_y = y + 4.0;
+        if replay {
+            while labels
+                .iter()
+                .any(|&(lx, ly)| (x - lx).abs() < 25.0 && (label_y - ly).abs() < 18.0)
+            {
+                label_y -= 19.0;
+            }
+            labels.push((x, label_y));
         }
+        let mut label = Text::new(name)
+            .set("x", x + 11.0)
+            .set("y", label_y)
+            .set("fill", "white")
+            .set("font-size", if replay { 18 } else { 12 })
+            .set("font-weight", "bold");
+        if replay {
+            label = label
+                .set("paint-order", "stroke")
+                .set("stroke", "#23433b")
+                .set("stroke-width", 3);
+        }
+        document = document.add(label);
     }
 
     document
@@ -640,6 +711,31 @@ mod tests {
         assert!(element("base-1").contains(r##"fill="#ffe36c""##));
         assert!(element("base-2").contains(r#"fill="white""#));
         assert!(element("base-3").contains(r##"fill="#ffe36c""##));
+    }
+
+    #[test]
+    fn replay_moves_only_the_recorded_fielder() {
+        let stadium = Stadium::default();
+        let mut positions = FieldingPositions::default();
+        let before = stadium
+            .replay_fielders_svg([false; 3], positions)
+            .to_string();
+        positions.set(Position::SS, Base::Second.polar_position());
+        let after = stadium
+            .replay_fielders_svg([false; 3], positions)
+            .to_string();
+        let markers = |svg: &str| {
+            svg.lines()
+                .filter(|line| line.contains("data-position"))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let before = markers(&before);
+        let after = markers(&after);
+        assert_eq!(after.len(), 9);
+        for (old, new) in before.iter().zip(&after) {
+            assert_eq!(old != new, old.contains(r#"data-position="SS""#));
+        }
     }
 
     #[test]

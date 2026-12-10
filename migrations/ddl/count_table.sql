@@ -9,6 +9,7 @@ CREATE TABLE count (
     ball INTEGER NOT NULL,
     strike INTEGER NOT NULL,
     out INTEGER NOT NULL,
+    fielding_positions TEXT,
     PRIMARY KEY (
         game_id,
         inning_seq,
