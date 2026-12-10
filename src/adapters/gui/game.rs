@@ -155,14 +155,21 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
                         p {class:"muted", {tr("ウエスト")}}
                     }
                 }
-                if let Some(b)=batting {if b.ball.launch_speed>0.0 {p {class:"muted",{bilingual(format!("打球速度 {:.1} km/h / 打球角度 {:.1}°",b.ball.launch_speed*3.6,b.ball.launch_angle),format!("Exit velocity {:.1} km/h / Launch angle {:.1}°",b.ball.launch_speed*3.6,b.ball.launch_angle))}}}}
             }
             div {class:"replay-pitches",
                 div {class:"replay-column", {sequence}}
                 div {class:"replay-column",
                     section {class:"replay-runners",
-                        ReplayField {game: game.clone(), runners, positions: count.fielding_positions.unwrap_or_default(),
-                            ball_path: batting.map(|b| b.ball.replay_path(b.time_to_field)).unwrap_or_default()}
+                        div { class: "replay-field-diagram",
+                            ReplayField {game: game.clone(), runners, positions: count.fielding_positions.unwrap_or_default(),
+                                ball_path: batting.map(|b| b.ball.replay_path(b.time_to_field)).unwrap_or_default()}
+                            if let Some(hit) = batting.filter(|hit| hit.ball.launch_speed > 0.0) {
+                                div { class: "replay-hit-metrics",
+                                    div { {format!("{} {:.1} km/h", bilingual("打球速度".into(), "Exit velocity".into()), hit.ball.launch_speed * 3.6)} }
+                                    div { {format!("{} {:.1}°", bilingual("打球角度".into(), "Launch angle".into()), hit.ball.launch_angle)} }
+                                }
+                            }
+                        }
                         if let Some(play) = pickoff {
                             p {
                                 if let Some(runner) = &play.target_runner { "{runner.full_name()} · " }

@@ -78,7 +78,20 @@
 .replay-zone .pitch-zone { display: block; height: auto; aspect-ratio: 1.25; }
 .lineup-away { grid-area: away; }
 .lineup-home { grid-area: home; }
-.replay-runners { padding: 8px; }
+.replay-runners { padding: 8px; container-type: inline-size; }
+.replay-field-diagram { position: relative; }
+.replay-hit-metrics {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  font-size: clamp(11px, 3cqi, 15px);
+  font-weight: 600;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+@container (max-width: 320px) {
+  .replay-hit-metrics { position: static; width: fit-content; margin-left: auto; }
+}
 .replay-runners p { margin: 4px 0; }
 .replay-lineup, .replay-history, .replay-runners, .replay-matchup { background: white; border: 1px solid #dde5e1; border-radius: 7px; }
 .replay-lineup h3 { padding: 8px; overflow-wrap: anywhere; }
