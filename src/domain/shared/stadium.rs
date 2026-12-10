@@ -1,3 +1,4 @@
+use crate::domain::shared::ball::{ReplaySegment, ReplayTravel};
 use crate::domain::shared::game::BASE_DISTANCE;
 use crate::domain::shared::game_state::{GameError, WindCondition};
 use crate::domain::shared::player::Position;
@@ -227,7 +228,7 @@ impl Stadium {
         &self,
         occupied: [bool; 3],
         positions: FieldingPositions,
-        ball_path: &[PolarPosition],
+        ball_path: &[ReplaySegment],
     ) -> Document {
         field_svg(self, Some(occupied), positions, ball_path)
     }
@@ -285,7 +286,7 @@ fn field_svg(
     stadium: &Stadium,
     replay_occupancy: Option<[bool; 3]>,
     positions: FieldingPositions,
-    ball_path: &[PolarPosition],
+    ball_path: &[ReplaySegment],
 ) -> Document {
     const FENCE_STROKE_WIDTH: f64 = 7.0;
     let occupied = replay_occupancy.unwrap_or_default();
@@ -510,29 +511,46 @@ fn field_svg(
             .set("stroke", "none"),
     );
 
-    if let Some(endpoint) = ball_path.last() {
-        let mut line = Data::new().move_to((home_x, home_y));
-        for point in ball_path {
-            line = line.line_to(polar_to_svg(home_x, home_y, point, scale));
-        }
-        let (x, y) = polar_to_svg(home_x, home_y, endpoint, scale);
-        let path = Path::new().set("d", line).set("fill", "none");
-        document = document.add(
-            svg::node::element::Group::new()
-                .set("id", "batted-ball-path")
-                .set("clip-path", "url(#stadium-boundary)")
-                .set("stroke-linejoin", "round")
+    if !ball_path.is_empty() {
+        let mut track = svg::node::element::Group::new()
+            .set("id", "batted-ball-path")
+            .set("clip-path", "url(#stadium-boundary)");
+        let (mut x, mut y) = (home_x, home_y);
+        for segment in ball_path {
+            let (ex, ey) = polar_to_svg(home_x, home_y, &segment.to, scale);
+            let start = Data::new().move_to((x, y));
+            let line = match segment.travel {
+                ReplayTravel::Fly { launch_angle } => {
+                    // Offset the control point normal to the ground track so a
+                    // straightaway fly also has a visible arc in plan view.
+                    let (dx, dy) = (ex - x, ey - y);
+                    let bend = 0.22 * launch_angle.clamp(0.0, 90.0).to_radians().sin();
+                    let side = if dx < 0.0 { -1.0 } else { 1.0 };
+                    let cx = (x + ex) * 0.5 + side * dy * bend;
+                    let cy = (y + ey) * 0.5 - side * dx * bend;
+                    start.quadratic_curve_to((cx, cy, ex, ey))
+                }
+                _ => start.line_to((ex, ey)),
+            };
+            let mut path = Path::new().set("d", line).set("fill", "none");
+            if segment.travel == ReplayTravel::Ground {
+                path = path.set("stroke-dasharray", "12 8");
+            }
+            track = track
                 .add(path.clone().set("stroke", "white").set("stroke-width", 7))
-                .add(path.set("stroke", "#c54b18").set("stroke-width", 4))
-                .add(
-                    Circle::new()
-                        .set("cx", x)
-                        .set("cy", y)
-                        .set("r", 7)
-                        .set("fill", "#c54b18")
-                        .set("stroke", "white")
-                        .set("stroke-width", 2),
-                ),
+                .add(path.set("stroke", "#c54b18").set("stroke-width", 4));
+            (x, y) = (ex, ey);
+        }
+        document = document.add(
+            track.add(
+                Circle::new()
+                    .set("cx", x)
+                    .set("cy", y)
+                    .set("r", 7)
+                    .set("fill", "#c54b18")
+                    .set("stroke", "white")
+                    .set("stroke-width", 2),
+            ),
         );
     }
 
