@@ -155,13 +155,13 @@ impl<R: PlayerRepository> PlayerFactory<R> {
 
         // TODO: Consider uniqueness and ability for uniform number
         // TODO: Consider correlation　of throw and batting side
-        let mut info = PlayerInfo::new_unsaved(
-            name.first,
-            name.last,
-            self.rng.gamma(self.player_info_probs.age).round() as u8,
-            self.rng.gen_range(0, 100) as u8,
-        );
+        let age = self.rng.gamma(self.player_info_probs.age).round() as u8;
+        let mut info = PlayerInfo::new_min(0, name.first, name.last);
+        info.uniform_number = self.rng.gen_range(0, 100) as u8;
         info.base_recovery = self.rng.gen_range(90, 111) as f64 / 100.0;
+        info.bio = Some(crate::domain::shared::player_bio::PlayerBio::generate(
+            age, chrono::Local::now().date_naive(), self.rng.as_mut(),
+        ));
         Ok(info)
     }
 

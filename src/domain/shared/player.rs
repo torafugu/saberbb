@@ -228,7 +228,8 @@ pub struct PlayerInfo {
     pub id: i64, // CONSTRAINT: rusqlite does not support u64 and usize
     pub first_name: String,
     pub last_name: String,
-    pub age: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bio: Option<super::player_bio::PlayerBio>,
     pub uniform_number: u8,
     /// Innate recovery, with 1.0 representing the league baseline.
     #[serde(default = "PlayerInfo::standard_base_recovery", skip_serializing_if = "PlayerInfo::has_standard_base_recovery")]
@@ -247,14 +248,7 @@ impl PlayerInfo {
     }
 
     pub fn new_unsaved(first_name: String, last_name: String, age: u8, uniform_number: u8) -> Self {
-        Self {
-            id: 0,
-            first_name: first_name,
-            last_name: last_name,
-            age: age,
-            uniform_number: uniform_number,
-            base_recovery: Self::DEFAULT_BASE_RECOVERY,
-        }
+        Self::new(0, first_name, last_name, age, uniform_number)
     }
 
     pub fn new(
@@ -268,7 +262,11 @@ impl PlayerInfo {
             id: id,
             first_name: first_name,
             last_name: last_name,
-            age: age,
+            bio: Some(super::player_bio::PlayerBio::generate(
+                age,
+                chrono::Local::now().date_naive(),
+                &mut crate::domain::random_provider::RealRng::new(),
+            )),
             uniform_number: uniform_number,
             base_recovery: Self::DEFAULT_BASE_RECOVERY,
         }
@@ -279,10 +277,14 @@ impl PlayerInfo {
             id: id,
             first_name: first_name,
             last_name: last_name,
-            age: 0,
+            bio: None,
             uniform_number: 0,
             base_recovery: Self::DEFAULT_BASE_RECOVERY,
         }
+    }
+
+    pub fn age_on(&self, date: chrono::NaiveDate) -> Option<u32> {
+        date.years_since(self.bio.as_ref()?.birth_date)
     }
 
     pub fn full_name(&self) -> String {

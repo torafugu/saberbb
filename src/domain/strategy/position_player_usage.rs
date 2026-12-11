@@ -145,13 +145,9 @@ pub(crate) struct PositionPlayerRecovery {
 }
 
 impl PositionPlayerRecovery {
-    pub(crate) fn recover(&mut self, days: i64, player: &PlayerInfo) {
+    pub(crate) fn recover(&mut self, days: i64, date: chrono::NaiveDate, player: &PlayerInfo) {
         let days = days as f64;
-        let age = if player.age == 0 {
-            25.0
-        } else {
-            f64::from(player.age)
-        };
+        let age = f64::from(player.age_on(date).unwrap_or(25));
         let age_effect = (age.clamp(18.0, 45.0) - 25.0) * 0.005;
         let base_effect = (1.0 - player.base_recovery) * 0.15;
         let workload_effect = (self.long_term_workload * 0.004).min(0.10);
@@ -325,19 +321,20 @@ mod tests {
     #[test]
     fn age_base_recovery_and_prior_workload_change_acute_recovery() {
         let mut info = player(7, Position::C, None).info;
+        let date = chrono::Local::now().date_naive();
         let recovered = |info: &PlayerInfo, previous_workload: f64| {
             let mut recovery = PositionPlayerRecovery {
                 acute: 1.0,
                 long_term_workload: previous_workload,
             };
-            recovery.recover(1, info);
+            recovery.recover(1, date, info);
             recovery.fatigue()
         };
-        info.age = 25;
+        info.bio = PlayerInfo::new_unsaved(String::new(), String::new(), 25, 0).bio;
         assert_eq!(recovered(&info, 0.0), 0.45);
-        info.age = 20;
+        info.bio = PlayerInfo::new_unsaved(String::new(), String::new(), 20, 0).bio;
         let younger = recovered(&info, 0.0);
-        info.age = 40;
+        info.bio = PlayerInfo::new_unsaved(String::new(), String::new(), 40, 0).bio;
         let older = recovered(&info, 0.0);
         assert!(younger < older);
         assert!(recovered(&info, 8.0) > older);
@@ -347,9 +344,9 @@ mod tests {
             acute: 1.0,
             long_term_workload: 8.0,
         };
-        loaded.recover(0, &info);
+        loaded.recover(0, date, &info);
         assert_eq!(loaded.fatigue(), 1.0);
-        loaded.recover(28, &info);
+        loaded.recover(28, date, &info);
         assert_eq!(loaded.long_term_workload, 4.0);
     }
 

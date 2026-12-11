@@ -111,10 +111,11 @@ impl PlayerRepository for SqlPlayerRepository {
             if !has_recovery {
                 tx.execute_batch(include_str!("../../migrations/upgrades/add_player_base_recovery.sql"))?;
             }
+            let bio = player.info.bio.as_ref().ok_or_else(|| AppError::InvalidInput("missing player biography".into()))?;
             let insert_player_sql = "INSERT INTO player_info (
-                                        team_id, first_name, last_name, age, uniform_number, base_recovery
+                                        team_id, first_name, last_name, birth_date, height_cm, weight_kg, birthplace, uniform_number, base_recovery
                                         ) VALUES (
-                                        ?1, ?2, ?3, ?4, ?5, ?6)";
+                                        ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)";
             let generated_id = self.db_client.execute_insert_tx(
                 tx,
                 insert_player_sql,
@@ -122,7 +123,7 @@ impl PlayerRepository for SqlPlayerRepository {
                     team_id,
                     player.info.first_name,
                     player.info.last_name,
-                    player.info.age,
+                    bio.birth_date, bio.height_cm, bio.weight_kg, bio.birthplace,
                     player.info.uniform_number,
                     player.info.base_recovery,
                 ],
@@ -748,8 +749,8 @@ mod tests {
         conn(repo)
             .execute(
                 "INSERT INTO player_info (
-                    id, team_id, first_name, last_name, age, uniform_number
-                ) VALUES (?1, ?2, ?3, ?4, 25, 17)",
+                    id, team_id, first_name, last_name, birth_date, height_cm, weight_kg, birthplace, uniform_number
+                ) VALUES (?1, ?2, ?3, ?4, '2000-01-01', 181, 87, '東京都', 17)",
                 params![id, team_id, format!("First{id}"), format!("Last{id}")],
             )
             .unwrap();
@@ -916,9 +917,9 @@ mod tests {
         repo.insert_player(1, &player).unwrap();
 
         let conn = conn(&repo);
-        let row: (u16, String, String, u8, u8, f64) = conn
+        let row: (u16, String, String, chrono::NaiveDate, u8, f64) = conn
             .query_row(
-                "SELECT team_id, first_name, last_name, age, uniform_number, base_recovery
+                "SELECT team_id, first_name, last_name, birth_date, uniform_number, base_recovery
                  FROM player_info",
                 [],
                 |row| {
@@ -937,7 +938,7 @@ mod tests {
         assert_eq!(row.0, 1);
         assert_eq!(row.1, "翔平");
         assert_eq!(row.2, "大谷");
-        assert_eq!(row.3, 29);
+        assert_eq!(row.3, player.info.bio.as_ref().unwrap().birth_date);
         assert_eq!(row.4, 17);
         assert_eq!(row.5, 1.08);
         std::fs::remove_file(path).ok();

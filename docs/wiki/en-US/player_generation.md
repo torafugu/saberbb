@@ -55,7 +55,9 @@ The CLI player-generate mode in `src/main.rs` creates a `PlayerFactory`, calls `
 | --- | --- |
 | `id` | `PlayerInfo::new_unsaved()` sets `id = 0`; SQLite assigns the saved id. |
 | `first_name`, `last_name` | `PlayerService::load_random_name()` queries `first_names` and `last_names` for the active DB language. |
-| `age` | `rng.gamma(player_info_probs.age).round() as u8`. |
+| `birth_date` | Sample the starting age from the existing gamma distribution. Draw a calendar day uniformly from the dates giving that age today. |
+| `height_cm`, `weight_kg` | Rounded to whole units. Height has mean 181 cm and SD 5.5 cm. Weight has mean 87 kg and SD about 8.4 kg, with taller players tending to weigh more. |
+| `birthplace` | A Japanese prefecture, weighted by its population on October 1, 2024. |
 | `uniform_number` | `rng.gen_range(0, 100) as u8`. Uniqueness is not currently enforced. |
 
 ## Position And Fielder Type
@@ -185,7 +187,7 @@ Generated players are saved by `SqlPlayerRepository::insert_player()` in one tra
 
 | Table | Saved data |
 | --- | --- |
-| `player_info` | Team id, first name, last name, age, uniform number. |
+| `player_info` | Team, name, birth date, height, weight, prefecture, uniform number and base recovery. |
 | `batter_info` | Present only when `offense_skills.batter` is `Some`; includes batting side, batter type, zone aptitude, hot-zone scale, batting eye, swing speed, swing power, attack angle, bat control, and consistency. |
 | `running_skills` | Saved for every generated player. |
 | `defense_skills` | Primary position. |

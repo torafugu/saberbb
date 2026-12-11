@@ -748,7 +748,7 @@ impl FromRow for PlayerGameEntryView {
             id: row.get("player_id")?,
             first_name: row.get("first_name")?,
             last_name: row.get("last_name")?,
-            age: row.get("age")?,
+            bio: Some(super::player_helper::read_bio(row, "")?),
             uniform_number: row.get("uniform_number")?,
             base_recovery: PlayerInfo::DEFAULT_BASE_RECOVERY,
         };
@@ -866,7 +866,7 @@ impl FromRow for PlayerGamePitchingDecisionView {
             id: row.get("pitcher_id")?,
             first_name: row.get("pitcher_first_name")?,
             last_name: row.get("pitcher_last_name")?,
-            age: row.get("pitcher_age")?,
+            bio: Some(super::player_helper::read_bio(row, "pitcher_")?),
             uniform_number: row.get("pitcher_uniform_number")?,
             base_recovery: PlayerInfo::DEFAULT_BASE_RECOVERY,
         };
@@ -890,7 +890,7 @@ impl FromRow for PlayerGameBattingView {
             id: row.get("batter_id")?,
             first_name: row.get("batter_first_name")?,
             last_name: row.get("batter_last_name")?,
-            age: row.get("batter_age")?,
+            bio: Some(super::player_helper::read_bio(row, "batter_")?),
             uniform_number: row.get("batter_uniform_number")?,
             base_recovery: PlayerInfo::DEFAULT_BASE_RECOVERY,
         };
@@ -948,7 +948,7 @@ impl FromRow for PlayerGameHomeRunView {
             id: row.get("batter_id")?,
             first_name: row.get("batter_first_name")?,
             last_name: row.get("batter_last_name")?,
-            age: row.get("batter_age")?,
+            bio: Some(super::player_helper::read_bio(row, "batter_")?),
             uniform_number: row.get("batter_uniform_number")?,
             base_recovery: PlayerInfo::DEFAULT_BASE_RECOVERY,
         };
@@ -976,7 +976,7 @@ impl FromRow for PlayerGameRunningView {
                     id: row.get("runner_1st_id")?,
                     first_name: row.get("runner_1st_first_name")?,
                     last_name: row.get("runner_1st_last_name")?,
-                    age: row.get("runner_1st_age")?,
+                    bio: Some(super::player_helper::read_bio(row, "runner_1st_")?),
                     uniform_number: row.get("runner_1st_uniform_number")?,
                     base_recovery: PlayerInfo::DEFAULT_BASE_RECOVERY,
                 })
@@ -990,7 +990,7 @@ impl FromRow for PlayerGameRunningView {
                     id: row.get("runner_2nd_id")?,
                     first_name: row.get("runner_2nd_first_name")?,
                     last_name: row.get("runner_2nd_last_name")?,
-                    age: row.get("runner_2nd_age")?,
+                    bio: Some(super::player_helper::read_bio(row, "runner_2nd_")?),
                     uniform_number: row.get("runner_2nd_uniform_number")?,
                     base_recovery: PlayerInfo::DEFAULT_BASE_RECOVERY,
                 })
@@ -1004,7 +1004,7 @@ impl FromRow for PlayerGameRunningView {
                     id: row.get("runner_3rd_id")?,
                     first_name: row.get("runner_3rd_first_name")?,
                     last_name: row.get("runner_3rd_last_name")?,
-                    age: row.get("runner_3rd_age")?,
+                    bio: Some(super::player_helper::read_bio(row, "runner_3rd_")?),
                     uniform_number: row.get("runner_3rd_uniform_number")?,
                     base_recovery: PlayerInfo::DEFAULT_BASE_RECOVERY,
                 })
@@ -1018,7 +1018,7 @@ impl FromRow for PlayerGameRunningView {
                     id: row.get("target_runner_id")?,
                     first_name: row.get("target_runner_first_name")?,
                     last_name: row.get("target_runner_last_name")?,
-                    age: row.get("target_runner_age")?,
+                    bio: Some(super::player_helper::read_bio(row, "target_runner_")?),
                     uniform_number: row.get("target_runner_uniform_number")?,
                     base_recovery: PlayerInfo::DEFAULT_BASE_RECOVERY,
                 })

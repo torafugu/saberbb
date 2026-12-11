@@ -18,7 +18,7 @@
 | `id` | `i64` | `player_info.id` | プレイヤー識別子。新しく生成されたプレイヤーは `id = 0` で作成され、保存時のIDはSQLiteの `AUTOINCREMENT` が割り当てます。 |
 | `first_name` | `String` | `player_info.first_name` | プレイヤーの名。現在の言語の名前テーブルから生成されます。 |
 | `last_name` | `String` | `player_info.last_name` | プレイヤーの姓。現在の言語の名前テーブルから生成されます。 |
-| `age` | `u8` | `player_info.age` | プレイヤーの年齢。カテゴリが `player/player_info`、名前が `age` の `gamma_param` から生成されます。 |
+| `bio` | `Option<PlayerBio>` | `player_info.birth_date, height_cm, weight_kg, birthplace` | 生年月日、身長（cm）、体重（kg）、出身都道府県。満年齢は基準日から算出します。 |
 | `uniform_number` | `u8` | `player_info.uniform_number` | 背番号。`0..100` から生成されます。現在は一意性が保証されていません。 |
 
 `PlayerInfo::full_name()` はグローバルな `I18nManager` を通じて名前を整形します。
@@ -248,7 +248,7 @@ PitcherInfo は以下のメソッドも導出します:
 | --- | --- |
 | `PlayerInfo::new_unsaved(first_name, last_name, age, uniform_number)` | `id = 0` の未保存情報を作成します。 |
 | `PlayerInfo::new(id, first_name, last_name, age, uniform_number)` | すべての項目が設定されたプレイヤー情報を作成します。 |
-| `PlayerInfo::new_min(id, first_name, last_name)` | `age = 0` と `uniform_number = 0` の最小構成のプレイヤー情報を作成します。 |
+| `PlayerInfo::new_min(id, first_name, last_name)` | `bio = None` と `uniform_number = 0` の最小構成のプレイヤー情報を作成します。 |
 | `Player::from_player_info(info)` | 指定された情報で `Player` を作成します。打者・投手情報はなく、走塁スキルはゼロ、`DefenseSkills::new(Position::DH)` を使用します。 |
 | `Player::is(id)` | プレイヤーのidが `id` と一致するかを返します。 |
 | `Player::full_name()` | `PlayerInfo::full_name()` を返します。 |

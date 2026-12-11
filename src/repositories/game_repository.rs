@@ -1006,7 +1006,7 @@ impl GamePlayByPlayReader for SqlGameRepository {
                 pge.player_id,
                 pi.first_name AS first_name,
                 pi.last_name AS last_name,
-                pi.age AS age,
+                pi.birth_date AS birth_date, pi.height_cm AS height_cm, pi.weight_kg AS weight_kg, pi.birthplace AS birthplace,
                 pi.uniform_number AS uniform_number
             FROM player_game_entry pge 
             LEFT JOIN 
@@ -1025,7 +1025,7 @@ impl GamePlayByPlayReader for SqlGameRepository {
         let query = "SELECT pgb.*, skills.batting_side, fielding.time_to_field,
                 bi.first_name AS batter_first_name,
                 bi.last_name AS batter_last_name,
-                bi.age AS batter_age,
+                bi.birth_date AS batter_birth_date, bi.height_cm AS batter_height_cm, bi.weight_kg AS batter_weight_kg, bi.birthplace AS batter_birthplace,
                 bi.uniform_number AS batter_uniform_number
             FROM player_game_batting pgb
             LEFT JOIN 
@@ -1049,7 +1049,7 @@ impl GamePlayByPlayReader for SqlGameRepository {
                 pgb.batter_id,
                 bi.first_name AS batter_first_name,
                 bi.last_name AS batter_last_name,
-                bi.age AS batter_age,
+                bi.birth_date AS batter_birth_date, bi.height_cm AS batter_height_cm, bi.weight_kg AS batter_weight_kg, bi.birthplace AS batter_birthplace,
                 bi.uniform_number AS batter_uniform_number,
                 (
                     SELECT COUNT(*)
@@ -1133,7 +1133,7 @@ impl GamePlayByPlayReader for SqlGameRepository {
                 pgpd.pitcher_id,
                 pi.first_name AS pitcher_first_name,
                 pi.last_name AS pitcher_last_name,
-                pi.age AS pitcher_age,
+                pi.birth_date AS pitcher_birth_date, pi.height_cm AS pitcher_height_cm, pi.weight_kg AS pitcher_weight_kg, pi.birthplace AS pitcher_birthplace,
                 pi.uniform_number AS pitcher_uniform_number,
                 pgpd.decision
             FROM player_game_pitching_decision pgpd
@@ -1179,22 +1179,22 @@ impl GamePlayByPlayReader for SqlGameRepository {
                 pgr.target_runner_id,
                 tr.first_name AS target_runner_first_name,
                 tr.last_name AS target_runner_last_name,
-                tr.age AS target_runner_age,
+                tr.birth_date AS target_runner_birth_date, tr.height_cm AS target_runner_height_cm, tr.weight_kg AS target_runner_weight_kg, tr.birthplace AS target_runner_birthplace,
                 tr.uniform_number AS target_runner_uniform_number,
                 pgr.runner_1st_id,
                 r1.first_name AS runner_1st_first_name,
                 r1.last_name AS runner_1st_last_name,
-                r1.age AS runner_1st_age,
+                r1.birth_date AS runner_1st_birth_date, r1.height_cm AS runner_1st_height_cm, r1.weight_kg AS runner_1st_weight_kg, r1.birthplace AS runner_1st_birthplace,
                 r1.uniform_number AS runner_1st_uniform_number,
                 pgr.runner_2nd_id,
                 r2.first_name AS runner_2nd_first_name,
                 r2.last_name AS runner_2nd_last_name,
-                r2.age AS runner_2nd_age,
+                r2.birth_date AS runner_2nd_birth_date, r2.height_cm AS runner_2nd_height_cm, r2.weight_kg AS runner_2nd_weight_kg, r2.birthplace AS runner_2nd_birthplace,
                 r2.uniform_number AS runner_2nd_uniform_number,
                 pgr.runner_3rd_id,
                 r3.first_name AS runner_3rd_first_name,
                 r3.last_name AS runner_3rd_last_name,
-                r3.age AS runner_3rd_age,
+                r3.birth_date AS runner_3rd_birth_date, r3.height_cm AS runner_3rd_height_cm, r3.weight_kg AS runner_3rd_weight_kg, r3.birthplace AS runner_3rd_birthplace,
                 r3.uniform_number AS runner_3rd_uniform_number
             FROM player_game_running pgr
             LEFT JOIN player_info tr ON pgr.target_runner_id = tr.id
@@ -1569,14 +1569,14 @@ mod tests {
             let team_id = if id <= 9 { 1 } else { 2 };
             conn.execute(
                 "INSERT INTO player_info (
-                    id, team_id, first_name, last_name, age, uniform_number
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    id, team_id, first_name, last_name, birth_date, height_cm, weight_kg, birthplace, uniform_number
+                ) VALUES (?1, ?2, ?3, ?4, ?5, 181, 87, '東京都', ?6)",
                 params![
                     id,
                     team_id,
                     format!("First{id}"),
                     format!("Last{id}"),
-                    20 + id,
+                    chrono::Local::now().date_naive().checked_sub_months(chrono::Months::new((20 + id)*12)).unwrap(),
                     id,
                 ],
             )
@@ -3228,7 +3228,7 @@ mod tests {
         assert_eq!(players[0].info.id, 10);
         assert_eq!(players[0].info.first_name, "First10");
         assert_eq!(players[0].info.last_name, "Last10");
-        assert_eq!(players[0].info.age, 30);
+        assert_eq!(players[0].info.age_on(chrono::Local::now().date_naive()), Some(30));
         assert_eq!(players[0].info.base_recovery, 1.0);
 
         let conn = repo.db_client.get_conn().unwrap();

@@ -142,12 +142,12 @@ mod tests {
              VALUES (1,2026,'2026-04-01','2026-04-01',1,2,'Regular'),
                     (2,2027,'2027-04-01','2027-04-01',1,2,'Regular'),
                     (3,2026,'2026-04-02','1900-01-01',1,2,'Regular');
-             INSERT INTO player_info (id,team_id,first_name,last_name,age,uniform_number) VALUES
-                 (1,1,'Away','Catcher',20,1), (10,2,'Starting','Catcher',20,10),
-                 (11,2,'Relief','Catcher',20,11), (12,2,'Short','Stop',20,12),
-                 (13,2,'Second','Base',20,13), (14,2,'First','Base',20,14),
-                 (15,2,'Center','Field',20,15), (16,2,'Unused','Defender',20,16),
-                 (17,2,'Designated','Hitter',20,17);
+             INSERT INTO player_info (id,team_id,first_name,last_name,birth_date,height_cm,weight_kg,birthplace,uniform_number) VALUES
+                 (1,1,'Away','Catcher','2000-01-01',181,87,'東京都',1), (10,2,'Starting','Catcher','2000-01-01',181,87,'東京都',10),
+                 (11,2,'Relief','Catcher','2000-01-01',181,87,'東京都',11), (12,2,'Short','Stop','2000-01-01',181,87,'東京都',12),
+                 (13,2,'Second','Base','2000-01-01',181,87,'東京都',13), (14,2,'First','Base','2000-01-01',181,87,'東京都',14),
+                 (15,2,'Center','Field','2000-01-01',181,87,'東京都',15), (16,2,'Unused','Defender','2000-01-01',181,87,'東京都',16),
+                 (17,2,'Designated','Hitter','2000-01-01',181,87,'東京都',17);
              INSERT INTO player_game_entry VALUES
                  (1,1,0,'C',1,1), (1,1,3,'C',1,10), (1,4,0,'C',1,11),
                  (1,1,8,'SS',2,12), (1,9,0,'LF',2,12), (1,1,0,'SB',3,13),

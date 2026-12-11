@@ -142,17 +142,27 @@ impl ToSql for PitcherCharacter {
     }
 }
 
+pub(super) fn read_bio(row: &rusqlite::Row, prefix: &str) -> rusqlite::Result<crate::domain::shared::player_bio::PlayerBio> {
+    use crate::domain::shared::player_bio::PlayerBio;
+    Ok(PlayerBio {
+        birth_date: row.get(format!("{prefix}birth_date").as_str())?,
+        height_cm: row.get(format!("{prefix}height_cm").as_str())?,
+        weight_kg: row.get(format!("{prefix}weight_kg").as_str())?,
+        birthplace: row.get(format!("{prefix}birthplace").as_str())?,
+    })
+}
+
 impl FromRow for PlayerInfo {
     type Error = AppError;
 
     fn from_row(row: &rusqlite::Row) -> Result<Self, Self::Error> {
-        let mut player = PlayerInfo::new(
+        let mut player = PlayerInfo::new_min(
             row.get("id")?,
             row.get("first_name")?,
             row.get("last_name")?,
-            row.get("age")?,
-            row.get("uniform_number")?,
         );
+        player.uniform_number = row.get("uniform_number")?;
+        player.bio = Some(read_bio(row, "")?);
 
         if let Ok(index) = row.as_ref().column_index("base_recovery") {
             player.base_recovery = row.get(index)?;
