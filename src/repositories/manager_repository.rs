@@ -11,7 +11,7 @@ pub trait ManagerRepository {
     fn create_and_assign(
         &mut self,
         team_id: u16,
-        name: &str,
+        name: &FullName,
         policy: ManagerBattingPolicy,
         lineup_strategy: ManagerLineupStrategy,
     ) -> Result<Option<Manager>>;
@@ -42,7 +42,7 @@ impl ManagerRepository for SqlManagerRepository {
     fn create_and_assign(
         &mut self,
         team_id: u16,
-        name: &str,
+        name: &FullName,
         policy: ManagerBattingPolicy,
         lineup_strategy: ManagerLineupStrategy,
     ) -> Result<Option<Manager>> {
@@ -63,11 +63,11 @@ fn unmanaged_team_ids(conn: &Connection) -> Result<Vec<u16>> {
 fn create_and_assign(
     conn: &mut Connection,
     team_id: u16,
-    name: &str,
+    name: &FullName,
     policy: ManagerBattingPolicy,
     lineup_strategy: ManagerLineupStrategy,
 ) -> Result<Option<Manager>> {
-    ensure!(!name.trim().is_empty(), "manager name must not be empty");
+    ensure!(!(name.first.trim().is_empty() && name.last.trim().is_empty()), "manager name must not be empty");
     // Lock before checking the vacancy so another generator cannot replace it.
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let known: bool = tx.query_row(
@@ -84,13 +84,15 @@ fn create_and_assign(
     super::batting_personnel_repository::ensure_lineup_strategy(&tx)?;
     let policy_text = serde_json::to_value(policy)?;
     let strategy_text = serde_json::to_value(lineup_strategy)?;
+    let person_id = super::manager_profile::insert(&tx, name)?;
     tx.execute(
-        "INSERT INTO manager(name,batting_policy,lineup_strategy) VALUES(?1,?2,?3)",
-        params![name, policy_text.as_str(), strategy_text.as_str()],
+        "INSERT INTO manager(id,player_info_id,batting_policy,lineup_strategy)
+         SELECT MAX(?1,COALESCE(MAX(id),0)+1),?1,?2,?3 FROM manager",
+        params![person_id, policy_text.as_str(), strategy_text.as_str()],
     )?;
     let manager = Manager {
         id: tx.last_insert_rowid(),
-        name: name.to_owned(),
+        name: crate::I18nManager::global().full_name(&name.first, &name.last).trim().to_owned(),
         batting_policy: policy,
         lineup_strategy,
         steal_policy: Default::default(),
@@ -124,7 +126,7 @@ mod tests {
         fn create_and_assign(
             &mut self,
             team: u16,
-            name: &str,
+            name: &FullName,
             policy: ManagerBattingPolicy,
             lineup_strategy: ManagerLineupStrategy,
         ) -> Result<Option<Manager>> {
@@ -138,12 +140,12 @@ mod tests {
             "PRAGMA foreign_keys=ON;
              CREATE TABLE team(id INTEGER PRIMARY KEY);
              INSERT INTO team VALUES(1),(2),(3);
-             CREATE TABLE player_info(id INTEGER PRIMARY KEY);
              CREATE TABLE first_names(name TEXT, country TEXT, gender TEXT);
              CREATE TABLE last_names(name TEXT, country TEXT);
              INSERT INTO first_names VALUES('太郎','jp','M'),('John','us','M');
              INSERT INTO last_names VALUES('山田','jp'),('Smith','us');",
         ).unwrap();
+        conn.execute_batch(include_str!("../../migrations/ddl/player_info_table.sql")).unwrap();
         migrate(&conn).unwrap();
         conn
     }
@@ -184,8 +186,8 @@ mod tests {
         assert_eq!(load_team_manager(conn, 2).unwrap(), Some(existing.clone()));
         let first = load_team_manager(conn, 1).unwrap().unwrap();
         let third = load_team_manager(conn, 3).unwrap().unwrap();
-        assert_eq!(first.name, "山田 太郎");
-        assert_eq!(third.name, "山田 太郎");
+        assert_eq!(first.name, crate::I18nManager::global().full_name("太郎", "山田"));
+        assert_eq!(third.name, crate::I18nManager::global().full_name("太郎", "山田"));
         assert!(first.id > free.id && third.id > first.id);
         assert_eq!(count(conn), 4);
         assert_eq!(service.generate_missing_managers("us", &mut rng).unwrap(), 0);
@@ -199,7 +201,7 @@ mod tests {
     fn manager_generation_uses_english_name_order_and_handles_no_teams() {
         let mut service = ManagerService { repo: MemoryRepo { conn: database() } };
         assert_eq!(service.generate_missing_managers("us", &mut RealRng::from_seed(42)).unwrap(), 3);
-        assert_eq!(load_team_manager(&service.repo.conn, 1).unwrap().unwrap().name, "John Smith");
+        assert_eq!(load_team_manager(&service.repo.conn, 1).unwrap().unwrap().name, crate::I18nManager::global().full_name("John","Smith"));
         service.repo.conn.execute("DELETE FROM team_manager", []).unwrap();
         service.repo.conn.execute("DELETE FROM team", []).unwrap();
         service.repo.conn.execute("DELETE FROM first_names", []).unwrap();
@@ -212,7 +214,7 @@ mod tests {
         let existing = create_and_assign(
             &mut conn,
             1,
-            "First",
+            &FullName { first: String::new(), last: "First".into() },
             ManagerBattingPolicy::LetBatterDecide,
             ManagerLineupStrategy::BattingFirst,
         )
@@ -222,7 +224,7 @@ mod tests {
             create_and_assign(
                 &mut conn,
                 1,
-                "Replacement",
+                &FullName { first: String::new(), last: "Replacement".into() },
                 ManagerBattingPolicy::SeekLineDrive,
                 ManagerLineupStrategy::BattingFirst
             )
@@ -235,7 +237,7 @@ mod tests {
             create_and_assign(
                 &mut conn,
                 999,
-                "Unknown team",
+                &FullName { first: String::new(), last: "Unknown team".into() },
                 ManagerBattingPolicy::Situational,
                 ManagerLineupStrategy::BattingFirst
             )
@@ -245,7 +247,7 @@ mod tests {
             create_and_assign(
                 &mut conn,
                 2,
-                " ",
+                &FullName { first: String::new(), last: " ".into() },
                 ManagerBattingPolicy::Situational,
                 ManagerLineupStrategy::BattingFirst
             )
@@ -256,13 +258,15 @@ mod tests {
             create_and_assign(
                 &mut conn,
                 2,
-                "Must roll back",
+                &FullName { first: String::new(), last: "Must roll back".into() },
                 ManagerBattingPolicy::PutBallInPlay,
                 ManagerLineupStrategy::BattingFirst
             )
             .is_err()
         );
         assert_eq!(count(&conn), 1);
+        let profiles: i64 = conn.query_row("SELECT COUNT(*) FROM player_info", [], |r| r.get(0)).unwrap();
+        assert_eq!(profiles, 1, "failed assignments must roll back the profile");
         assert!(load_team_manager(&conn, 2).unwrap().is_none());
     }
 

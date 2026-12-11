@@ -208,7 +208,7 @@ def league_batting_audit(conn, season, limit, *, pitcher_matchups=False, babip_c
         raise ValueError('no completed regular-season games in scope')
     team_games = Counter(team for game in games for team in (game['away_team_id'], game['home_team_id']))
     players = {row['id']: dict(row) for row in conn.execute(
-        'SELECT id, team_id, first_name, last_name FROM player_info'
+        'SELECT id, team_id, first_name, last_name FROM player_info WHERE team_id IS NOT NULL'
     )}
     batters = defaultdict(Counter)
     batted_balls = defaultdict(Counter)
@@ -690,7 +690,7 @@ def two_strike_audit(conn, season, batter_ids):
     if missing:
         raise ValueError(f'no completed plate appearances in {season} for batter IDs {missing}')
     players = {row['id']: dict(row) for row in conn.execute(
-        'SELECT id, team_id, first_name, last_name FROM player_info'
+        'SELECT id, team_id, first_name, last_name FROM player_info WHERE team_id IS NOT NULL'
     )}
     league_pa, league_pitches = Counter(), Counter()
     other_pa, other_pitches = Counter(), Counter()
@@ -1029,7 +1029,7 @@ def matched_outfield_rates(groups):
 
 def outfield_hit_audit(conn, season, batter_id):
     player = conn.execute(
-        'SELECT id, team_id, first_name, last_name FROM player_info WHERE id=?', (batter_id,),
+        'SELECT id, team_id, first_name, last_name FROM player_info WHERE id=? AND team_id IS NOT NULL', (batter_id,),
     ).fetchone()
     if player is None:
         raise ValueError(f'unknown batter ID {batter_id}')
@@ -1212,7 +1212,7 @@ def air_outcome_profiles(rows):
 
 def outfield_air_audit(conn, season, batter_ids):
     players = {row['id']: dict(row) for row in conn.execute(
-        'SELECT id, team_id, first_name, last_name FROM player_info',
+        'SELECT id, team_id, first_name, last_name FROM player_info WHERE team_id IS NOT NULL',
     )}
     ids = list(dict.fromkeys(batter_ids))
     for pid in ids:
@@ -1462,7 +1462,7 @@ def compare_batters(conn, season, limit, players, batter_id, batter_line, *, bat
     if batter_id not in raw:
         raise ValueError(f'no batting logs for batter ID {batter_id} in the selected scope')
 
-    info = conn.execute('SELECT team_id FROM player_info WHERE id=?', (batter_id,)).fetchone()
+    info = conn.execute('SELECT team_id FROM player_info WHERE id=? AND team_id IS NOT NULL', (batter_id,)).fetchone()
     if info is None:
         raise ValueError(f'no roster information for batter ID {batter_id}')
     roster = {row['id']: dict(row) for row in conn.execute('''

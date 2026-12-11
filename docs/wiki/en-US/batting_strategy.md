@@ -32,7 +32,7 @@ Normalize the scores into weights and prefer the larger one; ties select Contact
 
 ## Manager and reconciliation
 
-`manager` stores people; `team_manager` stores current assignments. Each team has at most one current manager and each manager at most one team. Unassigned people can exist, and replacement or transfer preserves person records. `Team.manager` supplies snapshots to games and frozen cases.
+Managers share the `player_info` profile with players. `manager.player_info_id` links tactics to the profile. A manager profile has a null playing-team ID and `team_manager` records the coaching assignment. Each team has at most one current manager and each manager at most one team. Unassigned people can exist, and replacement or transfer preserves person records. `Team.manager` supplies snapshots to games and frozen cases.
 
 | Policy | Instruction |
 | --- | --- |

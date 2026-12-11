@@ -46,7 +46,7 @@ impl DiagnosticBattingConfig {
             ensure!(exists,"unknown configured team ID {}",t.team_id);
         }
         for p in &self.player_preferences {
-            let exists:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM player_info WHERE id=?1)",[p.player_id],|r|r.get(0))?;
+            let exists:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM player_info WHERE id=?1 AND team_id IS NOT NULL)",[p.player_id],|r|r.get(0))?;
             ensure!(exists,"unknown configured player ID {}",p.player_id);
         }
         Ok(())
@@ -58,7 +58,7 @@ impl DiagnosticBattingConfig {
         let conn=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         conn.execute_batch("BEGIN")?;
         let teams=conn.prepare("SELECT id FROM team ORDER BY id")?.query_map([],|r|Ok(TeamObjective {team_id:r.get(0)?,strategy:BattingStrategy::LetBatterDecide}))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        let players=conn.prepare("SELECT id FROM player_info ORDER BY id")?.query_map([],|r|Ok(PlayerPreference {player_id:r.get(0)?,preferred_intent:BattedBallIntent::ContactFirst}))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let players=conn.prepare("SELECT id FROM player_info WHERE team_id IS NOT NULL ORDER BY id")?.query_map([],|r|Ok(PlayerPreference {player_id:r.get(0)?,preferred_intent:BattedBallIntent::ContactFirst}))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let mut result=Self {version:1,default_strategy:BattingStrategy::LetBatterDecide,default_preferred_intent:BattedBallIntent::ContactFirst,team_strategies:teams,player_preferences:players};
         if let Some(seed)=seed {
             // Shuffle IDs using independent hashes; keep output rows sorted for editing.
@@ -70,7 +70,7 @@ impl DiagnosticBattingConfig {
             let objectives=ids.iter().enumerate().map(|(rank,id)|(*id,choices[(rank+offset)%3])).collect::<BTreeMap<_,_>>();
             for t in &mut result.team_strategies { t.strategy=objectives[&t.team_id]; }
             let mut rosters:BTreeMap<u16,Vec<i64>>=BTreeMap::new();
-            for row in conn.prepare("SELECT team_id,id FROM player_info ORDER BY team_id,id")?.query_map([],|r|Ok((r.get::<_,u16>(0)?,r.get::<_,i64>(1)?)))? {
+            for row in conn.prepare("SELECT team_id,id FROM player_info WHERE team_id IS NOT NULL ORDER BY team_id,id")?.query_map([],|r|Ok((r.get::<_,u16>(0)?,r.get::<_,i64>(1)?)))? {
                 let (team,id)=row?;ensure!(objectives.contains_key(&team),"player belongs to an unknown team");rosters.entry(team).or_default().push(id);
             }
             let mut preferences=BTreeMap::new();
@@ -130,7 +130,7 @@ mod tests {
         let id=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let path=std::env::temp_dir().join(format!("batting-config-{}-{id}.db",std::process::id()));
         let conn=Connection::open(&path).unwrap();
-        conn.execute_batch("CREATE TABLE team(id INTEGER PRIMARY KEY);CREATE TABLE player_info(id INTEGER PRIMARY KEY);INSERT INTO team VALUES(1),(2);INSERT INTO player_info VALUES(1),(101);").unwrap();drop(conn);
+        conn.execute_batch("CREATE TABLE team(id INTEGER PRIMARY KEY);CREATE TABLE player_info(id INTEGER PRIMARY KEY,team_id INTEGER);INSERT INTO team VALUES(1),(2);INSERT INTO player_info VALUES(1,1),(101,2);").unwrap();drop(conn);
         let before=std::fs::read(&path).unwrap();let template=DiagnosticBattingConfig::template(&path).unwrap();
         assert_eq!(template.team_strategies.len(),2);assert_eq!(template.player_preferences.len(),2);
         DiagnosticBattingConfig::parse(&bytes()).unwrap().validate_database(&path).unwrap();

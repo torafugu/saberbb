@@ -35,7 +35,7 @@ pub fn catalog() -> Result<Catalog> {
     let seasons = app_context().game_repository.load_processed_seasons()?;
     let conn = SqlDb::new()?.get_conn()?;
     let latest_completed_regular_season = latest_completed_regular_season(&conn)?;
-    let mut query = conn.prepare("SELECT p.id, p.team_id, d.position FROM player_info p LEFT JOIN defense_skills d ON d.player_id = p.id")?;
+    let mut query = conn.prepare("SELECT p.id, p.team_id, d.position FROM player_info p LEFT JOIN defense_skills d ON d.player_id = p.id WHERE p.team_id IS NOT NULL")?;
     let player_roster = query.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
         .collect::<rusqlite::Result<HashMap<_, _>>>()?;
     Ok(Catalog {
@@ -55,9 +55,19 @@ pub fn players(team: u16) -> Result<Vec<Player>> { Ok(app_context().game_reposit
 pub fn schedule(team: u16, from: NaiveDate, to: NaiveDate) -> Result<Vec<TeamGameScheduleView>> {
     Ok(app_context().game_repository.load_team_game_schedules(team, from, to)?)
 }
-pub fn manager(team: u16) -> Result<Option<crate::domain::shared::batting_personnel::Manager>> {
-    let conn = SqlDb::new()?.get_conn()?;
-    crate::repositories::batting_personnel_repository::load_team_manager(&conn, team)
+pub fn manager_profile(team: u16) -> Result<Option<(crate::domain::shared::batting_personnel::Manager, crate::domain::shared::player::PlayerInfo)>> {
+    use crate::domain::shared::player::PlayerInfo;
+    use crate::repositories::db::FromRow;
+    let mut conn = SqlDb::new()?.get_conn()?;
+    let tx = conn.transaction()?;
+    let Some(manager) = crate::repositories::batting_personnel_repository::load_team_manager(&tx, team)? else {
+        return Ok(None);
+    };
+    let profile = tx.query_row(
+        "SELECT p.* FROM player_info p JOIN manager m ON m.player_info_id=p.id WHERE m.id=?1",
+        [manager.id], |row| Ok(PlayerInfo::from_row(row)),
+    )??;
+    Ok(Some((manager, profile)))
 }
 
 /// Statistics default to the all-games aggregation; a season scopes them to one year.

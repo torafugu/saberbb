@@ -75,24 +75,30 @@ fn reset_game_data(conn: &rusqlite::Connection, year: i32) -> Result<()> {
     Ok(())
 }
 
-/// Tables cleared when replacing generated players, in the required cleanup order.
-const PLAYER_DATA_TABLES: [&str; 8] = [
+/// Tables cleared when replacing generated players and managers, in the required cleanup order.
+const PERSONNEL_DATA_TABLES: [&str; 10] = [
+    "team_manager",
+    "manager",
     "player_batting_character",
-    "player_info",
     "batter_info",
     "running_skills",
     "defense_skills",
     "fielder_info",
     "pitcher_info",
     "pitch_skill",
+    "player_info",
 ];
 
-/// Delete all generated players and their player-owned rows in one transaction.
-pub fn delete_players() -> Result<()> {
+/// Delete players, managers and their owned rows in one transaction.
+pub fn delete_players_and_managers() -> Result<()> {
     let db = crate::repositories::db::DbClient::new()?;
     let mut conn = db.get_conn()?;
     let tx = conn.transaction()?;
-    for table in PLAYER_DATA_TABLES {
+    // Catcher attributes are optional in databases created before catcher profiles.
+    if tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='catcher_info' AND type='table')", [], |r| r.get::<_,bool>(0))? {
+        tx.execute("DELETE FROM catcher_info", [])?;
+    }
+    for table in PERSONNEL_DATA_TABLES {
         tx.execute(&format!("DELETE FROM {table}"), [])
             .with_context(|| format!("failed to delete {table} rows"))?;
     }
@@ -108,14 +114,14 @@ pub fn generate_characters_with_progress(players: u16, progress: impl FnMut(u16)
     generate_characters_with_options(players, false, progress)
 }
 
-/// Generate players, optionally replacing all existing players first.
+/// Generate players, optionally replacing existing players and managers first.
 pub fn generate_characters_with_options(
     players: u16,
     delete_existing: bool,
     mut progress: impl FnMut(u16),
 ) -> Result<GenerationReport> {
     if delete_existing {
-        delete_players().context("deleting existing players")?;
+        delete_players_and_managers().context("deleting existing players and managers")?;
     }
     if players > 0 {
         let service = PlayerService { repo: app_context().player_repository.clone() };

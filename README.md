@@ -512,7 +512,7 @@ The operations are split into three tabs, and each tab shows only its own form:
 
 | Operation | Count | Behavior |
 | --- | --- | --- |
-| Generate players & managers | 0–65535 players | Distribute players and fill vacant manager positions; 0 fills managers only. Enable **Delete players** to remove all existing players and their player data before generating |
+| Generate players & managers | 0–65535 players | Distribute players and fill vacant manager positions; 0 fills managers only. Enable **Delete existing players and managers** to clear all players, managers and assignments before generating a new roster and filling every manager vacancy |
 | Create schedule | 1–255 seasons | Add future season schedules. **Delete games** is checked by default to remove all existing game results/statistics and rebuild the schedule from the current year; uncheck it to keep existing results. **Process games** is checked by default to simulate the created schedule without diagnostics; uncheck it to only create the schedule |
 | Process games | Season with pending games | Simulate every unprocessed game in the selected season; enable **With diagnostics** to save detailed contact diagnostics |
 
