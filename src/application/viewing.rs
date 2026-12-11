@@ -291,16 +291,27 @@ fn standings_table(mut standings:Vec<crate::domain::shared::stats::Standing>,lea
 
 pub fn scoreboard(board: &ScoreBoard) -> TableData {
     let mut columns = vec!["チーム".to_owned()];
-    columns.extend((1..=board.max_inning_num).map(|n| n.to_string())); columns.push("R".into());
-    let row = |name: &str, points: &[u8], total: u8, home: bool| {
+    columns.extend((1..=board.max_inning_num).map(|n| n.to_string()));
+    columns.extend(["計", "安", "失"].map(str::to_owned));
+    let row = |name: &str, points: &[u8], total: u8, hits: u32, errors: u32, home: bool| {
         let mut cells = vec![name.into()];
         cells.extend((0..board.max_inning_num as usize).map(|i| {
             if home && board.is_last_bottom_inning_skiped && i+1 == board.max_inning_num as usize { "x".into() }
             else { points.get(i).map(u8::to_string).unwrap_or_else(|| "—".into()) }
         }));
-        cells.push(total.to_string()); cells
+        cells.extend([u32::from(total), hits, errors].map(|value| value.to_string()));
+        cells
     };
-    TableData { title:"スコアボード".into(), columns, rows:vec![row(&board.away_team_name,&board.away_innning_points,board.away_total_point,false),row(&board.home_team_name,&board.home_innning_points,board.home_total_point,true)] }
+    TableData {
+        title: "スコアボード".into(),
+        columns,
+        rows: vec![
+            row(&board.away_team_name, &board.away_innning_points,
+                board.away_total_point, board.away_hits, board.away_errors, false),
+            row(&board.home_team_name, &board.home_innning_points,
+                board.home_total_point, board.home_hits, board.home_errors, true),
+        ],
+    }
 }
 
 /// GameCursor::is_last_count is relative to one half-inning, not the whole game.
@@ -376,17 +387,18 @@ mod tests {
         let count = |seq| Count {seq,fielding_positions:None,hit_and_run:false,point:0,ball:0,strike:0,out:3};
         let game = GameDetail {id:1,actual_date:NaiveDate::from_ymd_opt(2026,4,1).unwrap(),away_team:Team::min(1,"A"),home_team:Team::min(2,"B"),game_type:GameType::Regular,stadium:Default::default(),
             innings:vec![Inning {seq:1,tb:TB::Top,counts:vec![count(1),count(2)]},Inning {seq:1,tb:TB::Bottom,counts:vec![count(3)]},Inning {seq:2,tb:TB::Top,counts:vec![count(9)]}],
-            away_points:0,home_points:0,player_entries:vec![],player_pitchings:vec![],pitcher_fatigue:Default::default(),pitcher_runs:Default::default(),player_pitching_decisions:vec![],player_home_runs:vec![],player_battings:vec![],player_runnings:vec![]};
+            away_points:0,home_points:0,player_entries:vec![],player_pitchings:vec![],pitcher_fatigue:Default::default(),pitcher_runs:Default::default(),fielding_errors_by_count:Default::default(),player_pitching_decisions:vec![],player_home_runs:vec![],player_battings:vec![],player_runnings:vec![]};
         let cursor=final_game_cursor(game);
         assert_eq!((cursor.inning_seq,cursor.inning_tb,cursor.count_seq),(2,TB::Top,9));
     }
 
     #[test]
     fn scoreboard_keeps_missing_innings_distinct_from_zero_and_marks_unplayed_bottom() {
-        let board = ScoreBoard {away_team_name:"A".into(),home_team_name:"B".into(),max_inning_num:2,away_total_point:0,home_total_point:1,away_innning_points:vec![0,0],home_innning_points:vec![1],is_last_bottom_inning_skiped:true};
+        let board = ScoreBoard {away_team_name:"A".into(),home_team_name:"B".into(),max_inning_num:2,away_total_point:0,home_total_point:1,away_hits:2,home_hits:3,away_errors:1,home_errors:0,away_innning_points:vec![0,0],home_innning_points:vec![1],is_last_bottom_inning_skiped:true};
         let table = scoreboard(&board);
-        assert_eq!(table.rows[0],vec!["A","0","0","0"]);
-        assert_eq!(table.rows[1],vec!["B","1","x","1"]);
+        assert_eq!(table.columns, vec!["チーム", "1", "2", "計", "安", "失"]);
+        assert_eq!(table.rows[0],vec!["A","0","0","0","2","1"]);
+        assert_eq!(table.rows[1],vec!["B","1","x","1","3","0"]);
     }
     #[test]
     fn rate_display_omits_only_leading_zero_and_preserves_one() {
