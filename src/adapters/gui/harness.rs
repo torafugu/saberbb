@@ -301,10 +301,29 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     anyhow::ensure!(h.html().contains("id=\"team-filter\"") && h.html().contains("id=\"table-search\""),"other statistics must retain their controls");
     h.click("nav-5").await?;
     anyhow::ensure!(!h.html().contains("同じローカルDBから表示") && !h.html().contains("Using the same local database"),"teams screen must omit the local-database note");
+    anyhow::ensure!(h.html().contains("schedule-month"), "team screen must open on the schedule");
+    h.click("team-tab-head-to-head").await?;
+    let blank = h.html();
+    anyhow::ensure!(!blank.contains("schedule-month") && !blank.contains("<table") && !blank.contains("table-search"), "head-to-head tab must be blank");
+    for (tab, kind) in [("team-tab-batting", 2), ("team-tab-pitching", 3)] {
+        h.click(tab).await?;
+        let expected = viewing::statistics_with_filter(kind, 0, team, &catalog, false, 0)?;
+        let html = h.html();
+        anyhow::ensure!(
+            html.contains("table-search") && html.contains(&format!("<span>{} 件</span>", expected.rows.len())),
+            "{tab} did not show the selected team's statistics",
+        );
+        let (_, table) = html.split_once("<table ").ok_or_else(|| anyhow::anyhow!("missing {tab} table"))?;
+        let (table, _) = table.split_once("</table>").unwrap();
+        h.click(&format!("nav-{kind}")).await?;
+        anyhow::ensure!(h.html().contains(table), "{tab} must match the top-level table for the same team");
+        h.click("nav-5").await?;
+    }
+    h.click("team-tab-roster").await?;
     let player=h.ids.keys().filter(|k|k.starts_with("roster-")).min().cloned().ok_or_else(||anyhow::anyhow!("team roster missing"))?;
     h.click(&player).await?;
     anyhow::ensure!(h.html().contains("走塁能力"),"player selection did not show abilities");h.save(output,"players")?;
-    h.click("team-tab-1").await?;
+    h.click("team-tab-schedule").await?;
     h.input("schedule-month","change","2026-04").await?;
     anyhow::ensure!(h.html().contains("game-card"),"team schedule missing");h.save(output,"schedule")?;
     h.click("refresh").await?;

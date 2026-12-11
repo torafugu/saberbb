@@ -2,7 +2,7 @@ use super::locale::tr;
 use dioxus::prelude::*;
 use crate::application::viewing::{self, Catalog};
 use crate::domain::shared::player::FieldingPosition;
-use super::{blocking, tables::{DataTable, ErrorPanel}, game::Games, tactics::Tactics, teams::Teams};
+use super::{blocking, tables::{DataTable, ErrorPanel}, game::Games, tactics::Tactics, teams::{TeamTab, Teams}};
 
 const MANAGEMENT_VIEW: u8 = 6;
 const TACTICS_VIEW: u8 = 7;
@@ -48,14 +48,20 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
     let pitching_season = use_signal(|| stats_default_season);
     let fielding_season = use_signal(|| stats_default_season);
     let mut fielding_position = use_signal(|| None::<FieldingPosition>);
-    let season_filter = match view() {
+    let team_tab = use_signal(|| TeamTab::Schedule);
+    let stats_view = match (view(), team(), team_tab()) {
+        (5, 1.., TeamTab::Batting) => 2,
+        (5, 1.., TeamTab::Pitching) => 3,
+        (view, _, _) => view,
+    };
+    let season_filter = match stats_view {
         1 => Some((standings_season, "standings-season-filter")),
         2 => Some((batting_season, "batting-season-filter")),
         3 => Some((pitching_season, "pitching-season-filter")),
         4 => Some((fielding_season, "fielding-season-filter")),
         _ => None,
     };
-    let stats_season = match view() {
+    let stats_season = match stats_view {
         2 => batting_season(),
         3 => pitching_season(),
         4 => fielding_season(),
@@ -63,7 +69,7 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
     };
     let qualified_batters = use_signal(|| false);
     let qualified_pitchers = use_signal(|| false);
-    let qualification_filter = match view() {
+    let qualification_filter = match stats_view {
         2 => Some((qualified_batters, "qualified-batting-filter", "規定打席以上のみ")),
         3 => Some((qualified_pitchers, "qualified-pitching-filter", "規定投球回以上のみ")),
         _ => None,
@@ -75,6 +81,15 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
     let busy=controller.state.read().busy;
     let headings = ["試合結果", "順位表", "打撃成績", "投手成績", "守備成績", "チーム", "管理", "戦術", "実験室"];
     let navigation = [0, 1, 2, 3, 4, 5, TACTICS_VIEW, LABORATORY_VIEW, MANAGEMENT_VIEW];
+    let statistics = rsx! {
+        if matches!(stats_view, 1..=4) {
+            Statistics {
+                key: "stats-{stats_view}-{league()}-{stats_team}-{stats_season}-{qualified_only}-{locale:?}-{fielding_position():?}",
+                kind: stats_view, catalog: catalog.clone(), league: league(), team: stats_team,
+                season: stats_season, qualified_only, refresh, position: fielding_position()
+            }
+        }
+    };
     rsx! {
         aside { class:"sidebar",
             div { class:"brand", span { class:"brand-mark","S" } div { strong {"SABERBB"} small {"BASEBALL LAB"} } }
@@ -153,12 +168,8 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
                     selected:selected_game(), onselect:move |next|selected_game.set(next),
                     onpage:move |next|games_page.set(next),
                 } },
-                1..=4 => rsx!{ Statistics {
-                    key: "stats-{view()}-{league()}-{stats_team}-{stats_season}-{qualified_only}-{locale:?}-{fielding_position():?}",
-                    kind: view(), catalog: catalog.clone(), league: league(), team: stats_team,
-                    season: stats_season, qualified_only, refresh, position: fielding_position()
-                } },
-                5 => rsx!{ Teams {key:"team-{team()}",team:team(),refresh} },
+                1..=4 => statistics,
+                5 => rsx! { Teams { key: "team-{team()}", team: team(), refresh, tab: team_tab, {statistics} } },
                 TACTICS_VIEW => rsx! { Tactics {} },
                 LABORATORY_VIEW => rsx! { super::matchup_lab::MatchupLab {
                     key: "lab-{refresh}", leagues: catalog.leagues.clone(), teams: catalog.teams.clone(), busy
