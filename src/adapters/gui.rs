@@ -12,10 +12,13 @@ mod matchup_lab;
 
 #[cfg(feature = "desktop")]
 pub fn launch() {
-    use dioxus::desktop::{Config, WindowBuilder, LogicalSize};
-    dioxus::LaunchBuilder::desktop().with_cfg(Config::new().with_window(
-        WindowBuilder::new().with_title("SABERBB — Game & Statistics").with_inner_size(LogicalSize::new(1440.0, 960.0)),
-    )).launch(app::App);
+    use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
+    let window = WindowBuilder::new()
+        .with_title("SABERBB — Game & Statistics")
+        .with_inner_size(LogicalSize::new(1440.0, 960.0));
+    dioxus::LaunchBuilder::desktop()
+        .with_cfg(Config::new().with_window(window).with_menu(None))
+        .launch(app::App);
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> Result<T, String> {
