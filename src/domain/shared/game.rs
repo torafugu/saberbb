@@ -595,6 +595,11 @@ impl std::fmt::Display for BattingResult {
     }
 }
 impl BattingResult {
+    pub fn completes_plate_appearance(self) -> bool {
+        !matches!(self, Self::Take | Self::StrikeSwung | Self::Foul | Self::WildPitch)
+            && !self.is_balk()
+    }
+
     pub fn is_balk(self) -> bool {
         matches!(self, Self::BalkNoStop | Self::BalkInterruptedDelivery)
     }
