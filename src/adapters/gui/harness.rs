@@ -123,7 +123,7 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     h.save(output, "game-pitching")?;
     h.click("nav-2").await?;
     h.save(output,"batting")?;anyhow::ensure!(h.html().contains("打点"),"batting statistics failed; inspect batting.html");
-    for label in ["選手名","チーム","打席","犠飛","盗塁死","ＯＰＳ","得点圏打率","失策"] {
+    for label in ["位置","選手名","チーム","打席","犠飛","盗塁死","ＯＰＳ","得点圏打率","失策"] {
         anyhow::ensure!(h.html().contains(&format!(">{label}</button>")), "missing batting column: {label}");
     }
     h.input("table-search","input","__no_such_player__").await?;
