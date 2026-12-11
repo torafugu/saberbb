@@ -499,8 +499,8 @@ mod tests {
         conn(repo)
             .execute(
                 "INSERT INTO player_info (
-                    id, team_id, first_name, last_name, age, uniform_number
-                ) VALUES (?1, ?2, ?3, ?4, 25, 11)",
+                    id, team_id, first_name, last_name, birth_date, height_cm, weight_kg, birthplace, uniform_number
+                ) VALUES (?1, ?2, ?3, ?4, '2000-01-01', 181, 87, '東京都', 11)",
                 params![id, team_id, first_name, last_name],
             )
             .unwrap();

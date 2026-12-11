@@ -59,6 +59,7 @@ pub(super) fn Teams(team: u16, refresh: u32, mut tab: Signal<TeamTab>, children:
 
 #[component]
 fn TeamRoster(team: u16, refresh: u32) -> Element {
+    let today = Local::now().date_naive();
     let mut selected = use_signal(|| None::<i64>);
     let mut position = use_signal(|| "All".to_owned());
     let roster = use_resource(use_reactive((&team, &refresh), |(team, _refresh)| async move {
@@ -95,12 +96,21 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
                     thead {tr {th {{tr("選手")}} th {{tr("背番号")}} th {{tr("年齢")}} th {{tr("守備位置")}} th {{tr("打撃傾向")}}}}
                     tbody {for p in players.iter().filter(|p|position_matches(p,&position())) {
                         tr {td {button {id:format!("roster-{}",p.info.id),class:"roster-button",onclick:{let id=p.info.id;move |_|selected.set(Some(id))},"{p.info.full_name()}"}}
-                            td {"{p.info.uniform_number}"} td {"{p.info.age}"} td {"{p.defense_skills.position}"} td {"{p.batting_character:?}"}
+                            td {"{p.info.uniform_number}"} td {{p.info.age_on(today).map_or_else(|| "—".to_owned(), |age| age.to_string())}} td {"{p.defense_skills.position}"} td {"{p.batting_character:?}"}
                         }
                     }}
                 }}}
                 if let Some(p)=players.iter().find(|p|Some(p.info.id)==selected()) {
-                    section {class:"panel player-detail",h2 {"{p.info.full_name()}"} p {class:"muted",{bilingual(format!("#{} · {}歳 · {}",p.info.uniform_number,p.info.age,p.defense_skills.position),format!("#{} · Age {} · {}",p.info.uniform_number,p.info.age,p.defense_skills.position))}}}
+                    section { class: "panel player-detail",
+                        h2 { "{p.info.full_name()}" }
+                        p { class: "muted", "#{p.info.uniform_number} · {p.defense_skills.position}" }
+                        if let Some(bio) = &p.info.bio {
+                            p { {bilingual(
+                                format!("生年月日 {}（{}歳） · 身長 {} cm · 体重 {} kg · 出身地 {}", bio.birth_date, p.info.age_on(today).unwrap_or_default(), bio.height_cm, bio.weight_kg, bio.birthplace),
+                                format!("Born {} (age {}) · Height {} cm · Weight {} kg · Birthplace {}", bio.birth_date, p.info.age_on(today).unwrap_or_default(), bio.height_cm, bio.weight_kg, bio.birthplace),
+                            )} }
+                        }
+                    }
                     for (index, table) in player_tables(p).into_iter().enumerate() {
                         DataTable {key:"player-{p.info.id}-{index}",data:table,interactive:false}
                     }

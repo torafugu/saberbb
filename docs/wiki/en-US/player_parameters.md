@@ -18,7 +18,7 @@ The current `Player` model is nested:
 | `id` | `i64` | `player_info.id` | Player identifier. New generated players are created with `id = 0`; SQLite assigns the saved id with `AUTOINCREMENT`. |
 | `first_name` | `String` | `player_info.first_name` | Player first name. Generated from the first-name table for the current language. |
 | `last_name` | `String` | `player_info.last_name` | Player last name. Generated from the last-name table for the current language. |
-| `age` | `u8` | `player_info.age` | Player age. Generated from `gamma_param` where category is `player/player_info` and name is `age`. |
+| `bio` | `Option<PlayerBio>` | `player_info.birth_date, height_cm, weight_kg, birthplace` | Birth date, height (cm), weight (kg) and home prefecture. Age is calculated for the reference date. |
 | `uniform_number` | `u8` | `player_info.uniform_number` | Uniform number. Generated from `0..100`; uniqueness is not currently enforced. |
 
 `PlayerInfo::full_name()` formats names through the global `I18nManager`.
@@ -248,7 +248,7 @@ The factory may add extra defensive skill groups from `multiple_fielder_type/<Fi
 | --- | --- |
 | `PlayerInfo::new_unsaved(first_name, last_name, age, uniform_number)` | Creates unsaved info with `id = 0`. |
 | `PlayerInfo::new(id, first_name, last_name, age, uniform_number)` | Creates fully populated player info. |
-| `PlayerInfo::new_min(id, first_name, last_name)` | Creates minimal player info with `age = 0` and `uniform_number = 0`. |
+| `PlayerInfo::new_min(id, first_name, last_name)` | Creates minimal player info with `bio = None` and `uniform_number = 0`. |
 | `Player::from_player_info(info)` | Creates a `Player` with the supplied info, no batter or pitcher info, zeroed running skills, and `DefenseSkills::new(Position::DH)`. |
 | `Player::is(id)` | Returns whether the player's id matches `id`. |
 | `Player::full_name()` | Returns `PlayerInfo::full_name()`. |

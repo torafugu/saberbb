@@ -513,7 +513,8 @@ mod tests {
         conn.execute_batch("INSERT INTO game(id,season,planned_date,away_team_id,home_team_id,stadium_id,game_type)
                 VALUES(1,2026,'2026-04-01',2,1,1,'Regular');
             INSERT INTO stadium VALUES(1,'Test',98,120,NULL,2);
-            INSERT INTO player_info VALUES(1,1,'A','B',20,1),(2,1,'C','D',20,2),(3,2,'E','F',20,3);
+            INSERT INTO player_info(id,team_id,first_name,last_name,birth_date,height_cm,weight_kg,birthplace,uniform_number) VALUES
+                (1,1,'A','B','2006-01-01',181,87,'東京都',1),(2,1,'C','D','2006-02-02',180,86,'大阪府',2),(3,2,'E','F','2006-03-03',179,85,'北海道',3);
             INSERT INTO running_skills VALUES(1,8,0,0);
             INSERT INTO batter_info (
                 player_id, batting_side, batter_type, zone_aptitude, hot_zone_scale,

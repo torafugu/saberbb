@@ -91,7 +91,7 @@ fn load_before_game_with_recovery(
             let (previous_date, recovery) = recoveries
                 .entry(id)
                 .or_insert_with(|| (date, PositionPlayerRecovery::default()));
-            recovery.recover((date - *previous_date).num_days(), info);
+            recovery.recover((date - *previous_date).num_days(), date, info);
             recovery.add_workload(work);
             *previous_date = date;
         } else {
@@ -100,7 +100,7 @@ fn load_before_game_with_recovery(
         }
     }
     for (id, (date, mut recovery)) in recoveries {
-        recovery.recover((game.planned_date - date).num_days(), roster[&id]);
+        recovery.recover((game.planned_date - date).num_days(), game.planned_date, roster[&id]);
         fatigue.insert(id, recovery.fatigue());
     }
     Ok(fatigue)

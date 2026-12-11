@@ -395,11 +395,8 @@ fn sample_injury(
         roll if roll < 0.95 => (InjurySeverity::Moderate, rng.gen_range(8, 24)),
         _ => (InjurySeverity::Severe, rng.gen_range(25, 65)),
     };
-    let age_factor = if player.info.age == 0 {
-        1.0
-    } else {
-        1.0 + (f64::from(player.info.age).clamp(18.0, 45.0) - 25.0) * 0.01
-    };
+    let age = player.info.age_on(date).unwrap_or(25);
+    let age_factor = 1.0 + (f64::from(age).clamp(18.0, 45.0) - 25.0) * 0.01;
     let days = (days as f64 * age_factor / player.info.base_recovery.clamp(0.5, 1.5))
         .round()
         .max(2.0) as u64;

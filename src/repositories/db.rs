@@ -26,12 +26,13 @@ impl Manager for SqliteManager {
     type Error = rusqlite::Error;
 
     async fn create(&self) -> Result<Connection, rusqlite::Error> {
-        let conn = if self.read_only {
+        let mut conn = if self.read_only {
             Connection::open_with_flags(&self.path,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?
         } else { Connection::open(&self.path)? };
         // A game save or a separate process may briefly own SQLite's writer lock.
         // Set this explicitly on every pooled connection (SQLite defaults vary).
         conn.busy_timeout(std::time::Duration::from_secs(30))?;
+        super::player_bio::upgrade(&mut conn, self.read_only)?;
         Ok(conn)
     }
 

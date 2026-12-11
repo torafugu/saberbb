@@ -6,6 +6,7 @@ pub mod game_cursor;
 pub mod game_state;
 pub mod game_stats;
 pub mod player;
+pub mod player_bio;
 pub mod prob;
 pub mod stadium;
 pub mod stats;

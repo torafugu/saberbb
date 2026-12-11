@@ -55,7 +55,9 @@
 | --- | --- |
 | `id` | `PlayerInfo::new_unsaved()` は `id = 0` を設定します。保存時のIDはSQLiteが割り当てます。 |
 | `first_name`、`last_name` | `PlayerService::load_random_name()` がアクティブなDB言語の `first_names` と `last_names` を問い合わせます。 |
-| `age` | `rng.gamma(player_info_probs.age).round() as u8`。 |
+| `birth_date` | 従来のガンマ分布から初期年齢を決め、生成日にその満年齢になる範囲から、生年月日を日単位で一様に抽選します。 |
+| `height_cm`, `weight_kg` | 身長は平均181 cm・標準偏差5.5 cm、体重は平均87 kg・標準偏差約8.4 kgで整数に丸めます。背が高い選手は体重も重くなる傾向を持ちます。 |
+| `birthplace` | 2024年10月1日時点の人口で重み付けし、47都道府県から抽選します。 |
 | `uniform_number` | `rng.gen_range(0, 100) as u8`。現在は一意性が保証されていません。 |
 
 ## ポジションと野手タイプ
@@ -185,7 +187,7 @@
 
 | テーブル | 保存されるデータ |
 | --- | --- |
-| `player_info` | チームID、名、姓、年齢、背番号。 |
+| `player_info` | チームID、名、姓、生年月日、身長、体重、出身都道府県、背番号、回復力。 |
 | `batter_info` | `offense_skills.batter` が `Some` の場合のみ保存されます。打席側（右左）、打者タイプ、ゾーン適性、ホットゾーンスケール、ミート眼、スイング速度、スイングパワー、アタックアングル、バットコントロール、安定度を含みます。 |
 | `running_skills` | 生成されたすべてのプレイヤーで保存されます。 |
 | `defense_skills` | 主ポジション。 |
