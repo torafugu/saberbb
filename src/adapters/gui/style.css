@@ -14,7 +14,12 @@
 .pitching-table th:nth-child(2), .pitching-table td:nth-child(2),
 .fielding-table th:nth-child(2), .fielding-table td:nth-child(2),
 .fielding-table th:nth-child(3), .fielding-table td:nth-child(3) { text-align: left; }
-th .table-header-action { color: #146b60; text-decoration: underline; padding: 0 4px; }
+th .table-header-action, td .table-cell-action {
+  color: #146b60;
+  text-decoration: underline;
+  padding: 0 4px;
+}
+td .table-cell-action { border: 0; background: transparent; }
 
 .game-title {
   display: flex;
