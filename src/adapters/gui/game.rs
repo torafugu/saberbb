@@ -122,6 +122,18 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
     let count=c.current_count();
     let mut positions:Vec<_>=game.0.innings.iter().flat_map(|i|i.counts.iter().map(move |c|(i.seq,i.tb,c.seq))).collect();
     positions.sort_by_key(|(_,_,seq)|*seq);
+    let mut inning_starts = std::collections::BTreeMap::new();
+    for &position in &positions {
+        inning_starts.entry(usize::from(position.0)).or_insert(position);
+    }
+    let inning_columns = inning_starts.keys().copied().collect::<Vec<_>>();
+    let seek = move |(inning, half, seq)| {
+        let mut cursor = cursor;
+        let mut cursor = cursor.write();
+        cursor.inning_seq = inning;
+        cursor.inning_tb = half;
+        cursor.count_seq = seq;
+    };
     let current=positions.iter().position(|(_,_,seq)|*seq==c.count_seq).unwrap_or(0);
     let max=positions.len().saturating_sub(1);
     let current_board = viewing::scoreboard(&c.current_scoreboard());
@@ -140,12 +152,29 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
     ).unzip();
     rsx!{
         div {class:"replay-controls",
-            button {id:format!("replay-prev"),disabled:current==0,onclick:move |_|cursor.write().prev(),{tr("← 前の球")}}
+            button {id:format!("replay-prev"),disabled:current==0,onclick:move |_|cursor.write().prev(),{tr("前へ")}}
             input {r#type:"range","aria-label":tr("投球を選択"),min:"0",max:max.to_string(),value:current.to_string(),
-                oninput:move |e|{if let Ok(index)=e.value().parse::<usize>(){if let Some((inning,tb,seq))=positions.get(index){let mut c=cursor.write();c.inning_seq=*inning;c.inning_tb=*tb;c.count_seq=*seq;}}}}
-            button {id:format!("replay-next"),disabled:current==max,onclick:move |_|cursor.write().next(),{tr("次の球 →")}}
+                oninput: move |event| {
+                    if let Some(position) = event.value().parse::<usize>().ok()
+                        .and_then(|index| positions.get(index)).copied()
+                    {
+                        seek(position);
+                    }
+                }
+            }
+            button {id:format!("replay-next"),disabled:current==max,onclick:move |_|cursor.write().next(),{tr("次へ")}}
         }
-        DataTable {data:current_board,interactive:false,show_heading:false}
+        DataTable {
+            data: current_board,
+            interactive: false,
+            show_heading: false,
+            action_columns: inning_columns,
+            on_header_click: move |column| {
+                if let Some(&position) = inning_starts.get(&column) {
+                    seek(position);
+                }
+            },
+        }
         div {class:"replay-layout", div {class:"replay-grid",
             section {class:"replay-summary",
                 div {class:"replay-count",

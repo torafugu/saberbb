@@ -18,6 +18,8 @@ pub(super) fn DataTable(
     #[props(default = true)] show_heading: bool,
     #[props(default)] initial_sort: Option<(usize, bool)>,
     #[props(default)] empty_message: Option<&'static str>,
+    #[props(default)] action_columns: Vec<usize>,
+    #[props(default)] on_header_click: Option<EventHandler<usize>>,
 ) -> Element {
     let mut search = use_signal(String::new);
     let mut sort = use_signal(|| initial_sort);
@@ -60,6 +62,13 @@ pub(super) fn DataTable(
                             th { aria_sort: if sort().is_some_and(|(c,_)|c==i) { if sort().unwrap().1 { "descending" } else { "ascending" } } else { "none" },
                                 if interactive {
                                     button { id:format!("sort-{i}"), onclick: move |_| { let descending = sort().is_some_and(|(c,d)|c==i && !d); sort.set(Some((i,descending)));page.set(0); }, {tr(column)} }
+                                } else if let Some(on_click) = on_header_click.filter(|_| action_columns.contains(&i)) {
+                                    button {
+                                        id: "table-header-action-{i}",
+                                        class: "table-header-action",
+                                        onclick: move |_| on_click.call(i),
+                                        {tr(column)}
+                                    }
                                 } else { {tr(column)} }
                             }
                         }
