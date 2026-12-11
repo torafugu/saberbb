@@ -320,9 +320,34 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
         h.click("nav-5").await?;
     }
     h.click("team-tab-roster").await?;
-    let player=h.ids.keys().filter(|k|k.starts_with("roster-")).min().cloned().ok_or_else(||anyhow::anyhow!("team roster missing"))?;
-    h.click(&player).await?;
-    anyhow::ensure!(h.html().contains("走塁能力"),"player selection did not show abilities");h.save(output,"players")?;
+    let roster = viewing::players(team)?;
+    for (tab, positions) in [
+        ("pitchers", &[Position::P][..]),
+        ("catchers", &[Position::C][..]),
+        ("infielders", &[Position::FB, Position::SB, Position::TB, Position::SS, Position::DH][..]),
+        ("outfielders", &[Position::LF, Position::CF, Position::RF][..]),
+    ] {
+        if tab != "pitchers" {
+            h.click(&format!("position-tab-{tab}")).await?;
+        }
+        let html = h.html();
+        for p in &roster {
+            anyhow::ensure!(
+                html.contains(&format!("id=\"roster-{}\"", p.info.id)) == positions.contains(&p.defense_skills.position),
+                "wrong roster membership for {} on {tab}", p.info.id
+            );
+        }
+        anyhow::ensure!(!html.contains("class=\"manager\"") && !html.contains("class=\"panel player-detail\""), "stale detail on {tab}");
+        if tab == "pitchers" {
+            let pitcher = roster.iter().find(|p| p.defense_skills.position == Position::P)
+                .ok_or_else(|| anyhow::anyhow!("fixture needs a pitcher"))?;
+            h.click(&format!("roster-{}", pitcher.info.id)).await?;
+            anyhow::ensure!(h.html().contains("走塁能力"), "player selection did not show abilities");
+            h.save(output, "players")?;
+        }
+    }
+    h.click("position-tab-staff").await?;
+    anyhow::ensure!(h.html().contains("class=\"manager\"") && !h.html().contains("class=\"roster-button\""), "staff tab must show only staff");
     h.click("team-tab-schedule").await?;
     h.input("schedule-month","change","2026-04").await?;
     anyhow::ensure!(h.html().contains("game-card"),"team schedule missing");h.save(output,"schedule")?;

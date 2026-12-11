@@ -246,6 +246,7 @@ pub fn translate(source:&str,language:Language)->String {
         "先発起用"=>"Opening lineup", "標準"=>"Balanced", "打撃重視"=>"Batting first",
         "守備重視"=>"Defense first", "コンディション重視"=>"Condition first",
 
+        "内野手"=>"Infielders", "外野手"=>"Outfielders", "監督・コーチ"=>"Manager & coaches",
         "ポジション"=>"Position", "全選手"=>"All players", "投手"=>"Pitcher", "捕手"=>"Catcher", "内野・DH"=>"Infield & DH", "外野"=>"Outfield",
         "選手"=>"Player", "背番号"=>"Number", "年齢"=>"Age", "守備位置"=>"Position", "打撃傾向"=>"Batting character",
         "打撃能力"=>"Batting abilities", "走塁能力"=>"Running abilities", "守備・投球能力"=>"Defense & pitching", "パラメータ"=>"Parameter", "値"=>"Value",
