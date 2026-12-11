@@ -240,8 +240,8 @@ pub fn translate(source:&str,language:Language)->String {
         "投手結果"=>"Pitching decisions", "本塁打"=>"Home runs", "バッテリー"=>"Batteries", "この試合の一球記録はありません。"=>"No pitch records for this game.",
         "← 前の球"=>"← Previous pitch", "次の球 →"=>"Next pitch →", "投球を選択"=>"Select pitch", "記録なし"=>"No record", "走者状況"=>"Baserunners",
         "塁上の走者"=>"Runners on base", "投球コース（捕手視点）"=>"Pitch location (catcher view)",
-        "上のフィルターからチームを選択してください。選手の能力・球種とチーム日程を表示します。"=>"Select a team above to view player abilities, pitch repertoires and the team schedule.",
-        "選手・監督"=>"Players & manager", "チーム日程"=>"Team schedule", "選手を読み込み中…"=>"Loading players…",
+        "上のフィルターからチームを選択してください。"=>"Select a team above.",
+        "日程・結果"=>"Schedule & results", "対戦成績"=>"Head-to-head", "選手一覧"=>"Roster", "選手を読み込み中…"=>"Loading players…",
 
         "先発起用"=>"Opening lineup", "標準"=>"Balanced", "打撃重視"=>"Batting first",
         "守備重視"=>"Defense first", "コンディション重視"=>"Condition first",
