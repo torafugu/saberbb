@@ -505,6 +505,8 @@ pub struct GameDetail {
     pub pitcher_fatigue: BTreeMap<i64, PitcherFatigue>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pitcher_runs: BTreeMap<i64, GamePitcherRuns>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fielding_errors_by_count: BTreeMap<u16, u32>,
     pub player_pitching_decisions: Vec<PlayerGamePitchingDecisionView>,
     pub player_home_runs: Vec<PlayerGameHomeRunView>,
     pub player_battings: Vec<PlayerGameBattingView>,

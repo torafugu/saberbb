@@ -748,6 +748,14 @@ impl GameDetailReader for SqlGameRepository {
         restore_legacy_fielders(&conn, &mut game)?;
         game.pitcher_fatigue = super::pitcher_workload::load_game(&conn, game.id)?;
 
+        let error_credits = super::fielding_scoring::error_credits_sql(&conn, "f.game_id=?1")?;
+        game.fielding_errors_by_count = conn
+            .prepare(&format!(
+                "SELECT count_seq, COUNT(*) FROM ({error_credits}) WHERE game_id=?1 GROUP BY count_seq"
+            ))?
+            .query_map([game.id], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+
         // Workload and game statistics are saved together for recent games.
         if !game.pitcher_fatigue.is_empty() {
             let mut query = conn.prepare_cached(
