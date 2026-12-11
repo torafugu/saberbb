@@ -62,8 +62,8 @@
 .replay-layout { container-type: inline-size; }
 .replay-grid {
   display: grid;
-  grid-template-columns: minmax(0,2.5fr) repeat(2,minmax(0,1fr));
-  grid-template-areas: "summary summary summary" "pitches away home";
+  grid-template-columns: minmax(0,1.1fr) minmax(0,1.4fr) repeat(2,minmax(0,1fr));
+  grid-template-areas: "summary runners . ." "sequence field away home";
   gap: 10px;
   align-items: start;
 }
@@ -71,20 +71,31 @@
 .replay-summary { grid-area: summary; padding: 10px 0; }
 .replay-summary p { margin: 0; }
 .replay-count, .replay-count-group { display: inline-flex; align-items: center; white-space: nowrap; }
-.replay-count { gap: clamp(6px, 1vw, 14px); }
+.replay-count { flex-wrap: wrap; gap: 4px clamp(6px, 1vw, 14px); }
 .replay-count-group { gap: 2px; font-size: 12px; font-weight: 700; }
 .count-light { width: 11px; height: 11px; border: 1px solid #0003; border-radius: 50%; background: var(--light); }
 .replay-count-group.ball { --light: #15ac47; }
 .replay-count-group.strike { --light: #f1c900; }
 .replay-count-group.out { --light: #e64338; }
-.replay-pitches {
-  grid-area: pitches;
-  display: grid;
-  grid-template-columns: minmax(0,1.1fr) minmax(0,1.4fr);
-  gap: 10px;
-  align-items: start;
+.replay-base-runners {
+  grid-area: runners;
+  display: flex;
+  align-self: center;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 0 8px;
+  font-weight: 600;
 }
-.replay-column { display: grid; grid-template-columns: minmax(0,1fr); gap: 10px; min-width: 0; }
+.replay-base-runners > span { overflow-wrap: anywhere; }
+.replay-sequence { grid-area: sequence; }
+.replay-field-column {
+  grid-area: field;
+}
+.replay-sequence, .replay-field-column {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 10px;
+}
 .replay-zone { margin: 0; }
 .replay-zone .pitch-zone { display: block; height: auto; aspect-ratio: 1.25; }
 .lineup-away { grid-area: away; }
@@ -111,11 +122,18 @@
 .replay-lineup td:last-child, .replay-history td:last-child { white-space: normal; overflow-wrap: anywhere; }
 .replay-lineup .at-bat { background: #def1e9; font-weight: 700; }
 @container (max-width: 760px) {
-  .replay-grid { grid-template-columns: repeat(2,minmax(0,1fr)); grid-template-areas: "summary summary" "pitches pitches" "away home"; }
+  .replay-grid {
+    grid-template-columns: minmax(0,1.1fr) minmax(0,1.4fr);
+    grid-template-areas: "summary runners" "sequence field" "away home";
+  }
 }
 @container (max-width: 440px) {
-  .replay-pitches {
-    grid-template-columns: minmax(0,1fr);
+  .replay-grid {
+    grid-template-columns: repeat(2,minmax(0,1fr));
+    grid-template-areas: "summary summary" "sequence sequence" "field field" "away home";
+  }
+  .replay-grid:has(> .replay-base-runners) {
+    grid-template-areas: "summary summary" "sequence sequence" "runners runners" "field field" "away home";
   }
 }
 
