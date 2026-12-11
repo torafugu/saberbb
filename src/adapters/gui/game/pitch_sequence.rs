@@ -163,11 +163,15 @@ fn matchup_cards(
         if play.pitcher_id == pitcher {
             faced += 1;
         }
-        if play.batter.id == batter.batter.id {
-            results.push(play);
+        if play.batter.id == batter.batter.id
+            && let Some(credit) = stats.plays.get(&u32::from(play.count_seq))
+                .and_then(|record| record.appearance.as_ref())
+        {
+            let label = super::batting_box::result_text(play, credit.sacrifice_fly, credit.swung);
+            results.push((play.count_seq, credit.hit, label));
         }
     }
-    results.sort_unstable_by_key(|play| play.count_seq);
+    results.sort_unstable_by_key(|(seq, _, _)| *seq);
     let era = current
         .and_then(|p| p.era)
         .map(|v| format!("{v:.2}"))
@@ -215,11 +219,9 @@ fn matchup_cards(
                 p {class:"matchup-average",span {{bilingual("打率".into(),"AVG".into())}} " {batting_line}"}
                 p {class:"matchup-results",
                     if results.is_empty() {"—"}
-                    for (i,play) in results.iter().enumerate() {
-                        if i>0 {" / "}
-                        span {class:if matches!(play.result, BattingResult::Single | BattingResult::Double | BattingResult::Triple | BattingResult::HomeRun) {"matchup-hit"} else {""},
-                            {play.outcome().unwrap_or_else(|_| play.result.to_string())}
-                        }
+                    for (i, (_, hit, label)) in results.iter().enumerate() {
+                        if i > 0 { " / " }
+                        span { class: if *hit { "matchup-hit" } else { "" }, "{label}" }
                     }
                 }
             }
