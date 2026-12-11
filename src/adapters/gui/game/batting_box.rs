@@ -101,7 +101,7 @@ fn appearances(
     results
 }
 
-fn result_text(play: &PlayerGameBattingView, sacrifice_fly: bool, swung: Option<bool>) -> String {
+pub(super) fn result_text(play: &PlayerGameBattingView, sacrifice_fly: bool, swung: Option<bool>) -> String {
     use BattingResult::*;
     let (ja, en) = match play.result {
         Strikeout => {
