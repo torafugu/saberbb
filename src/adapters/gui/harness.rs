@@ -81,6 +81,18 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     anyhow::ensure!(replay_index_is(&h.html(), 1),"next pitch did not advance");
     h.click("replay-prev").await?;
     anyhow::ensure!(replay_index_is(&h.html(), 0),"previous pitch did not return");
+    let game_id = first.trim_start_matches("game-card-").parse()?;
+    let game = viewing::game(game_id)?;
+    let mut counts: Vec<_> = game.innings.iter()
+        .flat_map(|inning| inning.counts.iter().map(move |count| (count.seq, inning.seq)))
+        .collect();
+    counts.sort_unstable();
+    if let Some((index, &(_, inning))) = counts.iter().enumerate().find(|(_, count)| count.1 != counts[0].1) {
+        h.click(&format!("table-header-action-{inning}")).await?;
+        anyhow::ensure!(replay_index_is(&h.html(), index), "inning jump did not reach the first count");
+        h.click(&format!("table-header-action-{}", counts[0].1)).await?;
+        anyhow::ensure!(replay_index_is(&h.html(), 0), "inning jump did not return to the first count");
+    }
     h.save(output,"replay")?;
     h.click("game-tab-2").await?;anyhow::ensure!(h.html().contains(">PA<"),"game batting table missing");
     h.click("game-tab-3").await?;
