@@ -164,3 +164,17 @@ td .table-cell-action { border: 0; background: transparent; }
 .matchup-pitching dd { margin: 0; padding: 2px; }
 .matchup-average, .matchup-results { margin: 0; padding: 2px 7px; font-size: 13px; }
 .matchup-hit { color: #a33227; font-weight: 600; }
+
+.game-batting-box td, .game-batting-box th { padding: 8px; }
+.game-batting-box thead th { text-align: center; }
+.game-batting-box tbody th { position: static; background: transparent; text-align: left; font-weight: 500; color: inherit; }
+.game-batting-box .batting-appearances { text-align: left; }
+.batting-appearances span { display: block; }
+.batting-appearances .batting-hit { color: #bd2222; }
+.game-batting-box tfoot { font-weight: 700; background: #f7faf8; }
+.game-batting-key { font-size: 12px; }
+.game-batting-box table:lang(ja) thead th:not(:nth-child(2)) > span {
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+}
+.game-batting-box tbody tr:nth-child(even) { background: #f8faf9; }
