@@ -109,8 +109,28 @@ fn GameLoaded(game: SharedGame, tab: Signal<u8>) -> Element {
             },
             1=>rsx!{Replay {game:game.clone(),cursor}},
             2 => rsx! { batting_box::BattingBox { game: game.clone() } },
-            _=>rsx!{DataTable {data:viewing::game_pitching(&final_c,detail.away_team.id,&detail.away_team.name),interactive:false}DataTable {data:viewing::game_pitching(&final_c,detail.home_team.id,&detail.home_team.name),interactive:false}},
+            _ => rsx! { PitchingBox { game: game.clone() } },
         }
+    }
+}
+
+#[component]
+fn PitchingBox(game: SharedGame) -> Element {
+    let tables = use_resource(move || {
+        let detail = game.0.clone();
+        async move { blocking(move || viewing::game_pitching(&detail)).await }
+    });
+    let tables = tables.read();
+    match tables.as_ref() {
+        Some(Ok(tables)) => rsx! {
+            div { class: "game-pitching-box",
+                for table in tables {
+                    DataTable { data: table.clone(), interactive: false }
+                }
+            }
+        },
+        Some(Err(error)) => rsx! { ErrorPanel { message: error.clone() } },
+        None => rsx! { p { class: "loading", {tr("試合詳細を読み込み中…")} } },
     }
 }
 
