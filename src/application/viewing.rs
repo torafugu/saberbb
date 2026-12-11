@@ -13,7 +13,7 @@ pub struct Choice { pub id: u16, pub name: String, pub league: u16 }
 pub struct Catalog {
     pub leagues: Vec<Choice>, pub teams: Vec<Choice>, pub seasons: Vec<u16>,
     pub latest_completed_regular_season: Option<u16>,
-    pub player_teams: HashMap<i64, u16>,
+    player_roster: HashMap<i64, (u16, Option<Position>)>,
 }
 impl Catalog {
     pub fn includes_team(&self, id: u16, league: u16, team: u16) -> bool {
@@ -35,12 +35,13 @@ pub fn catalog() -> Result<Catalog> {
     let seasons = app_context().game_repository.load_processed_seasons()?;
     let conn = SqlDb::new()?.get_conn()?;
     let latest_completed_regular_season = latest_completed_regular_season(&conn)?;
-    let mut query = conn.prepare("SELECT id,team_id FROM player_info")?;
-    let player_teams = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<HashMap<i64,u16>>>()?;
+    let mut query = conn.prepare("SELECT p.id, p.team_id, d.position FROM player_info p LEFT JOIN defense_skills d ON d.player_id = p.id")?;
+    let player_roster = query.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+        .collect::<rusqlite::Result<HashMap<_, _>>>()?;
     Ok(Catalog {
         teams: leagues.iter().flat_map(|l| l.teams.iter().map(move |t| Choice { id:t.id, name:t.name.to_string(), league:l.id })).collect(),
         leagues: leagues.iter().map(|l| Choice { id:l.id, name:l.name.to_string(), league:l.id }).collect(),
-        seasons, latest_completed_regular_season, player_teams,
+        seasons, latest_completed_regular_season, player_roster,
     })
 }
 
@@ -74,10 +75,11 @@ pub(crate) fn statistics_with_filter(
 ) -> Result<TableData> {
     let repo = &app_context().statistics_repository;
     let team_filter = (team != 0).then_some(team);
-    let player_team_name = |id: i64| {
-        let team_id = *catalog.player_teams.get(&id)?;
+    let roster_entry = |id: i64| {
+        let &(team_id, position) = catalog.player_roster.get(&id)?;
         catalog.includes_team(team_id, league, team).then(|| {
-            catalog.teams.iter().find(|t| t.id == team_id).map_or("—", |t| t.name.as_str())
+            let name = catalog.teams.iter().find(|t| t.id == team_id).map_or("—", |t| t.name.as_str());
+            (name, position)
         })
     };
     match kind {
@@ -97,7 +99,7 @@ pub(crate) fn statistics_with_filter(
                 repo.load_batting_stats()?
             };
             let rows = stats.into_iter()
-                .filter_map(|s| player_team_name(s.batter.info.id).map(|team| batting_row(&s, team)))
+                .filter_map(|s| roster_entry(s.batter.info.id).map(|(team, position)| batting_row(&s, team, position)))
                 .collect();
             Ok(TableData::new("打撃成績", BATTING_COLUMNS, rows))
         }
@@ -112,7 +114,7 @@ pub(crate) fn statistics_with_filter(
                 repo.load_pitching_stats()?
             };
             let rows = stats.into_iter()
-                .filter_map(|s| player_team_name(s.batter.info.id).map(|team| pitching_row(&s, team)))
+                .filter_map(|s| roster_entry(s.batter.info.id).map(|(team, _)| pitching_row(&s, team)))
                 .collect();
             Ok(TableData::new("投手成績", PITCHING_COLUMNS, rows))
         }
@@ -126,20 +128,30 @@ fn qualified_season(season: u16, catalog: &Catalog) -> Option<u16> {
 }
 
 const BATTING_COLUMNS: &[&str] = &[
-    "選手名", "チーム", "打率", "試合", "打席", "打数", "安打", "二塁打", "三塁打",
+    "位置", "選手名", "チーム", "打率", "試合", "打席", "打数", "安打", "二塁打", "三塁打",
     "本塁打", "塁打", "打点", "得点", "三振", "四球", "死球", "犠打", "犠飛",
     "盗塁", "盗塁死", "併殺打", "出塁率", "長打率", "ＯＰＳ", "得点圏打率", "失策",
 ];
 
-fn batting_row(s: &crate::domain::shared::stats::BattingStats, team: &str) -> Vec<String> {
+fn batting_row(s: &crate::domain::shared::stats::BattingStats, team: &str, position: Option<Position>) -> Vec<String> {
     let hits = s.single + s.double + s.triple + s.homerun;
     let total_bases = s.single + 2 * s.double + 3 * s.triple + 4 * s.homerun;
     let ratio = |n, d| (d != 0).then(|| f64::from(n) / f64::from(d));
     let display = |value: Option<f64>| value.map(decimal_rate).unwrap_or_else(|| "—".into());
     let obp = ratio(hits + s.bb + s.hbp, s.ab + s.bb + s.hbp + s.sf);
     let slg = ratio(total_bases, s.ab);
+    let position_label = match position {
+        Some(Position::FB | Position::SB | Position::TB | Position::SS | Position::DH) => {
+            if I18nManager::global().is_japanese() { "内" } else { "IF" }.to_owned()
+        }
+        Some(Position::LF | Position::CF | Position::RF) => {
+            if I18nManager::global().is_japanese() { "外" } else { "OF" }.to_owned()
+        }
+        Some(position) => position.to_string(),
+        None => "—".to_owned(),
+    };
     vec![
-        s.batter.info.full_name(), team.into(), display(ratio(hits, s.ab)),
+        position_label, s.batter.info.full_name(), team.into(), display(ratio(hits, s.ab)),
         s.games.to_string(), s.pa.to_string(), s.ab.to_string(), hits.to_string(),
         s.double.to_string(), s.triple.to_string(), s.homerun.to_string(), total_bases.to_string(),
         s.rbi.to_string(), s.runs.to_string(), s.so.to_string(), s.bb.to_string(),
@@ -432,7 +444,7 @@ mod tests {
     use super::*;
     #[test]
     fn catalog_filters_teams_without_leaking_other_leagues() {
-        let c = Catalog { leagues:vec![], teams:vec![Choice {id:1,name:"A".into(),league:7},Choice {id:2,name:"B".into(),league:8}],seasons:vec![],latest_completed_regular_season:None,player_teams:HashMap::new() };
+        let c = Catalog { leagues:vec![], teams:vec![Choice {id:1,name:"A".into(),league:7},Choice {id:2,name:"B".into(),league:8}],seasons:vec![],latest_completed_regular_season:None,player_roster:HashMap::new() };
         assert!(c.includes_team(1,7,0)); assert!(!c.includes_team(2,7,0));
         assert!(!c.includes_team(1,0,2)); assert!(c.includes_team(2,0,2));
     }
@@ -491,7 +503,7 @@ mod tests {
     #[test]
     fn standings_keep_rank_and_gap_when_filtering_a_team() {
         use crate::domain::shared::{stats::Standing,team::Team};
-        let catalog=Catalog {leagues:vec![],teams:vec![Choice{id:1,name:"A".into(),league:1},Choice{id:2,name:"B".into(),league:1}],seasons:vec![],latest_completed_regular_season:None,player_teams:HashMap::new()};
+        let catalog=Catalog {leagues:vec![],teams:vec![Choice{id:1,name:"A".into(),league:1},Choice{id:2,name:"B".into(),league:1}],seasons:vec![],latest_completed_regular_season:None,player_roster:HashMap::new()};
         let standing=|id,wins,losses| Standing {team:Team::min(id,"Team"),games:wins+losses,wins,losses,draws:0,pct:wins as f32/(wins+losses) as f32,gb:0.0,
             r:10,ra:5,remaining:3,homeruns:1,steals:2,ba:Some(0.25),era:Some(2.5),errors:1};
         let table=standings_table(vec![standing(1,8,2),standing(2,6,4)],1,2,&catalog);
