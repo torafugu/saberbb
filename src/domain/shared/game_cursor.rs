@@ -7,7 +7,7 @@ use super::game_stats::{
 use super::player::{Player, PlayerInfo, Position};
 use super::team::Team;
 use crate::domain::resolver::running_resolver::RunningEvent;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 #[derive(thiserror::Error, Debug)]
@@ -338,12 +338,18 @@ impl GameCursor {
     }
 
     pub fn current_scoreboard(&mut self) -> ScoreBoard {
+        let [(away_hits, away_errors), (home_hits, home_errors)] =
+            self.scoreboard_hits_and_errors(self.count_seq);
         let mut scoreboard = ScoreBoard {
             away_team_name: self.game.away_team.name.to_string(),
             home_team_name: self.game.home_team.name.to_string(),
             max_inning_num: self.max_inning_seq(),
             away_total_point: 0,
             home_total_point: 0,
+            away_hits,
+            home_hits,
+            away_errors,
+            home_errors,
             away_innning_points: Vec::new(),
             home_innning_points: Vec::new(),
             is_last_bottom_inning_skiped: self.is_last_bottom_inning_skiped,
@@ -377,6 +383,8 @@ impl GameCursor {
     }
 
     pub fn final_scoreboard(&self) -> ScoreBoard {
+        let [(away_hits, away_errors), (home_hits, home_errors)] =
+            self.scoreboard_hits_and_errors(u16::MAX);
         let max_inning_num = self.game.innings.iter().map(|i| i.seq).max().unwrap_or(0);
         let mut scoreboard = ScoreBoard {
             away_team_name: self.game.away_team.name.to_string(),
@@ -384,6 +392,10 @@ impl GameCursor {
             max_inning_num,
             away_total_point: self.game.away_points,
             home_total_point: self.game.home_points,
+            away_hits,
+            home_hits,
+            away_errors,
+            home_errors,
             away_innning_points: Vec::new(),
             home_innning_points: Vec::new(),
             is_last_bottom_inning_skiped: self.is_final_bottom_inning_skipped(max_inning_num),
@@ -401,6 +413,38 @@ impl GameCursor {
         }
 
         scoreboard
+    }
+
+    fn scoreboard_hits_and_errors(&self, through_count: u16) -> [(u32, u32); 2] {
+        let hit_counts: HashSet<_> = self
+            .game
+            .player_battings
+            .iter()
+            .filter(|batting| {
+                matches!(
+                    batting.result,
+                    BattingResult::Single | BattingResult::Double | BattingResult::Triple | BattingResult::HomeRun
+                )
+            })
+            .map(|batting| batting.count_seq)
+            .collect();
+        let mut totals = [(0, 0); 2];
+        for inning in &self.game.innings {
+            let (batting_team, fielding_team) = match inning.tb {
+                TB::Top => (0, 1),
+                TB::Bottom => (1, 0),
+            };
+            for count in inning.counts.iter().filter(|count| count.seq <= through_count) {
+                totals[batting_team].0 += u32::from(hit_counts.contains(&count.seq));
+                totals[fielding_team].1 += self
+                    .game
+                    .fielding_errors_by_count
+                    .get(&count.seq)
+                    .copied()
+                    .unwrap_or(0);
+            }
+        }
+        totals
     }
 
     fn is_final_bottom_inning_skipped(&self, max_inning_num: u8) -> bool {
@@ -886,6 +930,10 @@ pub struct ScoreBoard {
     pub max_inning_num: u8,
     pub away_total_point: u8,
     pub home_total_point: u8,
+    pub away_hits: u32,
+    pub home_hits: u32,
+    pub away_errors: u32,
+    pub home_errors: u32,
     pub away_innning_points: Vec<u8>,
     pub home_innning_points: Vec<u8>,
     pub is_last_bottom_inning_skiped: bool,
@@ -917,6 +965,7 @@ mod tests {
             player_pitchings: Vec::new(),
             pitcher_fatigue: Default::default(),
             pitcher_runs: Default::default(),
+            fielding_errors_by_count: Default::default(),
             player_pitching_decisions: Vec::new(),
             player_home_runs: Vec::new(),
             player_battings: Vec::new(),
@@ -941,6 +990,31 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn scoreboard_counts_hits_for_the_batting_team_and_errors_for_the_fielding_team() {
+        let mut game = game_detail(vec![
+            inning(1, TB::Top, &[1, 2]),
+            inning(1, TB::Bottom, &[3, 4]),
+        ]);
+        game.player_battings = vec![
+            batting_view(1, 11),
+            batting_view_with_result(2, 1, 12, BattingResult::ReachedOnError),
+            batting_view_with_result(3, 1, 13, BattingResult::HomeRun),
+        ];
+        game.fielding_errors_by_count = [(2, 2), (4, 1)].into_iter().collect();
+        let mut cursor = GameCursor::new(game);
+        let first = cursor.current_scoreboard();
+        assert_eq!((first.away_hits, first.home_hits), (1, 0));
+        assert_eq!((first.away_errors, first.home_errors), (0, 0));
+        cursor.next();
+        let second = cursor.current_scoreboard();
+        assert_eq!((second.away_hits, second.home_hits), (1, 0));
+        assert_eq!((second.away_errors, second.home_errors), (0, 2));
+        let final_board = cursor.final_scoreboard();
+        assert_eq!((final_board.away_hits, final_board.home_hits), (1, 1));
+        assert_eq!((final_board.away_errors, final_board.home_errors), (1, 2));
     }
 
     fn player(id: i64) -> Player {
