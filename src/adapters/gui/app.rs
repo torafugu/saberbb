@@ -98,11 +98,9 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
                 }
             }
             if busy { button {class:"job-banner",onclick:move |_|view.set(MANAGEMENT_VIEW),{tr("管理処理を実行中…")}} }
-            if view()==0 && selected_game().is_some() {
-                div { class:"filters",
-                    button {id:"back-to-games",class:"back-button",onclick:move |_|selected_game.set(None),{tr("← 一覧へ")}}
-                }
-            } else if !matches!(view(), MANAGEMENT_VIEW | TACTICS_VIEW | LABORATORY_VIEW) {
+            if (view() != 0 || selected_game().is_none())
+                && !matches!(view(), MANAGEMENT_VIEW | TACTICS_VIEW | LABORATORY_VIEW)
+            {
             div { class: if view() == 4 { "filters fielding-filters" } else { "filters" },
                 if view()==0 { label { {tr("シーズン")} select { id:format!("season-filter"), value:games_season().to_string(), onchange:move |e|{games_season.set(e.value().parse().unwrap_or(0));games_page.set(0);},
                     if catalog.seasons.is_empty() { option {value:"0",{tr("完了試合なし")}} }
