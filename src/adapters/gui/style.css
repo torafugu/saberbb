@@ -178,3 +178,7 @@ td .table-cell-action { border: 0; background: transparent; }
   text-orientation: upright;
 }
 .game-batting-box tbody tr:nth-child(even) { background: #f8faf9; }
+
+.game-pitching-box th, .game-pitching-box td { padding: 8px; text-align: center; }
+.game-pitching-box th:nth-child(2), .game-pitching-box td:nth-child(2) { text-align: left; }
+.game-pitching-box tbody tr:nth-child(even) { background: #f8faf9; }
