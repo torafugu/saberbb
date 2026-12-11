@@ -55,7 +55,7 @@ pub fn translate(source:&str,language:Language)->String {
     if language==Language::Japanese{return source.into();}
     let translated=match source {
         "表"=>"Top", "裏"=>"Bottom", "件"=>"rows", "一塁"=>"First base", "二塁"=>"Second base", "三塁"=>"Third base", "監督"=>"Manager",
-        "試合結果"=>"Games", "順位表"=>"Standings", "打撃成績"=>"Batting", "投手成績"=>"Pitching", "チーム・選手"=>"Teams & players",
+        "試合結果"=>"Games", "順位表"=>"Standings", "打撃成績"=>"Batting", "投手成績"=>"Pitching",
         "守備成績"=>"Fielding", "全守備位置"=>"All fielding positions", "守備成績を読み込み中…"=>"Loading fielding statistics…",
         "戦術" => "Tactics",
         "実験室" => "Laboratory",

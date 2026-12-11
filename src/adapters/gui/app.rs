@@ -73,7 +73,7 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
     let stats_team=if view()==1 {0} else {team()};
     let controller=use_context::<super::management::Controller>();
     let busy=controller.state.read().busy;
-    let headings = ["試合結果", "順位表", "打撃成績", "投手成績", "守備成績", "チーム・選手", "管理", "戦術", "実験室"];
+    let headings = ["試合結果", "順位表", "打撃成績", "投手成績", "守備成績", "チーム", "管理", "戦術", "実験室"];
     let navigation = [0, 1, 2, 3, 4, 5, TACTICS_VIEW, LABORATORY_VIEW, MANAGEMENT_VIEW];
     rsx! {
         aside { class:"sidebar",
