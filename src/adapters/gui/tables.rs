@@ -20,6 +20,8 @@ pub(super) fn DataTable(
     #[props(default)] empty_message: Option<&'static str>,
     #[props(default)] action_columns: Vec<usize>,
     #[props(default)] on_header_click: Option<EventHandler<usize>>,
+    #[props(default)] action_cells: Vec<(usize, usize)>,
+    #[props(default)] on_cell_click: Option<EventHandler<(usize, usize)>>,
 ) -> Element {
     let mut search = use_signal(String::new);
     let mut sort = use_signal(|| initial_sort);
@@ -75,7 +77,22 @@ pub(super) fn DataTable(
                     } }
                     tbody {
                         for (index, row) in visible.enumerate() {
-                            tr { key: "{index}", for cell in row { td { title:cell.clone(), "{cell}" } } }
+                            tr { key: "{index}",
+                                for (column, cell) in row.iter().enumerate() {
+                                    td { title: cell.clone(),
+                                        if let Some(on_click) = on_cell_click.filter(|_| !interactive && action_cells.contains(&(index, column))) {
+                                            button {
+                                                id: "table-cell-action-{index}-{column}",
+                                                class: "table-cell-action",
+                                                onclick: move |_| on_click.call((index, column)),
+                                                "{cell}"
+                                            }
+                                        } else {
+                                            "{cell}"
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
