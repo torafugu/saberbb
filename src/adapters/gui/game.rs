@@ -1,3 +1,4 @@
+mod batting_box;
 mod pitch_sequence;
 mod lineup;
 use super::locale::{tr,bilingual};
@@ -107,7 +108,7 @@ fn GameLoaded(game: SharedGame, tab: Signal<u8>) -> Element {
                 }
             },
             1=>rsx!{Replay {game:game.clone(),cursor}},
-            2=>rsx!{DataTable {data:viewing::game_batting(&final_c,detail.away_team.id,&detail.away_team.name),interactive:false}DataTable {data:viewing::game_batting(&final_c,detail.home_team.id,&detail.home_team.name),interactive:false}},
+            2 => rsx! { batting_box::BattingBox { game: game.clone() } },
             _=>rsx!{DataTable {data:viewing::game_pitching(&final_c,detail.away_team.id,&detail.away_team.name),interactive:false}DataTable {data:viewing::game_pitching(&final_c,detail.home_team.id,&detail.home_team.name),interactive:false}},
         }
     }
