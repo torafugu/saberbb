@@ -139,7 +139,7 @@ pub(super) fn fill(conn: &Connection, game: Option<u32>) -> Result<()> {
 fn score_game(
     conn: &Connection,
     game: u32,
-    mut on_play: impl FnMut(u32, Option<i64>, Option<i64>, &BTreeMap<i64, Line>, &GamePitching),
+    mut on_play: impl FnMut(u32, Option<i64>, Option<i64>, Option<ScoredAppearance>, &BTreeMap<i64, Line>, &GamePitching),
 ) -> Result<(BTreeMap<i64, Line>, GamePitching)> {
     let mut lines = BTreeMap::<i64, Line>::new();
     let mut pitching = GamePitching::default();
@@ -175,6 +175,11 @@ fn score_game(
     let has_misplays = has_batting_column(conn, "fielding_misplays")?;
     let blocked = if has_batting_column(conn, "catcher_blocked")? {
         "b.catcher_blocked"
+    } else {
+        "NULL"
+    };
+    let swing_decision = if has_batting_column(conn, "decision_swung")? {
+        "b.decision_swung"
     } else {
         "NULL"
     };
@@ -281,7 +286,7 @@ fn score_game(
                 first.target_runner_id,first.ruling,p.actual_location_x,p.actual_location_y,
                 COALESCE(p.pitcher_id,b.pitcher_id,{pickoff_pitcher}),c.out,
                 {legacy_error}, {blocked}, {passed},
-                COALESCE(errors.runs, 0), {tag_up_snapshot}, {prevented_double_play}, k.seq
+                COALESCE(errors.runs, 0), {tag_up_snapshot}, {prevented_double_play}, k.seq, {swing_decision}
          FROM pitch k
          LEFT JOIN counts c ON c.seq=k.seq
          LEFT JOIN errors ON errors.count_seq=k.seq
@@ -471,6 +476,7 @@ fn score_game(
             lines.entry(scorer).or_default().runs += 1;
         }
 
+        let mut appearance = None;
         if let Some(batter) = batter {
             let line = lines.entry(batter).or_default();
             let hit = matches!(result, "Single" | "Double" | "Triple" | "HomeRun");
@@ -497,8 +503,8 @@ fn score_game(
                 );
             }
             line.ab += u32::from(at_bat);
-            line.pa +=
-                u32::from(at_bat || sacrifice_fly || matches!(result, "Walk" | "HitByPitch"));
+            let completed = at_bat || sacrifice_fly || matches!(result, "Walk" | "HitByPitch");
+            line.pa += u32::from(completed);
             line.single += u32::from(result == "Single");
             line.double += u32::from(result == "Double");
             line.triple += u32::from(result == "Triple");
@@ -517,11 +523,19 @@ fn score_game(
                 line.risp_ab += 1;
                 line.risp_hits += u32::from(hit);
             }
-            if !grounded_into_double_play
+            let rbi = if !grounded_into_double_play
                 && !matches!(result, "WildPitch" | "BalkNoStop" | "BalkInterruptedDelivery")
                 && (!wild_ball_four || before.iter().all(Option::is_some))
             {
-                line.rbi += points.saturating_sub(runs_scored_on_error + steal_runs);
+                points.saturating_sub(runs_scored_on_error + steal_runs)
+            } else {
+                0
+            };
+            line.rbi += rbi;
+            if completed {
+                appearance = Some(ScoredAppearance {
+                    hit, rbi, sacrifice_fly, swung: row.get(24)?,
+                });
             }
         }
         if points > 0
@@ -529,14 +543,14 @@ fn score_game(
         {
             pitching.record_runs(pitcher, points, &scorers);
         }
-        on_play(seq, pitcher, batter, &lines, &pitching);
+        on_play(seq, pitcher, batter, appearance, &lines, &pitching);
     }
 
     Ok((lines, pitching))
 }
 
 fn fill_game(conn: &Connection, game: u32) -> Result<()> {
-    let (lines, pitching) = score_game(conn, game, |_, _, _, _, _| {})?;
+    let (lines, pitching) = score_game(conn, game, |_, _, _, _, _, _| {})?;
     let mut insert = conn.prepare_cached(&format!(
         "INSERT INTO game_batting_stat_cache(game_id,player_id,{COUNTS})
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,1,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)"
@@ -568,14 +582,37 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
     pitching.save(conn, game)
 }
 
+pub(crate) struct ScoredAppearance {
+    pub hit: bool,
+    pub rbi: u32,
+    pub sacrifice_fly: bool,
+    pub swung: Option<bool>,
+}
+
+#[derive(Default)]
+pub(crate) struct FinalBattingFigures {
+    pub season_average: Option<f64>,
+    pub at_bats: u32,
+    pub runs: u32,
+    pub hits: u32,
+    pub rbi: u32,
+    pub walks: u32,
+    pub hit_by_pitch: u32,
+    pub steals: u32,
+    pub errors: u32,
+    pub home_runs: u32,
+}
+
 /// Cumulative batting and pitching figures after each recorded play.
 #[derive(Default)]
 pub(crate) struct ReplayMatchups {
+    pub batters: BTreeMap<i64, FinalBattingFigures>,
     pub throws: BTreeMap<i64, RL>,
     pub plays: BTreeMap<u32, ReplayFigures>,
 }
 
 pub(crate) struct ReplayFigures {
+    pub appearance: Option<ScoredAppearance>,
     pub pitcher: Option<i64>,
     pub era: Option<f64>,
     pub season_at_bats: u32,
@@ -597,16 +634,27 @@ pub(crate) fn load_replay_matchups(conn: &Connection, game: u32) -> Result<Repla
         WHERE player_id IN (SELECT player_id FROM player_game_entry WHERE game_id=?1)")?;
     let throws = hands.query_map([game], |r| Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     let mut plays = BTreeMap::new();
-    score_game(conn, game, |seq, pitcher, batter, lines, pitching| {
+    let (lines, _) = score_game(conn, game, |seq, pitcher, batter, appearance, lines, pitching| {
         let (mut ab, mut hits) = batter.and_then(|id| prior.get(&id).copied()).unwrap_or_default();
         if let Some(line) = batter.and_then(|id| lines.get(&id)) {
             ab += line.ab;
             hits += line.single + line.double + line.triple + line.homerun;
         }
         plays.insert(seq, ReplayFigures {
-            pitcher, era: pitcher.and_then(|id| pitching.era(id)),
+            appearance, pitcher, era: pitcher.and_then(|id| pitching.era(id)),
             season_at_bats: ab, season_hits: hits,
         });
     })?;
-    Ok(ReplayMatchups { throws, plays })
+    let batters = lines.into_iter().map(|(id, line)| {
+        let hits = line.single + line.double + line.triple + line.homerun;
+        let (prior_ab, prior_hits) = prior.get(&id).copied().unwrap_or_default();
+        let season_ab = prior_ab + line.ab;
+        let season_average = (season_ab > 0).then(|| f64::from(prior_hits + hits) / f64::from(season_ab));
+        (id, FinalBattingFigures {
+            season_average, at_bats: line.ab, runs: line.runs, hits, rbi: line.rbi,
+            walks: line.bb, hit_by_pitch: line.hbp, steals: line.sb, errors: line.errors,
+            home_runs: line.homerun,
+        })
+    }).collect();
+    Ok(ReplayMatchups { throws, plays, batters })
 }

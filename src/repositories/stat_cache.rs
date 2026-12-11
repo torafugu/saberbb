@@ -175,6 +175,10 @@ mod tests {
         assert_eq!(first.throws[&10], crate::domain::shared::player::RL::Left);
         let opening = &first.plays[&1];
         assert_eq!((opening.season_at_bats, opening.season_hits, opening.era), (1, 1, None));
+        assert_eq!(opening.appearance.as_ref().unwrap().rbi, 1);
+        assert!(opening.appearance.as_ref().unwrap().hit);
+        assert!(!first.plays[&2].appearance.as_ref().unwrap().hit);
+        assert_eq!(first.batters[&1].season_average, Some(0.5));
         let next = &first.plays[&2];
         assert_eq!((next.season_at_bats, next.season_hits, next.era), (2, 1, Some(27.0)));
         let second = load_replay_matchups(&conn, 2).unwrap();
