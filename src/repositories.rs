@@ -11,6 +11,7 @@ pub mod statistics_repository;
 pub mod batting_personnel_repository;
 
 pub mod manager_repository;
+mod manager_profile;
 
 pub mod stat_cache;
 mod batting_stat_cache;

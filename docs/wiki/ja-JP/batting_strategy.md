@@ -33,7 +33,7 @@ Intentや状況別PreferencesはPlayerの固定属性にしない。既存Batter
 
 ## 監督と調整
 
-`manager` に人物、`team_manager` に現在の所属を保存する。1チームに監督1人、1監督に所属1チーム。未所属の監督も存在でき、移籍・交代後も人物を削除しない。`Team.manager` から試合状態と保存caseへスナップショットを渡す。
+選手と監督の基本属性は `player_info` に保存し、監督の戦術は `manager.player_info_id` で人物に紐付ける。監督の `player_info.team_id` は NULL で、監督としての所属は `team_manager` に保存する。1チームに監督1人、1監督に所属1チーム。未所属の監督も存在でき、移籍・交代後も人物を削除しない。`Team.manager` から試合状態と保存caseへスナップショットを渡す。
 
 | 方針 | 指示 |
 | --- | --- |

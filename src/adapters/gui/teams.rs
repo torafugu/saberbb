@@ -63,7 +63,7 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
     let mut selected = use_signal(|| None::<i64>);
     let mut position = use_signal(|| "All".to_owned());
     let roster = use_resource(use_reactive((&team, &refresh), |(team, _refresh)| async move {
-        blocking(move || Ok((viewing::players(team)?, viewing::manager(team)?))).await
+        blocking(move || Ok((viewing::players(team)?, viewing::manager_profile(team)?))).await
     }));
     rsx! {
         match roster.read().as_ref() {
@@ -71,8 +71,14 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
             Some(Err(e))=>rsx!{ErrorPanel {message:e.clone()}},
             Some(Ok((players,manager)))=>rsx!{
                 div {class:"manager",
-                    if let Some(m)=manager {
+                    if let Some((m, profile))=manager {
                         strong {{format!("{}: {}",tr("監督"),m.name)}}
+                        if let Some(bio) = &profile.bio {
+                            span { {bilingual(
+                                format!(" / 背番号 {} · {}生（{}歳） · {} cm · {} kg · {}", profile.uniform_number, bio.birth_date, profile.age_on(today).unwrap_or_default(), bio.height_cm, bio.weight_kg, bio.birthplace),
+                                format!(" / #{} · Born {} (age {}) · {} cm · {} kg · {}", profile.uniform_number, bio.birth_date, profile.age_on(today).unwrap_or_default(), bio.height_cm, bio.weight_kg, bio.birthplace),
+                            )} }
+                        }
                         span {" / {m.batting_policy:?}"}
                         span {{format!(" / {}: {}", tr("先発起用"), tr(lineup_strategy_name(m.lineup_strategy)))}}
                         span {{format!(" / {}: {}", tr("盗塁方針"), tr(steal_policy_name(m.steal_policy)))}}

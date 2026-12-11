@@ -41,7 +41,7 @@ v1の傾向の係数は次の診断仮説。実データへの較正値ではな
 ## 独立した監督
 
 ManagerはPlayerやTeamのenumではなく、`id`、`name`、`batting_policy`を持つ独立オブジェクト。
-managerテーブルで人物を保存し、team_managerで現在の所属を管理する。監督は未所属でも存在でき、同じIDで別チームへ移動できる。
+人物の基本属性をplayer_infoに保存し、manager.player_info_idで戦術方針を紐付ける。team_managerで監督としての現在の所属を管理する。監督は未所属でも存在でき、同じIDで別チームへ移動できる。
 1チームに現在の監督1人・1監督に現在の所属1チーム。交代後も元の人物レコードを削除しない。
 Team.managerへ読み込み、各試合のGameStateと保存caseは当該監督のスナップショットを保持する。
 

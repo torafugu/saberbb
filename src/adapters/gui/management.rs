@@ -282,7 +282,7 @@ fn OperationCard(operation: Operation, mut amount: Signal<String>, mut diagnosti
                 label {class:"diagnostics-option",r#for:format!("manage-{id}-delete-players"),
                     input {id:format!("manage-{id}-delete-players"),r#type:"checkbox",checked:delete_players(),disabled:busy,
                         onchange:move |event| delete_players.set(event.checked())}
-                    {tr("既存選手を削除")}
+                    {tr("既存選手と監督を削除")}
                 }
             }
             if operation == Operation::Process {

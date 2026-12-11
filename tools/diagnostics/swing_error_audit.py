@@ -201,7 +201,7 @@ def audit(db_path, season, batter_ids):
             raise ValueError(f'no completed regular-season games in {season}')
         coverage, samples = collect(conn, season, targets)
         players = {row['id']: dict(row) for row in conn.execute(
-            'SELECT id, team_id, first_name, last_name FROM player_info'
+            'SELECT id, team_id, first_name, last_name FROM player_info WHERE team_id IS NOT NULL'
         )}
     missing = [pid for pid in targets if not coverage[pid]['swings']]
     if missing:

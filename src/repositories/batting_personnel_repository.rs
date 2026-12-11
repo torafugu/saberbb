@@ -19,7 +19,7 @@ pub fn save_character(conn:&Connection,player_id:i64,character:BatterCharacter)-
     if !exists(conn,"player_batting_character")? {
         ensure!(character==BatterCharacter::default(),"apply batting personnel migration before saving non-default character");return Ok(());
     }
-    let known:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM player_info WHERE id=?1)",[player_id],|r|r.get(0))?;ensure!(known,"unknown player ID");
+    let known:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM player_info WHERE id=?1 AND team_id IS NOT NULL)",[player_id],|r|r.get(0))?;ensure!(known,"unknown player ID");
     conn.execute("INSERT INTO player_batting_character(player_id,character_json) VALUES(?1,?2) ON CONFLICT(player_id) DO UPDATE SET character_json=excluded.character_json",params![player_id,serde_json::to_string(&character)?])?;Ok(())
 }
 fn has_manager_column(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
@@ -140,11 +140,22 @@ pub fn load_team_manager(conn: &Connection, team_id: u16) -> Result<Option<Manag
     } else {
         "NULL"
     };
+    // Old databases opened for read-only diagnostics still expose manager.name.
+    let (name_column, source) = if super::manager_profile::legacy_schema(conn)? {
+        ("name", "manager")
+    } else {
+        let name = if crate::I18nManager::global().is_japanese() {
+            "trim(p.last_name || ' ' || p.first_name)"
+        } else {
+            "trim(p.first_name || ' ' || p.last_name)"
+        };
+        (name, "manager JOIN player_info p ON p.id=manager.player_info_id")
+    };
     let (name, policy, strategy, steal, pitchout, extra_base, hit_and_run): (
         String, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>,
     ) =
         conn.query_row(
-            &format!("SELECT name,batting_policy,{strategy_column},{steal_column},{pitchout_column},{extra_base_column},{hit_and_run_column} FROM manager WHERE id=?1"),
+            &format!("SELECT {name_column},batting_policy,{strategy_column},{steal_column},{pitchout_column},{extra_base_column},{hit_and_run_column} FROM {source} WHERE manager.id=?1"),
             [id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
         )?;
@@ -221,6 +232,7 @@ pub fn save_manager_settings(
     .validate()
     .map_err(anyhow::Error::msg)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    super::manager_profile::migrate(&tx)?;
     ensure_lineup_strategy(&tx)?;
     ensure_steal_policy(&tx)?;
     ensure_pitchout_policy(&tx)?;
@@ -235,9 +247,22 @@ pub fn save_manager_settings(
     let pitchout = pitchout_policy.map(serde_json::to_value).transpose()?;
     let extra_base = extra_base_policy.map(serde_json::to_value).transpose()?;
     let hit_and_run = hit_and_run_policy.map(serde_json::to_value).transpose()?;
+    let current: Option<(i64, String, String)> = tx.query_row(
+        "SELECT p.id,p.first_name,p.last_name FROM manager m JOIN player_info p ON p.id=m.player_info_id WHERE m.id=?1",
+        [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).optional()?;
+    let person_id = if let Some((person, first, last)) = current {
+        if name != crate::I18nManager::global().full_name(&first,&last).trim() {
+            let parts = super::manager_profile::from_display_name(&tx, name)?;
+            tx.execute("UPDATE player_info SET first_name=?1,last_name=?2 WHERE id=?3",params![parts.first,parts.last,person])?;
+        }
+        person
+    } else {
+        super::manager_profile::insert(&tx, &super::manager_profile::from_display_name(&tx, name)?)?
+    };
     tx.execute(
-        "INSERT INTO manager(id,name,batting_policy,lineup_strategy,steal_policy,pitchout_policy,extra_base_policy,hit_and_run_policy) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
-         ON CONFLICT(id) DO UPDATE SET name=excluded.name,batting_policy=excluded.batting_policy,
+        "INSERT INTO manager(id,player_info_id,batting_policy,lineup_strategy,steal_policy,pitchout_policy,extra_base_policy,hit_and_run_policy) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
+         ON CONFLICT(id) DO UPDATE SET batting_policy=excluded.batting_policy,
             lineup_strategy=COALESCE(excluded.lineup_strategy,manager.lineup_strategy),
             steal_policy=COALESCE(excluded.steal_policy,manager.steal_policy),
             pitchout_policy=COALESCE(excluded.pitchout_policy,manager.pitchout_policy),
@@ -245,7 +270,7 @@ pub fn save_manager_settings(
             hit_and_run_policy=COALESCE(excluded.hit_and_run_policy,manager.hit_and_run_policy)",
         params![
             id,
-            name,
+            person_id,
             policy.as_str(),
             strategy.as_ref().and_then(serde_json::Value::as_str),
             steal.as_ref().and_then(serde_json::Value::as_str),
@@ -265,6 +290,7 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         "../../migrations/upgrades/add_batting_personnel.sql"
     ))?;
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    super::manager_profile::migrate(&tx)?;
     ensure_lineup_strategy(&tx)?;
     ensure_steal_policy(&tx)?;
     ensure_pitchout_policy(&tx)?;
@@ -282,14 +308,14 @@ mod tests {
     fn legacy_managers_have_stable_styles_and_explicit_settings_survive_updates() {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
-            "CREATE TABLE player_info(id INTEGER PRIMARY KEY);
-             CREATE TABLE team(id INTEGER PRIMARY KEY);
+            "CREATE TABLE team(id INTEGER PRIMARY KEY);
              INSERT INTO team VALUES(1),(2);
              CREATE TABLE manager(id INTEGER PRIMARY KEY,name TEXT NOT NULL,batting_policy TEXT NOT NULL);
              CREATE TABLE team_manager(team_id INTEGER PRIMARY KEY,manager_id INTEGER UNIQUE);
              INSERT INTO manager VALUES(2,'First','situational'),(3,'Second','situational');
              INSERT INTO team_manager VALUES(1,2),(2,3);",
         ).unwrap();
+        conn.execute_batch(include_str!("../../migrations/ddl/player_info_table.sql")).unwrap();
         assert_eq!(
             load_team_manager(&conn, 1)
                 .unwrap()
@@ -378,7 +404,9 @@ mod tests {
     #[test]
     fn migration_persistence_transfer_and_rollback_preserve_people() {
         let mut conn=Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE player_info(id INTEGER PRIMARY KEY);INSERT INTO player_info VALUES(7);CREATE TABLE team(id INTEGER PRIMARY KEY);INSERT INTO team VALUES(1),(2);").unwrap();
+        conn.execute_batch("CREATE TABLE team(id INTEGER PRIMARY KEY);INSERT INTO team VALUES(1),(2);").unwrap();
+        conn.execute_batch(include_str!("../../migrations/ddl/player_info_table.sql")).unwrap();
+        conn.execute("INSERT INTO player_info(id,team_id,first_name,last_name,birth_date,height_cm,weight_kg,birthplace,uniform_number) VALUES(7,1,'Test','Player','2000-01-01',180,87,'東京都',7)",[]).unwrap();
         assert_eq!(load_character(&conn, 7).unwrap(), BatterCharacter::Balanced);
         assert!(load_team_manager(&conn, 1).unwrap().is_none());
         migrate(&conn).unwrap();
