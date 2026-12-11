@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::application::viewing::{self,Catalog};
 use crate::domain::resolver::running_resolver::RunningEvent;
 use crate::domain::shared::{
-    game::GameDetail, game_cursor::GameCursor, game_state::Ruling, stadium::Base,
+    game::{GameDetail, TB}, game_cursor::GameCursor, game_state::Ruling, stadium::Base,
 };
 use super::{blocking,tables::{DataTable,ErrorPanel}};
 
@@ -123,8 +123,16 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
     let mut positions:Vec<_>=game.0.innings.iter().flat_map(|i|i.counts.iter().map(move |c|(i.seq,i.tb,c.seq))).collect();
     positions.sort_by_key(|(_,_,seq)|*seq);
     let mut inning_starts = std::collections::BTreeMap::new();
+    let mut half_inning_starts = std::collections::BTreeMap::new();
     for &position in &positions {
-        inning_starts.entry(usize::from(position.0)).or_insert(position);
+        let (inning, half, _) = position;
+        let column = usize::from(inning);
+        let row = match half {
+            TB::Top => 0,
+            TB::Bottom => 1,
+        };
+        inning_starts.entry(column).or_insert(position);
+        half_inning_starts.entry((row, column)).or_insert(position);
     }
     let inning_columns = inning_starts.keys().copied().collect::<Vec<_>>();
     let seek = move |(inning, half, seq)| {
@@ -137,6 +145,10 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
     let current=positions.iter().position(|(_,_,seq)|*seq==c.count_seq).unwrap_or(0);
     let max=positions.len().saturating_sub(1);
     let current_board = viewing::scoreboard(&c.current_scoreboard());
+    half_inning_starts.retain(|&(row, column), _| {
+        current_board.rows[row].get(column).is_some_and(|score| score.parse::<u8>().is_ok())
+    });
+    let score_cells = half_inning_starts.keys().copied().collect::<Vec<_>>();
     let batting=c.current_batting_view();
     let runners_view = c.current_running_view();
     let pickoff = runners_view.as_ref().filter(|play| play.event.is_pickoff());
@@ -171,6 +183,12 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
             action_columns: inning_columns,
             on_header_click: move |column| {
                 if let Some(&position) = inning_starts.get(&column) {
+                    seek(position);
+                }
+            },
+            action_cells: score_cells,
+            on_cell_click: move |cell| {
+                if let Some(&position) = half_inning_starts.get(&cell) {
                     seek(position);
                 }
             },

@@ -5,7 +5,7 @@ use dioxus::html::{EventData,SerializedMouseData,SerializedFormData,SerializedHt
 use std::{collections::HashMap,path::Path};
 use chrono::Datelike;
 use crate::application::viewing;
-use crate::domain::shared::player::{FieldingPosition, Position};
+use crate::domain::shared::{game::TB, player::{FieldingPosition, Position}};
 
 struct Harness { dom:VirtualDom, ids:HashMap<String,ElementId> }
 impl Harness {
@@ -84,12 +84,22 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     let game_id = first.trim_start_matches("game-card-").parse()?;
     let game = viewing::game(game_id)?;
     let mut counts: Vec<_> = game.innings.iter()
-        .flat_map(|inning| inning.counts.iter().map(move |count| (count.seq, inning.seq)))
+        .flat_map(|inning| inning.counts.iter().map(move |count| (count.seq, inning.seq, inning.tb)))
         .collect();
-    counts.sort_unstable();
-    if let Some((index, &(_, inning))) = counts.iter().enumerate().find(|(_, count)| count.1 != counts[0].1) {
+    counts.sort_unstable_by_key(|count| count.0);
+    if let Some((index, &(_, inning, _))) = counts.iter().enumerate().find(|(_, count)| count.1 != counts[0].1) {
+        let first_inning = counts[0].1;
+        let bottom_cell = format!("table-cell-action-1-{first_inning}");
+        anyhow::ensure!(!h.html().contains(&bottom_cell), "unplayed half-inning has a score button");
         h.click(&format!("table-header-action-{inning}")).await?;
         anyhow::ensure!(replay_index_is(&h.html(), index), "inning jump did not reach the first count");
+        if let Some(bottom) = counts.iter().position(|&(_, inning, half)| inning == first_inning && half == TB::Bottom) {
+            h.click(&bottom_cell).await?;
+            anyhow::ensure!(replay_index_is(&h.html(), bottom), "home score did not jump to the first count of the bottom half");
+            h.click(&format!("table-cell-action-0-{first_inning}")).await?;
+            anyhow::ensure!(replay_index_is(&h.html(), 0), "away score did not jump to the first count of the top half");
+            h.click(&format!("table-header-action-{inning}")).await?;
+        }
         h.click(&format!("table-header-action-{}", counts[0].1)).await?;
         anyhow::ensure!(replay_index_is(&h.html(), 0), "inning jump did not return to the first count");
     }
