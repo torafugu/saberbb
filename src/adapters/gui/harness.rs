@@ -104,7 +104,14 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
         anyhow::ensure!(replay_index_is(&h.html(), 0), "inning jump did not return to the first count");
     }
     h.save(output,"replay")?;
-    h.click("game-tab-2").await?;anyhow::ensure!(h.html().contains(">PA<"),"game batting table missing");
+    h.click("game-tab-2").await?;
+    let batting = h.html();
+    anyhow::ensure!(batting.matches("class=\"panel game-batting-box\"").count() == 2, "both batting boxes must render");
+    for label in ["位置", "選手名", "打率", "打数", "得点", "安打", "打点", "四球", "死球", "犠打", "盗塁", "失策", "本塁打"] {
+        anyhow::ensure!(batting.contains(&format!(">{label}</span>")), "missing batting column: {label}");
+    }
+    anyhow::ensure!(batting.contains(">1回</th>"), "missing inning results");
+    h.save(output, "game-batting")?;
     h.click("game-tab-3").await?;
     let pitching = h.html();
     for label in ["WHIP", "登板前疲労", "登板後疲労"] {
