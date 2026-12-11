@@ -25,12 +25,10 @@ pub(super) fn Games(
 )->Element {
     // Season, search text and the current page live in the filter row so they can
     // sit next to the League/Team selectors; manual refresh arrives via the key.
-    // The selected game is owned by the parent so the back button can sit in the
-    // page header row instead of inside the game detail.
     let data=use_resource(use_reactive((&season,&league,&team,&catalog),move |(season,league,team,catalog)| {
         async move {blocking(move ||viewing::games(season,league,team,&catalog)).await}
     }));
-    if let Some(id)=selected {return rsx!{GamePanel {key:"game-{id}-{refresh}",id,refresh,show_back:false,onclose:move |_|onselect.call(None)}};}
+    if let Some(id)=selected {return rsx!{GamePanel {key:"game-{id}-{refresh}",id,refresh,onclose:move |_|onselect.call(None)}};}
     rsx!{
         match data.read().as_ref() {
             None=>rsx!{p {class:"loading",{tr("試合を読み込み中…")}}},Some(Err(e))=>rsx!{ErrorPanel {message:e.clone()}},
@@ -60,20 +58,33 @@ struct SharedGame(Arc<GameDetail>);
 impl PartialEq for SharedGame {fn eq(&self,other:&Self)->bool {Arc::ptr_eq(&self.0,&other.0)}}
 
 #[component]
-pub(super) fn GamePanel(id:u32,refresh:u32,#[props(default = true)] show_back:bool,onclose:EventHandler<()>)->Element {
+pub(super) fn GamePanel(id: u32, refresh: u32, onclose: EventHandler<()>) -> Element {
     let data=use_resource(use_reactive((&id,&refresh),|(id,_refresh)|async move {blocking(move ||viewing::game(id)).await}));
+    let mut tab = use_signal(|| 0u8);
+    let loaded = matches!(data.read().as_ref(), Some(Ok(_)));
     rsx!{
-        if show_back {div {class:"toolbar",button {onclick:move |_|onclose.call(()),{tr("← 一覧へ")}}}}
+        div { class: "filters tabs game-detail-navigation",
+            button { id: "back-to-games", onclick: move |_| onclose.call(()), {tr("← 一覧へ")} }
+            if loaded {
+                for (index, label) in ["試合概要", "一球速報", "打撃成績", "投手成績"].into_iter().enumerate() {
+                    button {
+                        id: "game-tab-{index}",
+                        class: if usize::from(tab()) == index { "active" } else { "" },
+                        onclick: move |_| tab.set(index as u8),
+                        {tr(label)}
+                    }
+                }
+            }
+        }
         match data.read().as_ref() {
             None=>rsx!{p {class:"loading",{tr("試合詳細を読み込み中…")}}},Some(Err(e))=>rsx!{ErrorPanel {message:e.clone()}},
-            Some(Ok(game))=>rsx!{GameLoaded {key:"loaded-{id}-{refresh}",game:SharedGame(Arc::new(game.clone()))}},
+            Some(Ok(game))=>rsx!{GameLoaded {key:"loaded-{id}-{refresh}",game:SharedGame(Arc::new(game.clone())), tab}},
         }
     }
 }
 
 #[component]
-fn GameLoaded(game:SharedGame)->Element {
-    let mut tab=use_signal(||0u8);
+fn GameLoaded(game: SharedGame, tab: Signal<u8>) -> Element {
     let cursor=use_signal(||GameCursor::new((*game.0).clone()));
     let final_cursor=use_signal(||viewing::final_game_cursor((*game.0).clone()));
     let final_c=final_cursor.read();
@@ -81,11 +92,6 @@ fn GameLoaded(game:SharedGame)->Element {
     rsx!{
         div {class:"game-title",div {p {class:"eyebrow","{detail.actual_date} / {detail.game_type}"}h2 {"{detail.away_team.name} vs {detail.home_team.name}"}}}
         if tab()!=1 {DataTable {data:viewing::scoreboard(&final_c.final_scoreboard()),interactive:false,show_heading:false}}
-        div {class:"tabs",
-            for (i,label) in [{tr("試合概要")},{tr("一球速報")},{tr("打撃成績")},{tr("投手成績")}].iter().enumerate(){
-                button {id:format!("game-tab-{i}"),class:if tab()==i as u8{"active"}else{""},onclick:move |_|tab.set(i as u8),"{label}"}
-            }
-        }
         match tab(){
             0=>rsx!{
                 div {class:"split",
