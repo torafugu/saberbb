@@ -329,46 +329,102 @@ pub fn game_batting(cursor: &GameCursor, team: u16, title: &str) -> TableData {
     TableData::new(title, &["打順","位置","選手","PA","AB","H","2B","3B","HR"],
         cursor.current_batting_stats_for_team(team).into_iter().map(|s| vec![s.batting_order.to_string(),s.position.to_string(),s.player.full_name(),s.plate_appearances.to_string(),s.at_bats.to_string(),s.hits.to_string(),s.doubles.to_string(),s.triples.to_string(),s.home_runs.to_string()]).collect())
 }
-pub fn game_pitching(cursor: &GameCursor, team: u16, title: &str) -> TableData {
-    let rows = cursor
-        .current_pitching_stats_for_team(team)
-        .into_iter()
-        .map(|s| {
-            let fatigue = cursor.pitcher_fatigue(s.player.id);
-            let display = |ratio: Option<f64>| {
-                ratio.map_or_else(|| "—".into(), |value| format!("{:.0}%", 100.0 * value))
-            };
-            let recorded_runs = cursor.recorded_pitcher_runs(s.player.id);
-            let era = if s.outs == 0 {
-                None
-            } else if let Some(recorded) = recorded_runs {
-                recorded.earned_runs.map(|earned| 27.0 * f32::from(earned) / f32::from(s.outs))
-            } else {
-                Some(s.era)
-            };
-            vec![
-                s.player.full_name(),
-                s.pitch_count.to_string(),
-                display(fatigue.map(|f| f.entering_ratio())),
-                display(fatigue.map(|f| f.leaving_ratio())),
-                s.at_bats.to_string(),
-                s.hits.to_string(),
-                recorded_runs.map_or(s.runs, |r| r.runs).to_string(),
-                format_innings(u32::from(s.outs)),
-                s.strikeouts.to_string(),
-                s.walks.to_string(),
-                era.map_or_else(|| "—".into(), |value| format!("{value:.2}")),
-                if s.outs == 0 { "—".into() } else { format!("{:.2}", s.whip) },
-            ]
-        })
+pub(crate) fn game_pitching(game: &GameDetail) -> Result<[TableData; 2]> {
+    use crate::repositories::{db::DbClient, stat_cache};
+
+    let db = DbClient::new()?;
+    stat_cache::ensure_ready(&db)?;
+    let conn = db.get_conn()?;
+    let mut query = conn.prepare(
+        "SELECT player_id, outs, hits, home_runs, so, bb, balks, runs,
+                CASE WHEN unclassified_runs=0 THEN earned_runs END AS classified_earned_runs,
+                wins, losses, holds, saves
+         FROM game_pitching_stat_cache WHERE game_id=?1",
+    )?;
+    let mut pitches = HashMap::<i64, u32>::new();
+    for pitch in &game.player_pitchings {
+        *pitches.entry(pitch.pitcher_id).or_default() += 1;
+    }
+    let mut faced = HashMap::<i64, u32>::new();
+    for play in &game.player_battings {
+        if play.result.completes_plate_appearance() {
+            *faced.entry(play.pitcher_id).or_default() += 1;
+        }
+    }
+
+    let mut rows = query.query([game.id])?;
+    let mut by_player = HashMap::new();
+    let japanese = I18nManager::global().is_japanese();
+    while let Some(row) = rows.next()? {
+        let id: i64 = row.get("player_id")?;
+        let outs: u32 = row.get("outs")?;
+        let earned: Option<u32> = row.get("classified_earned_runs")?;
+        let decision = if row.get::<_, bool>("wins")? {
+            if japanese { "勝" } else { "W" }
+        } else if row.get::<_, bool>("losses")? {
+            if japanese { "敗" } else { "L" }
+        } else if row.get::<_, bool>("holds")? {
+            "H"
+        } else if row.get::<_, bool>("saves")? {
+            "S"
+        } else {
+            ""
+        };
+        let era = earned
+            .filter(|_| outs > 0)
+            .map(|runs| format!("{:.2}", 27.0 * f64::from(runs) / f64::from(outs)))
+            .unwrap_or_else(|| "—".into());
+        let values = vec![
+            era,
+            format_innings(outs),
+            pitches.get(&id).unwrap_or(&0).to_string(),
+            faced.get(&id).unwrap_or(&0).to_string(),
+            row.get::<_, u32>("hits")?.to_string(),
+            row.get::<_, u32>("home_runs")?.to_string(),
+            row.get::<_, u32>("so")?.to_string(),
+            row.get::<_, u32>("bb")?.to_string(),
+            row.get::<_, u32>("balks")?.to_string(),
+            row.get::<_, u32>("runs")?.to_string(),
+            earned.map_or_else(|| "—".into(), |n| n.to_string()),
+        ];
+        by_player.insert(id, (decision, values));
+    }
+
+    let mut pitchers: Vec<_> = game
+        .player_entries
+        .iter()
+        .filter(|entry| entry.position == Position::P)
         .collect();
-    TableData::new(
-        title,
-        &[
-            "選手", "球数", "登板前疲労", "登板後疲労", "AB", "H", "R", "回", "SO", "BB", "ERA", "WHIP",
-        ],
-        rows,
-    )
+    pitchers.sort_by_key(|entry| (entry.start_count_seq, entry.player.id));
+    Ok([&game.away_team, &game.home_team].map(|team| {
+        let mut rows = Vec::new();
+        for entry in pitchers.iter().filter(|entry| entry.team_id == team.id) {
+            if let Some((decision, values)) = by_player.remove(&entry.player.id) {
+                let mut row = vec![decision.to_owned(), entry.player.full_name()];
+                row.extend(values);
+                rows.push(row);
+            }
+        }
+        TableData::new(
+            team.name.to_string(),
+            &[
+                "",
+                "選手名",
+                "防御率",
+                "投球回",
+                "投球数",
+                "打者",
+                "被安打",
+                "被本塁打",
+                "奪三振",
+                "与四球",
+                "ボーク",
+                "失点",
+                "自責点",
+            ],
+            rows,
+        )
+    }))
 }
 
 #[cfg(test)]
