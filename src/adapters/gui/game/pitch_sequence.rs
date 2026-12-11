@@ -7,16 +7,6 @@ use crate::domain::shared::{
 };
 use dioxus::prelude::*;
 
-fn continues_at_bat(result: BattingResult) -> bool {
-    matches!(
-        result,
-        BattingResult::Take
-            | BattingResult::StrikeSwung
-            | BattingResult::Foul
-            | BattingResult::WildPitch
-    ) || result.is_balk()
-}
-
 pub(super) fn render(
     game: &GameDetail,
     cursor: &GameCursor,
@@ -35,12 +25,12 @@ pub(super) fn render(
     history.sort_unstable_by_key(|b| b.count_seq);
     let last = history.last().copied()?;
     // A runner-only play between plate appearances has no active pitch sequence.
-    if last.count_seq < cursor.count_seq && !continues_at_bat(last.result) {
+    if last.count_seq < cursor.count_seq && last.result.completes_plate_appearance() {
         return None;
     }
     let first = history[..history.len() - 1]
         .iter()
-        .rposition(|b| b.batter.id != last.batter.id || !continues_at_bat(b.result))
+        .rposition(|b| b.batter.id != last.batter.id || b.result.completes_plate_appearance())
         .map_or(0, |index| index + 1);
     let pitches: Vec<_> = history[first..]
         .iter()
@@ -158,7 +148,7 @@ fn matchup_cards(
     for play in game
         .player_battings
         .iter()
-        .filter(|b| b.count_seq <= seq && !continues_at_bat(b.result))
+        .filter(|b| b.count_seq <= seq && b.result.completes_plate_appearance())
     {
         if play.pitcher_id == pitcher {
             faced += 1;
