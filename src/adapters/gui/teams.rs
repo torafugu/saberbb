@@ -280,6 +280,9 @@ fn player_detail(p: &Player, status: &viewing::RosterStatus, show_abilities: boo
             p { class: "muted",
                 "#{p.info.uniform_number} · {p.defense_skills.position} · "
                 {bilingual(format!("{}投げ", p.info.throw_side), format!("Throws {}", p.info.throw_side))}
+                if p.defense_skills.position != Position::P {
+                    {bilingual(format!("・{}打ち", p.info.batting_side), format!(" · Bats {}", p.info.batting_side))}
+                }
             }
             if let Some(bio) = &p.info.bio {
                 p { {bilingual(
@@ -341,6 +344,28 @@ fn pitcher_detail_keeps_pitching_repertoire_and_fielding_separate() {
     assert!(defense.columns.contains(&crate::t!("throw_speed")));
     assert_eq!(defense.columns[0], crate::t!("position"));
     assert!(!defense.columns.contains(&crate::t!("fielder_type")));
+}
+
+#[cfg(test)]
+#[test]
+fn fielder_detail_pairs_batting_fields_and_lists_running_skills_in_one_row() {
+    let player = crate::domain::test_support::player(1, Position::SS, None);
+    let dom = VirtualDom::new(|| rsx! {});
+    let tables = dom.in_scope(ScopeId::ROOT, || {
+        player_tables(&player, &viewing::AbilityGrades::default())
+    });
+    let batting = &tables[0];
+    assert_eq!(batting.title, "打撃能力");
+    assert_eq!(batting.columns.len(), 4);
+    assert_eq!(batting.rows.len(), 5);
+    assert!(batting.rows.iter().all(|row| row.len() == 4));
+    assert!(!batting.rows.iter().flatten().any(|v| v == &crate::t!("batting_side")));
+    let running = &tables[1];
+    assert_eq!(running.title, "走塁能力");
+    assert_eq!(running.columns.len(), 4);
+    assert_eq!(running.columns[0], crate::t!("speed"));
+    assert_eq!(running.rows.len(), 1);
+    assert_eq!(running.rows[0].len(), 4);
 }
 
 #[cfg(test)]

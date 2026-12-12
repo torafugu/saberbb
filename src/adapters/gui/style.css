@@ -184,9 +184,9 @@ td .table-cell-action { border: 0; background: transparent; }
 .game-pitching-box th:nth-child(2), .game-pitching-box td:nth-child(2) { text-align: left; }
 .game-pitching-box tbody tr:nth-child(even) { background: #f8faf9; }
 
-.pitcher-abilities :is(th, td):nth-child(odd) { width: 30%; text-align: left; }
-.pitcher-abilities :is(th, td):nth-child(even) { width: 20%; }
-.pitcher-abilities :is(th, td):nth-child(3) { border-left: 1px solid #e4ebe7; }
+.two-column-abilities :is(th, td):nth-child(odd) { width: 30%; text-align: left; }
+.two-column-abilities :is(th, td):nth-child(even) { width: 20%; }
+.two-column-abilities :is(th, td):nth-child(3) { border-left: 1px solid #e4ebe7; }
 
 .pitcher-season { padding: 18px; container-type: inline-size; font-variant-numeric: tabular-nums; }
 .pitcher-season h3 { margin: 22px 0 10px; }
