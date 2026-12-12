@@ -1,26 +1,32 @@
 //! Move handedness off role-specific records without changing existing skills.
 use super::fielding_scoring::has_column;
 use crate::domain::{
-    random_provider::{RandomProvider, RealRng},
-    shared::player::RL,
+    random_provider::RealRng,
+    shared::{
+        handedness::complete_profile,
+        player::{Position, RL},
+    },
 };
 use rusqlite::{Connection, Result, TransactionBehavior, params};
 
-/// Default left-handed shares from item_weighted_sample.sql, for profiles
-/// without a skill record (including staff).
+fn profile_rng(id: i64) -> RealRng {
+    RealRng::from_seed((id as u64) ^ 0x68616e6473)
+}
+
 pub(super) fn defaults(id: i64) -> (RL, RL) {
-    let mut rng = RealRng::from_seed((id as u64) ^ 0x68616e6473);
-    let throws = if rng.random_bool(0.1) {
-        RL::Left
+    complete_profile(&mut profile_rng(id), None, None, None)
+}
+
+fn side_source(conn: &Connection, table: &str, column: &str) -> Result<String> {
+    if has_column(conn, "player_info", column)? {
+        Ok(format!("p.{column}"))
+    } else if has_column(conn, table, column)? {
+        Ok(format!(
+            "(SELECT {column} FROM {table} WHERE player_id=p.id)"
+        ))
     } else {
-        RL::Right
-    };
-    let bats = if rng.random_bool(0.3) {
-        RL::Left
-    } else {
-        RL::Right
-    };
-    (throws, bats)
+        Ok("NULL".into())
+    }
 }
 
 fn needs_upgrade(conn: &Connection) -> Result<bool> {
@@ -48,36 +54,46 @@ pub(super) fn upgrade(conn: &mut Connection, read_only: bool) -> Result<()> {
             CREATE UNIQUE INDEX IF NOT EXISTS temp.hands_id ON player_info(id);",
         )?;
     }
-    let ids = tx
-        .prepare("SELECT id FROM player_info")?
-        .query_map([], |r| r.get::<_, i64>(0))?
+    let throws = side_source(&tx, "pitcher_info", "throw_side")?;
+    let bats = side_source(&tx, "batter_info", "batting_side")?;
+    let position = if has_column(&tx, "defense_skills", "position")? {
+        "(SELECT position FROM defense_skills WHERE player_id=p.id)"
+    } else {
+        "NULL"
+    };
+    let profiles = tx
+        .prepare(&format!(
+            "SELECT p.id, {position}, {throws}, {bats} FROM player_info p"
+        ))?
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<Position>>(1)?,
+                row.get::<_, Option<RL>>(2)?,
+                row.get::<_, Option<RL>>(3)?,
+            ))
+        })?
         .collect::<Result<Vec<_>>>()?;
-    for (table, column) in [
-        ("pitcher_info", "throw_side"),
-        ("batter_info", "batting_side"),
-    ] {
+    for column in ["throw_side", "batting_side"] {
         if !has_column(&tx, "player_info", column)? {
             tx.execute_batch(&format!("ALTER TABLE player_info ADD COLUMN {column} TEXT NOT NULL DEFAULT 'Right' CHECK ({column} IN ('Right','Left'))"))?;
-            let mut set_left = tx.prepare(&format!(
-                "UPDATE player_info SET {column}='Left' WHERE id=?1"
-            ))?;
-            for &id in &ids {
-                let (throws, bats) = defaults(id);
-                if (if column == "throw_side" { throws } else { bats }) == RL::Left {
-                    set_left.execute(params![id])?;
-                }
-            }
-            drop(set_left);
-            if has_column(&tx, table, column)? {
-                tx.execute_batch(&format!(
-                    "UPDATE player_info SET {column}=CASE lower(s.{column})
-                    WHEN 'left' THEN 'Left' WHEN 'right' THEN 'Right' ELSE s.{column} END
-                    FROM {table} s WHERE player_info.id=s.player_id"
-                ))?;
-            }
         }
-        if !read_only && has_column(&tx, table, column)? {
-            tx.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column}"))?;
+    }
+    let mut save =
+        tx.prepare("UPDATE player_info SET throw_side=?1,batting_side=?2 WHERE id=?3")?;
+    for (id, position, throws, bats) in profiles {
+        let (throws, bats) = complete_profile(&mut profile_rng(id), position, throws, bats);
+        save.execute(params![throws, bats, id])?;
+    }
+    drop(save);
+    if !read_only {
+        for (table, column) in [
+            ("pitcher_info", "throw_side"),
+            ("batter_info", "batting_side"),
+        ] {
+            if has_column(&tx, table, column)? {
+                tx.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column}"))?;
+            }
         }
     }
     tx.commit()
@@ -94,6 +110,8 @@ mod tests {
             "
             CREATE TABLE player_info(id INTEGER PRIMARY KEY,birth_date TEXT);
             INSERT INTO player_info(id) VALUES(1),(2),(3),(4);
+            CREATE TABLE defense_skills(player_id INTEGER PRIMARY KEY,position TEXT);
+            INSERT INTO defense_skills VALUES(1,'P'),(2,'SS'),(3,'FB');
             CREATE TABLE pitcher_info(player_id INTEGER PRIMARY KEY,throw_side TEXT);
             CREATE TABLE batter_info(player_id INTEGER PRIMARY KEY,batting_side TEXT);
             INSERT INTO pitcher_info VALUES(1,'Left'),(3,'Right');
@@ -111,7 +129,7 @@ mod tests {
         upgrade(&mut conn, true).unwrap();
         let preview = sides(&conn);
         assert_eq!(preview[0].0, RL::Left);
-        assert_eq!(preview[1].1, RL::Left);
+        assert_eq!(preview[1], (RL::Right, RL::Left));
         assert_eq!(preview[2], (RL::Right, RL::Left));
         assert_eq!(preview[3], defaults(4));
         conn.execute_batch("DROP TABLE temp.player_info").unwrap();

@@ -54,7 +54,7 @@ pub fn tr(source:&str)->String { translate(source,language()) }
 pub fn translate(source:&str,language:Language)->String {
     if language==Language::Japanese{return source.into();}
     let translated=match source {
-        "基準日"=>"As of", "身長"=>"Height", "体重"=>"Weight", "投"=>"Bats", "打"=>"Throws",
+        "基準日"=>"As of", "身長"=>"Height", "体重"=>"Weight", "投"=>"Throws", "打"=>"Bats",
         "右"=>"R", "左"=>"L", "調子"=>"Form", "怪我"=>"Injury", "備考"=>"Notes",
         "普通 → 好調"=>"Neutral → Hot", "好調 → 普通"=>"Hot → Neutral",
         "普通 → 不調"=>"Neutral → Cold", "不調 → 普通"=>"Cold → Neutral",

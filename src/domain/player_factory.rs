@@ -1,4 +1,5 @@
 use super::player_service::PlayerService;
+use super::shared::handedness;
 use super::shared::player::{
     CatcherInfo, FielderInfo, FielderType, OffenseSkills, PitchSkill, PitchType, PitcherInfo,
     PitcherStyle, Player, Position, RL, RunningSkills,
@@ -78,13 +79,19 @@ impl<R: PlayerRepository> PlayerFactory<R> {
     pub fn generate_player(&mut self) -> Result<Player> {
         info!("generate_player() started");
 
-        let player_info = self.assign_player_info()?;
+        let mut player_info = self.assign_player_info()?;
 
         let fielder_type_1st =
             *choose_item_weighted(self.rng.as_mut(), &self.fielder_info_probs.fielder_type)?;
 
         // NOTE: DH comes here.
         let primary_position = self.assign_position(&fielder_type_1st)?;
+        player_info.throw_side = if handedness::right_throw_only(primary_position) {
+            RL::Right
+        } else {
+            *choose_item_weighted(self.rng.as_mut(), &self.pitcher_info_probs.throw_side)?
+        };
+        player_info.batting_side = handedness::batting_side(self.rng.as_mut(), player_info.throw_side);
 
         let multiple_fielder_type_probs = self
             .service
@@ -154,11 +161,8 @@ impl<R: PlayerRepository> PlayerFactory<R> {
         let name = self.service.load_random_name()?;
 
         // TODO: Consider uniqueness and ability for uniform number
-        // TODO: Consider correlation　of throw and batting side
         let age = self.rng.gamma(self.player_info_probs.age).round() as u8;
         let mut info = PlayerInfo::new_min(0, name.first, name.last);
-        info.throw_side = *choose_item_weighted(self.rng.as_mut(), &self.pitcher_info_probs.throw_side)?;
-        info.batting_side = *choose_item_weighted(self.rng.as_mut(), &self.batter_info_probs.batting_side)?;
         info.uniform_number = self.rng.gen_range(0, 100) as u8;
         info.base_recovery = self.rng.gen_range(90, 111) as f64 / 100.0;
         info.bio = Some(crate::domain::shared::player_bio::PlayerBio::generate(
