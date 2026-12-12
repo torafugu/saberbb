@@ -343,7 +343,10 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
             h.click(&id).await?;
             let detail = h.html();
             anyhow::ensure!(
-                detail.contains("走塁能力") && detail.contains("戻る")
+                detail.contains("<h3>守備能力</h3>") && detail.contains("戻る")
+                    && detail.contains("<h3>走塁能力</h3>") == (tab != "pitchers")
+                    && detail.contains("<h3>投球基本能力</h3>") == (tab == "pitchers")
+                    && detail.contains("<h3>球種</h3>") == (tab == "pitchers")
                     && !detail.contains("class=\"roster-button\"") && !detail.contains("position-tab-"),
                 "expected a separate player detail screen on {tab}"
             );
