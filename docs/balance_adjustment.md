@@ -2443,3 +2443,32 @@ Check matched BIP against each seed's `all_bip` for coverage (e.g. bunts can
 bypass the swing replay). `changes` counts batting-result transitions.
 `hit_to_air_out` excludes other ways to lose a hit. Example counts refer to
 seeded simulations, not the original saved play numbers.
+
+## Third-base opportunities on saved doubles
+
+Set `SABERBB_DB` to the existing season database. This command opens a read-only
+snapshot and needs no new games.
+
+```sh
+cargo run --locked --release --example triple_opportunities -- --season 2026 > triple_opportunities_20261212.json
+```
+
+Check that `doubles` equals `ground_rule` + `missing_or_non_outfield` + `modeled.n`.
+The diagnostic needs the saved fielding candidates, throw positions and running
+events. It assumes the current scheduled outfield transfer adjustment and roster
+skills. It infers running speed from batter arrival at second where possible.
+Check `returned_to_second.second_residual_over_0_1s` for timing discrepancies
+over 100 ms. Fatigue, injuries and roster changes can affect close calls.
+
+* `clear` excludes another runner recorded at third and batters already targeted
+  there. This uses the recorded outcome as a proxy for base availability.
+* `beat_fastest_clear` requires beating both a direct throw and a relay to third.
+  Positive lead is the runner's advantage in seconds. Compare against
+  `beat_direct_clear`, `clear_if_relay_also_tags` and the delay sweep.
+* `beat_via_second_clear` uses only `via_second_clear_n` plays. It assumes a
+  second throw begins at the recorded defense time at second, including any
+  touch time already charged there. The recorded target can differ from the
+  initial target used for the batter's decision.
+
+These are timing comparisons conditional on saved doubles. They do not predict
+triple totals or replay alternative choices, errors or runner interactions.
