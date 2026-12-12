@@ -1301,8 +1301,10 @@ cargo run --locked --release --example offense_season_check -- --season 2026 --g
 
 Both arms share the regular-game schedule, source pregame history,
 random seeds, and the scheduled bat transfer scale of 0.98. Scheduled
-games use a 2° expansion on each side by default. The comparison arms
-explicitly select their own angles. The supplemental search keeps the
+games first expand the outfield search by 2° per side, then allow additional
+airborne candidates beyond either filter as described in "Paired airborne
+candidate filters". Explicit angle comparisons isolate the original angle
+search and skip that final pass. The angle-only search keeps the
 distance filter and considers direction-excluded outfielders when the
 ordinary search produced no airborne attempt.
 The search ends at the first bounce or fence impact. Catch errors,
@@ -2422,14 +2424,16 @@ cargo run --locked --release --example offense_season_check -- --season 2026 --s
 
 Each scheduled simulation generates new contacts. For a given swing the four
 arms share the trajectory, fielders, runners and initial random state. The
-current arm must agree with live batting and air-out results. Only the
-scheduled result advances the game. This measures immediate changes and
-excludes subsequent lineup, pitching and score effects.
+`both` arm must agree with live batting and air-out results. Only its scheduled
+result advances the game. Changes are measured relative to `legacy` on that
+same set of contacts. Earlier reports called the old baseline `current` and
+advanced games with it, so even identical seeds may now generate different
+contacts. Use separate season simulations to compare cumulative effects.
 
-* `current` keeps the scheduled search including the supplemental outfield allowance.
+* `legacy` keeps the previous search including the 2° supplemental outfield allowance.
 * `direction` admits additional fielders outside the angle lane if distance permits.
 * `distance` admits additional fielders beyond the ball's final radius within the lane.
-* `both` admits either exclusion, including players failing both checks.
+* `both` is the scheduled default and admits players failing one or both checks.
 
 Additional searches cover all positions and require a viable fine air probe.
 The normal airborne interception and error checks still apply. Ordinary

@@ -927,39 +927,44 @@ pub fn with_outfield_air_direction_expansion<T>(extra_deg: f64, run: impl FnOnce
 }
 
 pub(crate) fn with_scheduled_outfield_air_direction<T>(run: impl FnOnce() -> T) -> T {
-    let extra_deg = OUTFIELD_AIR_DIRECTION_EXTRA_DEG
-        .get()
-        .unwrap_or(SCHEDULED_OUTFIELD_AIR_DIRECTION_EXTRA_DEG);
-    with_outfield_air_direction_expansion(extra_deg, run)
+    // Explicit angle sweeps measure the original directional search in isolation.
+    if OUTFIELD_AIR_DIRECTION_EXTRA_DEG.get().is_some() {
+        return run();
+    }
+    with_outfield_air_direction_expansion(SCHEDULED_OUTFIELD_AIR_DIRECTION_EXTRA_DEG, || {
+        AirCandidatePolicy::Both.run(run)
+    })
 }
 
-/// Only used on forked copies of the same swing. Keep the scheduled search intact.
-#[derive(Clone, Copy)]
-pub(crate) enum CandidateTrial {
+/// Additional airborne searches after the ordinary and two-degree outfield passes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AirCandidatePolicy {
+    Legacy,
     Direction,
     Distance,
     Both,
 }
 
 thread_local! {
-    static CANDIDATE_TRIAL: std::cell::Cell<Option<CandidateTrial>> =
+    static AIR_CANDIDATE_POLICY: std::cell::Cell<Option<AirCandidatePolicy>> =
         const { std::cell::Cell::new(None) };
 }
 
-impl CandidateTrial {
+impl AirCandidatePolicy {
     pub(crate) fn run<T>(self, run: impl FnOnce() -> T) -> T {
-        struct Restore(Option<CandidateTrial>);
+        struct Restore(Option<AirCandidatePolicy>);
         impl Drop for Restore {
             fn drop(&mut self) {
-                CANDIDATE_TRIAL.set(self.0);
+                AIR_CANDIDATE_POLICY.set(self.0);
             }
         }
-        let _restore = Restore(CANDIDATE_TRIAL.replace(Some(self)));
+        let _restore = Restore(AIR_CANDIDATE_POLICY.replace(Some(self)));
         run()
     }
 
     fn admits(self, direction: bool, distance: bool) -> bool {
         match self {
+            Self::Legacy => false,
             Self::Direction => distance && !direction,
             Self::Distance => direction && !distance,
             Self::Both => !direction || !distance,
@@ -1034,7 +1039,8 @@ pub fn process_fielding<'a>(
 
     // Add only previously untested candidates. A probe qualifies a search,
     // never an automatic catch. Preserve all ordinary and supplemental draws.
-    if let Some(trial) = CANDIDATE_TRIAL.get()
+    if let Some(policy) = AIR_CANDIDATE_POLICY.get()
+        && policy != AirCandidatePolicy::Legacy
         && matches!(ball.outbound_result, OutboundResult::InField | OutboundResult::GroundRuleDouble)
         && !candidate_diagnostics.iter().any(|c| c.search.is_some_and(|s| s.risk_ok_samples > 0))
         && !interceptions.iter().any(|i| i.catch_type == super::fielding_physics::CatchType::DirectFly)
@@ -1043,7 +1049,7 @@ pub fn process_fielding<'a>(
             let scheduled = extra_deg > 0.0 && fielder.position.is_outfielder()
                 && !c.lane_eligible && c.distance_eligible
                 && (extra_deg.is_infinite() || is_ball_in_fielder_lane(fielder, ball.angle(), extra_deg));
-            if !scheduled && trial.admits(c.lane_eligible, c.distance_eligible)
+            if !scheduled && policy.admits(c.lane_eligible, c.distance_eligible)
                 && c.air_probe.is_some_and(|probe| probe.risk_ok_samples > 0)
                 && let Some(interception) = evaluate_airborne_interception(rng, ball, fielder)
             {
@@ -1684,16 +1690,20 @@ mod tests {
             process_fielding(&mut *fixed_rng(), &fielders, &fly).unwrap()
         });
         assert_eq!(trial.result().catch_type, CatchType::FinalPickup);
-        for trial in [CandidateTrial::Distance, CandidateTrial::Both] {
+        let scheduled = with_scheduled_outfield_air_direction(|| {
+            process_fielding(&mut *fixed_rng(), &fielders, &fly).unwrap()
+        });
+        assert_eq!(scheduled.result().catch_type, CatchType::DirectFly);
+        for trial in [AirCandidatePolicy::Distance, AirCandidatePolicy::Both] {
             let result = trial.run(|| process_fielding(&mut *fixed_rng(), &fielders, &fly).unwrap());
             assert_eq!(result.result().catch_type, CatchType::DirectFly);
         }
-        assert!(CANDIDATE_TRIAL.get().is_none());
+        assert!(AIR_CANDIDATE_POLICY.get().is_none());
     }
 
     #[test]
     fn candidate_trials_relax_only_the_requested_filters() {
-        use CandidateTrial::*;
+        use AirCandidatePolicy::*;
         for (lane, distance, expected) in [
             (true, true, [false, false, false]),
             (false, true, [true, false, true]),
@@ -1760,7 +1770,7 @@ mod tests {
     }
 
     #[test]
-    fn scheduled_outfield_air_direction_adds_two_degrees_and_preserves_explicit_trials() {
+    fn scheduled_air_search_covers_beyond_two_degrees_and_preserves_explicit_trials() {
         let fielders = [fielder(Position::LF, 80.0, -26.0)];
         let fielder = &fielders[0];
         for (gap, expected) in [(1.0, CatchType::DirectFly), (3.0, CatchType::FinalPickup)] {
@@ -1772,7 +1782,10 @@ mod tests {
             let play = || process_fielding(&mut *fixed_rng(), &fielders, &fly).unwrap();
 
             let scheduled = with_scheduled_outfield_air_direction(&play);
-            assert_eq!(scheduled.result().catch_type, expected);
+            assert_eq!(scheduled.result().catch_type, CatchType::DirectFly);
+            let legacy =
+                with_scheduled_outfield_air_direction(|| AirCandidatePolicy::Legacy.run(&play));
+            assert_eq!(legacy.result().catch_type, expected);
             assert!(!scheduled.candidate_diagnostics[0].lane_eligible);
             assert!(scheduled.candidate_diagnostics[0].search.is_none());
 
@@ -1786,6 +1799,31 @@ mod tests {
             assert_eq!(unrestricted.result().catch_type, CatchType::DirectFly);
             assert_eq!(play().result().catch_type, CatchType::FinalPickup);
         }
+    }
+
+    #[test]
+    fn scheduled_search_can_catch_a_fly_outside_both_filters() {
+        let fielders = [fielder(Position::LF, 80.0, -26.0)];
+        let mut fly = ball(TrajectoryType::Fly, 79.0, -13.775, 6.0, 30.0, 40.0);
+        fly.first_bounce_time = Some(4.0);
+        fly.first_bounce_position = Some(PolarPosition::new(75.0, -13.867));
+        fly.max_height = 20.0;
+        let play = || process_fielding(&mut *fixed_rng(), &fielders, &fly).unwrap();
+        with_scheduled_outfield_air_direction(|| {
+            for policy in [
+                AirCandidatePolicy::Legacy,
+                AirCandidatePolicy::Direction,
+                AirCandidatePolicy::Distance,
+            ] {
+                assert_eq!(policy.run(&play).result().catch_type, CatchType::FinalPickup);
+            }
+            let result = play();
+            let candidate = &result.candidate_diagnostics[0];
+            assert!(!candidate.lane_eligible && !candidate.distance_eligible);
+            assert_eq!(result.result().catch_type, CatchType::DirectFly);
+            assert!(result.result().catch_time_sec < fly.first_bounce_time.unwrap());
+        });
+        assert_eq!(play().result().catch_type, CatchType::FinalPickup);
     }
 
     #[test]

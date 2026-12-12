@@ -20,7 +20,7 @@ use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;
 
-const ARMS: [&str; 4] = ["current", "direction", "distance", "both"];
+const ARMS: [&str; 4] = ["legacy", "direction", "distance", "both"];
 
 #[derive(Default, Serialize)]
 struct Counts {
@@ -119,8 +119,8 @@ pub(super) fn run(
                 };
                 let base = checked(p.control)?;
                 ensure!(
-                    base == checked(p.observed)?,
-                    "control mismatch: {}",
+                    checked(p.alternatives[2])? == checked(p.observed)?,
+                    "scheduled both-filter replay mismatch: {}",
                     context()
                 );
                 if !is_bip(base.batting) {
@@ -145,7 +145,7 @@ pub(super) fn run(
                 if examples.len() < 12 && trials.iter().any(|&v| v != base) {
                     examples.push(json!({"seed":seed,"game_id":game.id,"count_seq":p.count_seq,
                         "ev_ms":p.ball.launch_speed,"vla_deg":p.ball.launch_angle,
-                        "current":base.batting,"direction":trials[0].batting,"distance":trials[1].batting,"both":trials[2].batting}));
+                        "legacy":base.batting,"direction":trials[0].batting,"distance":trials[1].batting,"both":trials[2].batting}));
                 }
             }
         }
@@ -159,8 +159,8 @@ pub(super) fn run(
         "{}",
         serde_json::to_string_pretty(&json!({
             "season":args.season,"games_per_seed":games.len(),"schedule_sha256":hash,
-            "scope":"Seeded scheduled games. Same swing, fielders, runners and forked RNG. Control must match observed batting and air outs. Only current advances.",
-            "arms":"Keep scheduled search. Add airborne attempts for all positions passing the fine reach probe with direction, distance or both filters lifted. Ground pickups unchanged.",
+            "scope":"Seeded scheduled games. Same swing, fielders, runners and forked RNG. Both must match observed batting and air outs. Only both advances. Changes are relative to legacy.",
+            "arms":"Legacy keeps the two-degree search. Add airborne attempts for all positions passing the fine reach probe with direction, distance or both filters lifted. Ground pickups unchanged.",
             "denominator":"Paired non-HR balls in play from replayable swings. Compare all_bip for coverage. Rates are one-play estimates, not independent seasons.",
             "per_seed":per_seed,"paired_babip":pooled.rates(),"pooled":pooled,"examples":examples
         }))?
@@ -188,12 +188,12 @@ mod tests {
         summary.add(10.0, "45_plus_ms", double, [caught, double, caught]);
         summary.add(12.0, "45_plus_ms", caught, [caught, double, caught]);
         let rates = summary.rates();
-        assert_eq!(rates["current"], 0.5);
+        assert_eq!(rates["legacy"], 0.5);
         assert_eq!(rates["both"], 0.);
         assert_eq!(rates["distance"], 1.);
         assert_eq!(summary.totals["direction"].hit_to_air_out, 1);
         assert_eq!(summary.totals["distance"].non_hit_to_hit, 1);
-        assert_eq!(summary.totals["current"].extra_base_hits, 1);
+        assert_eq!(summary.totals["legacy"].extra_base_hits, 1);
         assert_eq!(summary.by_angle.len(), 1);
         assert!(summary.totals.values().all(|v| v.bip == 2));
     }
