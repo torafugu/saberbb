@@ -1028,6 +1028,8 @@ impl GameState {
     }
 
     fn finish_plate_appearance(&mut self) {
+        self.inning_state.ball = 0;
+        self.inning_state.strike = 0;
         self.inning_state.previous_pitch_call = None;
         self.inning_state.active_batter = None;
         self.inning_state.runners.batter_runner = None;
@@ -1092,8 +1094,8 @@ impl GameState {
             None,
             BattingResult::HomeRun,
         );
-        self.add_count(point);
         self.finish_plate_appearance();
+        self.add_count(point);
     }
 
     fn resolve_ground_rule_double(
@@ -1115,8 +1117,8 @@ impl GameState {
             None,
             BattingResult::Double,
         );
-        self.add_count(point);
         self.finish_plate_appearance();
+        self.add_count(point);
     }
 
     fn resolve_wild_pitch(&mut self) -> u8 {
@@ -1128,8 +1130,6 @@ impl GameState {
         let point = self.inning_state.runners.after_wild_pitch(walk);
 
         if walk {
-            self.inning_state.ball = 0;
-            self.inning_state.strike = 0;
             self.finish_plate_appearance();
         }
 
@@ -1139,8 +1139,6 @@ impl GameState {
     fn resolve_walk(&mut self) -> u8 {
         let point = self.inning_state.runners.after_walk();
 
-        self.inning_state.ball = 0;
-        self.inning_state.strike = 0;
         self.finish_plate_appearance();
 
         point
@@ -1331,8 +1329,8 @@ impl GameState {
             .last_mut()
             .unwrap()
             .fielding_misplays = followup_misplay.map(|misplay| vec![misplay]);
-        self.add_count(point);
         self.finish_plate_appearance();
+        self.add_count(point);
 
         Ok(())
     }
@@ -1633,8 +1631,8 @@ impl GameState {
             batting_result,
         );
 
-        self.add_count(point);
         self.finish_plate_appearance();
+        self.add_count(point);
 
         Ok(())
     }
@@ -2932,8 +2930,6 @@ impl GameState {
 
         if self.inning_state.strike >= MAX_STRIKE {
             self.inning_state.add_out();
-            self.inning_state.ball = 0;
-            self.inning_state.strike = 0;
             self.finish_plate_appearance();
         }
     }
@@ -3718,6 +3714,36 @@ mod tests {
         let next_batter = game.active_batter_for_count().unwrap();
         assert_eq!(next_batter.id, 3);
         assert_eq!(game.away_lineup.current_index, 2);
+    }
+
+    #[test]
+    fn full_count_in_play_does_not_give_next_batter_a_one_pitch_strikeout_or_walk() {
+        for strike in [true, false] {
+            let mut game = game_state();
+            game.advance_half_inning().unwrap();
+            let batter = game.active_batter_for_count().unwrap();
+            game.inning_state.ball = 3;
+            game.inning_state.strike = 2;
+            game.resolve_ground_rule_double(
+                1,
+                batter.id,
+                Default::default(),
+                &ground_rule_double_for_trial(),
+            );
+
+            let next = game.active_batter_for_count().unwrap();
+            if strike {
+                game.add_strike();
+            } else {
+                game.add_ball();
+            }
+            assert_eq!(game.inning_state.out, 0);
+            assert_eq!(game.inning_state.active_batter.as_ref().unwrap().id, next.id);
+            assert_eq!(game.inning_state.ball, u8::from(!strike));
+            assert_eq!(game.inning_state.strike, u8::from(strike));
+            let recorded = game.inning.counts.last().unwrap();
+            assert_eq!((recorded.ball, recorded.strike), (0, 0));
+        }
     }
 
     #[test]
