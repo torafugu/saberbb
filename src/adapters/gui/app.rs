@@ -41,11 +41,14 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
     let mut view = use_signal(|| 0u8);
     let mut league = use_signal(|| 0u16);
     let mut team = use_signal(|| 0u16);
-    // The Games screen keeps its own season/search/page state so those filters can
+    // The Games screen keeps its own season/search/week state so those filters can
     // share the League/Team row rendered here.
     let mut games_season = use_signal(|| catalog.seasons.first().copied().unwrap_or(0));
+    let current_season = catalog.seasons.iter().copied()
+        .find(|year| *year == games_season())
+        .or_else(|| catalog.seasons.first().copied()).unwrap_or(0);
     let mut games_query = use_signal(String::new);
-    let mut games_page = use_signal(|| 0usize);
+    let mut games_date = use_signal(|| None::<chrono::NaiveDate>);
     // The selected game lives here so its back button can render in the header
     // row and the Games filters can be hidden while the detail is open.
     let mut selected_game = use_signal(|| None::<u32>);
@@ -63,7 +66,7 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
         league.set(0);
         team.set(0);
         selected_game.set(None);
-        games_page.set(0);
+        games_date.set(None);
     }));
     let stats_view = match (view(), team(), team_tab()) {
         (5, 1.., TeamTab::Batting) => 2,
@@ -161,19 +164,19 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
                 && !matches!(view(), MANAGEMENT_VIEW | TACTICS_VIEW | LABORATORY_VIEW)
             {
             div { class: if view() == 4 { "filters fielding-filters" } else { "filters" },
-                if view()==0 { label { {tr("シーズン")} select { id:format!("season-filter"), value:games_season().to_string(), onchange:move |e|{games_season.set(e.value().parse().unwrap_or(0));games_page.set(0);},
+                if view()==0 { label { {tr("シーズン")} select { id:format!("season-filter"), value:current_season.to_string(), onchange:move |e|{games_season.set(e.value().parse().unwrap_or(0));games_date.set(None);},
                     if catalog.seasons.is_empty() { option {value:"0",{tr("完了試合なし")}} }
-                    for year in &catalog.seasons { option {value:year.to_string(),selected:games_season()==*year,"{year}"} }
+                    for year in &catalog.seasons { option {value:year.to_string(),selected:current_season==*year,"{year}"} }
                 } } }
                 if let Some((mut selected, id)) = season_filter { label { {tr("シーズン")} select { id: id, value:selected().to_string(), onchange:move |e|selected.set(e.value().parse().unwrap_or(0)),
                     option {value:"0",selected:selected()==0,{tr("全シーズン")}}
                     for year in &catalog.seasons { option {value:year.to_string(),selected:selected()==*year,"{year}"} }
                 } } }
-                label { {tr("リーグ")} select { id:format!("league-filter"), value:league().to_string(), onchange:move |e|{league.set(e.value().parse().unwrap_or(0));team.set(0);},
+                label { {tr("リーグ")} select { id:format!("league-filter"), value:league().to_string(), onchange:move |e|{league.set(e.value().parse().unwrap_or(0));team.set(0);games_date.set(None);},
                     option { value:"0",{tr("全リーグ")} }
                     for l in &catalog.leagues { option {value:l.id.to_string(),"{l.name}"} }
                 } }
-                if view()!=1 { label { {tr("チーム")} select { id:format!("team-filter"), value:team().to_string(), onchange:move |e|team.set(e.value().parse().unwrap_or(0)),
+                if view()!=1 { label { {tr("チーム")} select { id:format!("team-filter"), value:team().to_string(), onchange:move |e|{team.set(e.value().parse().unwrap_or(0));games_date.set(None);},
                     option {value:"0",{tr("全チーム")}}
                     for t in catalog.teams.iter().filter(|t|league()==0 || t.league==league()) { option {value:t.id.to_string(),"{t.name}"} }
                 } }
@@ -193,7 +196,7 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
                 }
                 if view()==0 {
                     input { id:format!("game-search"), class:"game-search", r#type:"search", "aria-label":tr("試合を検索"), placeholder:tr("日付・チームを検索…"), value:games_query,
-                        oninput:move |e|{games_query.set(e.value());games_page.set(0);} }
+                        oninput:move |e|{games_query.set(e.value());games_date.set(None);} }
                 }
                 if let Some((mut checked, id, label)) = qualification_filter {
                     label { class: "qualification-filter",
@@ -208,9 +211,9 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
             match view() {
                 0 => rsx!{ Games {
                     key:"games-{league()}-{team()}-{refresh}", catalog:catalog.clone(), league:league(), team:team(), refresh,
-                    season:games_season(), query:games_query(), page:games_page(),
+                    season:current_season, query:games_query(), date:games_date(),
                     selected:selected_game(), onselect:move |next|selected_game.set(next),
-                    onpage:move |next|games_page.set(next),
+                    ondate:move |next|games_date.set(Some(next)),
                 } },
                 1..=4 => statistics,
                 5 => rsx! { Teams { key: "team-{team()}", team: team(), refresh, tab: team_tab, {statistics} } },

@@ -251,6 +251,10 @@ pub fn translate(source:&str,language:Language)->String {
         "選手・チームを検索…"=>"Search players or teams…", "表を検索"=>"Search table", "前へ"=>"Previous", "次へ"=>"Next",
 
         "シーズン"=>"Season", "全シーズン"=>"All seasons", "完了試合なし"=>"No completed games", "日付・チームを検索…"=>"Search date or team…", "試合を検索"=>"Search games",
+        "前の週"=>"Previous week",
+        "次の週"=>"Next week",
+        "試合はありません"=>"No games",
+        "試合月"=>"Game month",
         "試合を読み込み中…"=>"Loading games…", "条件に一致する完了試合はありません。"=>"No completed games match the filters.",
         "戻る"=>"Back", "← 一覧へ"=>"← Back to list", "詳細 →"=>"Details →", "試合詳細を読み込み中…"=>"Loading game details…", "スコアボード"=>"Scoreboard", "試合概要"=>"Summary", "一球速報"=>"Pitch by pitch",
         "計" => "T", "安" => "R", "失" => "E",

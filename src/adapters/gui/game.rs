@@ -1,3 +1,4 @@
+mod weekly;
 mod batting_box;
 mod pitch_sequence;
 mod lineup;
@@ -18,13 +19,13 @@ pub(super) fn Games(
     team:u16,
     season:u16,
     query:String,
-    page:usize,
+    date:Option<chrono::NaiveDate>,
     refresh:u32,
     selected:Option<u32>,
     onselect:EventHandler<Option<u32>>,
-    onpage:EventHandler<usize>,
+    ondate:EventHandler<chrono::NaiveDate>,
 )->Element {
-    // Season, search text and the current page live in the filter row so they can
+    // Season, search text and the selected week live in the filter row so they can
     // sit next to the League/Team selectors; manual refresh arrives via the key.
     let data=use_resource(use_reactive((&season,&league,&team,&catalog),move |(season,league,team,catalog)| {
         async move {blocking(move ||viewing::games(season,league,team,&catalog)).await}
@@ -33,23 +34,7 @@ pub(super) fn Games(
     rsx!{
         match data.read().as_ref() {
             None=>rsx!{p {class:"loading",{tr("試合を読み込み中…")}}},Some(Err(e))=>rsx!{ErrorPanel {message:e.clone()}},
-            Some(Ok(games))=>{
-                let q=query.to_lowercase();
-                let filtered:Vec<_>=games.iter().filter(|g|format!("{} {} {}",g.actual_date,g.away_team.name,g.home_team.name).to_lowercase().contains(&q)).collect();
-                let pages=filtered.len().div_ceil(50).max(1);let current=page.min(pages-1);
-                rsx!{
-                    if filtered.is_empty(){p {class:"empty",{tr("条件に一致する完了試合はありません。")}}}
-                    div {class:"game-list",for game in filtered.iter().skip(current*50).take(50) {
-                        button {id:format!("game-card-{}",game.id),class:"game-card",onclick:{let id=game.id;move |_|onselect.call(Some(id))},
-                            time {"{game.actual_date}"} strong {"{game.away_team.name}"}
-                            span {class:"score","{game.away_points} : {game.home_points}"}
-                            strong {class:"home","{game.home_team.name}"} span {class:"tag",{tr("詳細 →")}}
-                        }
-                    }}
-                    div {class:"pagination",button {disabled:current==0,onclick:move |_|onpage.call(current.saturating_sub(1)),{tr("前へ")}}
-                        span {"{current+1} / {pages}"} button {disabled:current+1>=pages,onclick:move |_|onpage.call((current+1).min(pages-1)),{tr("次へ")}}}
-                }
-            },
+            Some(Ok(games))=>weekly::results(games, &query, date, ondate, onselect),
         }
     }
 }
@@ -65,7 +50,7 @@ pub(super) fn GamePanel(id: u32, refresh: u32, onclose: EventHandler<()>) -> Ele
     let loaded = matches!(data.read().as_ref(), Some(Ok(_)));
     rsx!{
         div { class: "filters tabs game-detail-navigation",
-            button { id: "back-to-games", onclick: move |_| onclose.call(()), {tr("← 一覧へ")} }
+            button { id: format!("back-to-games"), onclick: move |_| onclose.call(()), {tr("← 一覧へ")} }
             if loaded {
                 for (index, label) in ["試合概要", "一球速報", "打撃成績", "投手成績"].into_iter().enumerate() {
                     button {

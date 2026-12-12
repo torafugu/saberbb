@@ -194,6 +194,10 @@ impl FromRow for GameHeader {
             game_type: row.get::<_, GameType>("game_type")?,
             away_points: row.get("away_points")?,
             home_points: row.get("home_points")?,
+            stadium_name: row.get("stadium_name")?,
+            winning_pitcher: row.get("winning_pitcher")?,
+            saving_pitcher: row.get("saving_pitcher")?,
+            losing_pitcher: row.get("losing_pitcher")?,
         };
 
         game_header.validate()?;

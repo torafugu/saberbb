@@ -66,7 +66,12 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     let mut h=Harness {dom:VirtualDom::new(super::App),ids:HashMap::new()};
     let edits=h.dom.rebuild_to_vec();h.apply(edits);h.settle().await;
     let first=h.ids.keys().filter(|k|k.starts_with("game-card-")).min().cloned().ok_or_else(||anyhow::anyhow!("test DB needs processed games: {}",h.html()))?;
+    let results = h.html();
+    anyhow::ensure!(results.matches(r#"class="result-day""#).count() == 7, "results must span Monday through Sunday");
     h.save(output,"games")?;
+    h.click(&first).await?;
+    h.click("back-to-games").await?;
+    anyhow::ensure!(h.html().contains(&first), "returning from a game lost its week");
     h.click(&first).await?;
     anyhow::ensure!(h.html().contains("試合概要"),"game selection did not open detail");
     h.click("game-tab-1").await?;

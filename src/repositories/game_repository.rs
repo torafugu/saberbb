@@ -481,28 +481,35 @@ impl ProcessedGameReader for SqlGameRepository {
 
     #[tracing::instrument(skip(self), fields(season = %season), err)]
     fn load_processed_game_headers(&self, season: u16) -> Result<Vec<GameHeader>, AppError> {
-        let query = "SELECT 
-                            g.id,
-                            g.actual_date,
-                            g.away_team_id, 
-                            t_away.name AS away_team_name,
-                            g.home_team_id, 
-                            t_home.name AS home_team_name,
-                            g.game_type,
-                            g.away_points,
-                            g.home_points
-                            FROM game g
-                            INNER JOIN game_season
-                                ON current_season = g.season
-                                AND current_round_seq >= round_seq
-					        LEFT JOIN 
-                		        team t_away ON g.away_team_id = t_away.id
-            		        LEFT JOIN 
-                		        team t_home ON g.home_team_id = t_home.id
-                            WHERE season = ?1 AND actual_date IS NOT NULL
-                            ORDER BY g.actual_date ASC, g.id ASC";
-        self.db_client
-            .query_rows::<GameHeader>(query, params![season])
+        // Older databases may have completed scores without decision records.
+        let has_decisions = self.db_client.query_row::<bool>(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='player_game_pitching_decision')",
+            params![],
+        )?;
+        let decisions = if has_decisions {
+            "player_game_pitching_decision"
+        } else {
+            "(SELECT NULL AS game_id, NULL AS pitcher_id, NULL AS decision WHERE 0)"
+        };
+        let query = format!(
+            "SELECT g.id, g.actual_date, g.away_team_id, away.name AS away_team_name,
+                    g.home_team_id, home.name AS home_team_name, g.game_type,
+                    g.away_points, g.home_points, stadium.name AS stadium_name,
+                    MAX(CASE d.decision WHEN 'Win' THEN p.last_name END) AS winning_pitcher,
+                    MAX(CASE d.decision WHEN 'Save' THEN p.last_name END) AS saving_pitcher,
+                    MAX(CASE d.decision WHEN 'Loss' THEN p.last_name END) AS losing_pitcher
+             FROM game g
+             LEFT JOIN team away ON away.id = g.away_team_id
+             LEFT JOIN team home ON home.id = g.home_team_id
+             LEFT JOIN stadium ON stadium.id = g.stadium_id
+             LEFT JOIN {decisions} d ON d.game_id = g.id AND d.decision IN ('Win','Save','Loss')
+             LEFT JOIN player_info p ON p.id = d.pitcher_id
+             WHERE g.season = ?1 AND g.actual_date IS NOT NULL
+               AND EXISTS (SELECT 1 FROM game_season s WHERE s.current_season > g.season
+                   OR (s.current_season = g.season AND s.current_round_seq >= g.round_seq))
+             GROUP BY g.id ORDER BY g.actual_date, g.id"
+        );
+        self.db_client.query_rows::<GameHeader>(&query, params![season])
     }
 }
 
@@ -1938,9 +1945,22 @@ mod tests {
         seed_game(&repo, 2, 2026, 1, 1, None);
         seed_game(&repo, 3, 2025, 1, 1, Some("2025-04-01"));
 
+        seed_players(&repo);
+        conn(&repo).execute_batch(include_str!("../../migrations/dml/stadium_sample.sql")).unwrap();
+        seed_player_game_pitching_decision(&repo, 1, 1, "Win");
+        seed_player_game_pitching_decision(&repo, 1, 2, "Save");
+        seed_player_game_pitching_decision(&repo, 1, 3, "Hold");
+        seed_player_game_pitching_decision(&repo, 1, 10, "Loss");
+        let previous = repo.load_processed_game_headers(2025).unwrap();
+        assert_eq!(previous.len(), 1);
+        assert!(previous[0].winning_pitcher.is_none());
         let games = repo.load_processed_game_headers(2026).unwrap();
 
         assert_eq!(games.len(), 1);
+        assert_eq!(games[0].stadium_name.as_deref(), Some("Stadium A"));
+        assert_eq!(games[0].winning_pitcher.as_deref(), Some("Last1"));
+        assert_eq!(games[0].saving_pitcher.as_deref(), Some("Last2"));
+        assert_eq!(games[0].losing_pitcher.as_deref(), Some("Last10"));
         assert_eq!(games[0].id, 1);
         assert_eq!(games[0].actual_date.to_string(), "2026-04-01");
         assert_eq!(games[0].away_team.id, 1);
