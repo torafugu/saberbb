@@ -1,3 +1,5 @@
+mod live;
+pub(super) use live::LiveGame;
 mod weekly;
 mod batting_box;
 mod pitch_sequence;
@@ -122,10 +124,19 @@ fn PitchingBox(game: SharedGame) -> Element {
 }
 
 #[component]
-fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
+fn Replay(game:SharedGame,cursor:Signal<GameCursor>)->Element {
     let id = game.0.id;
     let matchups = use_resource(move || async move { blocking(move || viewing::replay_matchups(id)).await });
-    let mut c=cursor.read().clone();
+    replay_body(game, cursor.read().clone(), Some(cursor), matchups.read().as_ref().map(Result::as_ref), None)
+}
+
+fn replay_body(
+    game: SharedGame,
+    mut c: GameCursor,
+    cursor: Option<Signal<GameCursor>>,
+    matchups: Option<Result<&viewing::ReplayMatchups, &String>>,
+    live: Option<&crate::application::management::live::Frame>,
+) -> Element {
     if !c.has_counts(){return rsx!{p {class:"empty",{tr("この試合の一球記録はありません。")}}};}
     let count=c.current_count();
     let mut positions:Vec<_>=game.0.innings.iter().flat_map(|i|i.counts.iter().map(move |c|(i.seq,i.tb,c.seq))).collect();
@@ -144,7 +155,7 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
     }
     let inning_columns = inning_starts.keys().copied().collect::<Vec<_>>();
     let seek = move |(inning, half, seq)| {
-        let mut cursor = cursor;
+        let Some(mut cursor) = cursor else { return };
         let mut cursor = cursor.write();
         cursor.inning_seq = inning;
         cursor.inning_tb = half;
@@ -165,12 +176,16 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
     let base_runners = runners_view.as_ref().map_or([None; 3], |play| {
         [play.runner_1st.as_ref(), play.runner_2nd.as_ref(), play.runner_3rd.as_ref()]
     });
+    let base_runners = live.map_or(base_runners, |frame| frame.runners.each_ref().map(Option::as_ref));
+    let lineup_seq = c.count_seq + u16::from(live.is_some());
+    let active = live.map_or_else(|| batting.map(|b| b.batter.id), |frame| frame.batter);
     let runners = base_runners.map(|runner| runner.is_some());
     let inning = crate::I18nManager::global().inning(c.inning_seq, c.inning_tb);
     let (sequence, matchup) = pitch_sequence::render(
-        &game.0, &c, matchups.read().as_ref().map(Result::as_ref),
+        &game.0, &c, matchups, live.is_some(),
     ).unzip();
     rsx!{
+        if let Some(mut cursor) = cursor {
         div {class:"replay-controls",
             button {id:format!("replay-prev"),disabled:current==0,onclick:move |_|cursor.write().prev(),{tr("前へ")}}
             input {r#type:"range","aria-label":tr("投球を選択"),min:"0",max:max.to_string(),value:current.to_string(),
@@ -184,17 +199,18 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
             }
             button {id:format!("replay-next"),disabled:current==max,onclick:move |_|cursor.write().next(),{tr("次へ")}}
         }
+        }
         DataTable {
             data: current_board,
             interactive: false,
             show_heading: false,
-            action_columns: inning_columns,
+            action_columns: if cursor.is_some() { inning_columns } else { vec![] },
             on_header_click: move |column| {
                 if let Some(&position) = inning_starts.get(&column) {
                     seek(position);
                 }
             },
-            action_cells: score_cells,
+            action_cells: if cursor.is_some() { score_cells } else { vec![] },
             on_cell_click: move |cell| {
                 if let Some(&position) = half_inning_starts.get(&cell) {
                     seek(position);
@@ -277,8 +293,8 @@ fn Replay(game:SharedGame,mut cursor:Signal<GameCursor>)->Element {
                 }
                 {matchup}
             }
-            {lineup::render(&game.0.away_team, &game.0.player_entries, c.count_seq, batting.map(|b| b.batter.id), false)}
-            {lineup::render(&game.0.home_team, &game.0.player_entries, c.count_seq, batting.map(|b| b.batter.id), true)}
+            {lineup::render(&game.0.away_team, &game.0.player_entries, lineup_seq, active, false)}
+            {lineup::render(&game.0.home_team, &game.0.player_entries, lineup_seq, active, true)}
         } }
     }
 }

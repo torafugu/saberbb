@@ -179,6 +179,15 @@ impl GamePitching {
         }
     }
 
+    pub(super) fn replace_runner(&mut self, old: i64, new: i64) {
+        if let Some(pitcher) = self.responsible.remove(&old) {
+            self.responsible.insert(new, pitcher);
+        }
+        if self.tainted.remove(&old) {
+            self.tainted.insert(new);
+        }
+    }
+
     /// Mark the runners who reached or advanced because of a fielding error, so
     /// their eventual runs are charged as unearned.
     pub(super) fn record_tainted(&mut self, runners: &[i64]) {

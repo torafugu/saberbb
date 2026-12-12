@@ -1,3 +1,5 @@
+pub(crate) mod live;
+use live::CountControl;
 use crate::domain::shared::batter_pitch_history::PitchAdaptationMode;
 use crate::domain::resolver::fielding_resolver::PlayType;
 use crate::domain::shared::pitcher_fatigue::PICKOFF_PITCH_EQUIVALENTS;
@@ -176,10 +178,22 @@ impl ScheduledGameSimulation {
     pub fn simulate(
         &self,
         repo: &impl GameScheduleReader,
+        schedule: GameSchedule,
+        rng: Box<dyn RandomProvider>,
+        pitch_budget: Option<u32>,
+        record_contact_states: bool,
+    ) -> Result<GameResult> {
+        self.simulate_controlled(repo, schedule, rng, pitch_budget, record_contact_states, None)
+    }
+
+    fn simulate_controlled(
+        &self,
+        repo: &impl GameScheduleReader,
         mut schedule: GameSchedule,
         rng: Box<dyn RandomProvider>,
         pitch_budget: Option<u32>,
         record_contact_states: bool,
+        control: Option<&mut dyn CountControl>,
     ) -> Result<GameResult> {
         let pregame = ReplayPregame {
             pitcher_loads: repo.load_pitcher_workload(&schedule)?,
@@ -200,7 +214,7 @@ impl ScheduledGameSimulation {
         }
         if !self.settings.player_injuries || matches!(schedule.game_type, GameType::Exhibition) {
             return self.simulate_prepared(
-                schedule, rng, pitch_budget, record_contact_states, &pregame,
+                schedule, rng, pitch_budget, record_contact_states, &pregame, control,
             );
         }
 
@@ -219,6 +233,7 @@ impl ScheduledGameSimulation {
             pitch_budget,
             record_contact_states,
             &pregame,
+            control,
         )?;
         result.injuries = sample_game_injuries(
             &result,
@@ -243,7 +258,7 @@ impl ScheduledGameSimulation {
         if self.settings.player_form {
             apply_player_form(&mut schedule, self.settings.scheduled_game_seed);
         }
-        self.simulate_prepared(schedule, rng, pitch_budget, record_contact_states, pregame)
+        self.simulate_prepared(schedule, rng, pitch_budget, record_contact_states, pregame, None)
     }
 
     fn simulate_prepared(
@@ -253,6 +268,7 @@ impl ScheduledGameSimulation {
         pitch_budget: Option<u32>,
         record_contact_states: bool,
         pregame: &ReplayPregame,
+        control: Option<&mut dyn CountControl>,
     ) -> Result<GameResult> {
         let settings = &self.settings;
         let mut lineup_source = schedule.clone();
@@ -298,6 +314,7 @@ impl ScheduledGameSimulation {
                 timing_reference,
                 settings.batter_pitch_adaptation,
                 self.bat_control_correction_retentions,
+                control,
             )
         };
         self.with_scheduled_environment(simulate)
@@ -360,15 +377,20 @@ pub struct GameService<R: GameRoundRepository> {
 
 impl<R: GameRoundRepository> GameService<R> {
     pub fn process_game_round(&mut self) -> Result<()> {
-        self.run_game_round(false)
+        self.run_game_round(false, None)
     }
 
     /// Run the same games while collecting detailed contact diagnostics.
     pub fn analyze_game_round(&mut self) -> Result<()> {
-        self.run_game_round(true)
+        self.run_game_round(true, None)
     }
 
-    fn run_game_round(&mut self, record_contact_states: bool) -> Result<()> {
+    #[cfg(feature = "gui")]
+    pub(crate) fn process_live_round(&mut self, id: u32, control: &mut dyn CountControl) -> Result<()> {
+        self.run_game_round(false, Some((id, control)))
+    }
+
+    fn run_game_round(&mut self, record_contact_states: bool, mut live: Option<(u32, &mut dyn CountControl)>) -> Result<()> {
         let simulation = ScheduledGameSimulation::new(self.repo.load_simulation_settings()?)?;
         let settings = simulation.settings();
         let master_seed = settings.scheduled_game_seed;
@@ -395,10 +417,27 @@ impl<R: GameRoundRepository> GameService<R> {
             "process_game_round() started"
         );
 
-        let game_schedules = self
+        let mut game_schedules = self
             .repo
             .load_game_schedules_to_process()
             .context(t!("error", "function" => "load_game_schedules_to_process"))?;
+
+        let mut complete_round = true;
+        if let Some((id, control)) = &live {
+            // A round normally spans a three-game series. Never auto-play the
+            // manager's next fixture or move the cursor beyond unfinished games.
+            let team = control.team_id();
+            let managed = |g: &GameSchedule| [g.away_team.id, g.home_team.id].contains(&team);
+            let selected = game_schedules.iter().find(|g| managed(g))
+                .filter(|g| g.id == *id)
+                .context("The selected game is no longer next for this team")?;
+            let date = selected.planned_date;
+            let total = game_schedules.len();
+            game_schedules.retain(|g| g.id == *id || (!managed(g) && g.planned_date <= date));
+            complete_round = total == game_schedules.len();
+            // Preserve earlier dates, but play the selected game first on its date.
+            game_schedules.sort_by_key(|g| (g.planned_date, g.id != *id));
+        }
 
         // Capture the opening roster even if the correction is enabled later in the season.
         let regular_seasons: BTreeSet<_> = game_schedules
@@ -426,12 +465,18 @@ impl<R: GameRoundRepository> GameService<R> {
                 Some(seed) => RealRng::from_seed(derived_seed(seed, game_schedule.id)),
                 None => RealRng::new(),
             };
-            let result = simulation.simulate(
+            let control = if live.as_ref().is_some_and(|(id, _)| *id == game_schedule.id) {
+                live.take().map(|(_, c)| c)
+            } else {
+                None
+            };
+            let result = simulation.simulate_controlled(
                 &self.repo,
                 game_schedule,
                 Box::new(rng),
                 None,
                 record_contact_states,
+                control,
             )?;
             if let Err(e) = self.repo.update_game_result(&result) {
                 eprintln!("{}:{}", t!("error", "function" => "save_game_result"), e);
@@ -439,7 +484,7 @@ impl<R: GameRoundRepository> GameService<R> {
             }
         }
 
-        if let Err(e) = self.repo.update_current_round_seq() {
+        if complete_round && let Err(e) = self.repo.update_current_round_seq() {
             eprintln!("{}:{}", t!("error", "function" => "updated_game_result"), e);
             return Err(e.into());
         }
@@ -464,6 +509,7 @@ pub fn simulate_game(
         None,
         None,
         false,
+        None,
     )
 }
 
@@ -551,6 +597,7 @@ pub fn simulate_game_with_pregame(
         None,
         settings.batter_pitch_adaptation,
         settings.bat_control_correction_retentions()?,
+        None,
     )
 }
 
@@ -576,6 +623,7 @@ fn simulate_staffed_game(
     batting_timing_or_reference: Option<(SeasonBattingReference, [bool; 2])>,
     batter_pitch_adaptation: PitchAdaptationMode,
     bat_control_correction_retentions: [f64; 2],
+    control: Option<&mut dyn CountControl>,
 ) -> Result<GameResult> {
     let weights = PitcherAttributeWeights::default();
     let staff = |team| {
@@ -646,6 +694,7 @@ fn simulate_staffed_game(
                     })
                 }),
                 execution_fatigue,
+                control.map(|c| (c, &schedule)),
             )
         },
     )
@@ -672,6 +721,7 @@ fn play_game(
     staffs: Option<[PitchingStaff<'_>; 2]>,
     mut position_players: Option<[PositionPlayers<'_>; 2]>,
     execution_fatigue: bool,
+    mut live: Option<(&mut dyn CountControl, &GameSchedule)>,
 ) -> Result<GameResult> {
     state.record_contact_states = record_contact_states;
     state.batting_strategy_settings = settings;
@@ -681,7 +731,10 @@ fn play_game(
         info!("new inning started");
         state.advance_half_inning()?;
         let home_defending = state.inning_tb == TB::Top;
-        if let Some(players) = &mut position_players {
+        let manual_defense = live.as_ref().is_some_and(|(c, schedule)| {
+            c.team_id() == if home_defending { schedule.home_team.id } else { schedule.away_team.id }
+        });
+        if !manual_defense && let Some(players) = &mut position_players {
             let defense = &mut players[usize::from(home_defending)];
             if let Some(pinch_hit) = defense.pending.take() {
                 state.change_position_player(
@@ -710,7 +763,7 @@ fn play_game(
                 anyhow::ensure!(state.away_total_point <= 240 && state.home_total_point <= 240, "diagnostic score limit reached");
             }
 
-            if let Some(staffs) = &staffs
+            if !manual_defense && let Some(staffs) = &staffs
                 && state.inning_state.active_batter.is_none()
             {
                 let staff = &staffs[usize::from(state.inning_tb == TB::Top)];
@@ -719,7 +772,7 @@ fn play_game(
                     state.change_pitcher(replacement)?;
                 }
             }
-            if let Some(players) = &mut position_players
+            if (live.is_none() || manual_defense) && let Some(players) = &mut position_players
                 && state.inning_state.active_batter.is_none()
             {
                 manage_pinch_hit(
@@ -727,6 +780,9 @@ fn play_game(
                     &mut players[usize::from(!home_defending)],
                     !home_defending,
                 )?;
+            }
+            if let Some((control, schedule)) = &mut live {
+                control.before_count(&mut state, schedule)?;
             }
             let seq = state.count_seq;
             if execution_fatigue && let Some(staffs) = &staffs {
@@ -1839,6 +1895,37 @@ mod tests {
             let counts: HashSet<_> = game.innings.iter().flat_map(|i| &i.counts).map(|c| c.seq).collect();
             assert!(keys.iter().all(|(seq,_)|counts.contains(seq)),"candidate without count: seed={seed}");
         }
+    }
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn live_game_preserves_later_dates_in_the_same_series() -> Result<()> {
+        struct Control(u32);
+        impl CountControl for Control {
+            fn team_id(&self) -> u16 { 1 }
+            fn before_count(&mut self, state: &mut GameState, game: &GameSchedule) -> Result<()> {
+                assert_eq!(game.id, 1);
+                self.0 += 1;
+                assert_eq!(self.0, u32::from(state.count_seq));
+                Ok(())
+            }
+        }
+        let mut first = schedule(1);
+        first.stadium.is_dome = true;
+        let mut other = first.clone();
+        other.id = 3;
+        other.away_team.id = 3;
+        other.home_team.id = 4;
+        let mut service = GameService { repo: RecordingRepo::new(vec![first, other, schedule(2)]) };
+        let mut control = Control(0);
+        assert!(service.process_live_round(2, &mut control).is_err());
+        assert_eq!(service.repo.save_calls, 0);
+        service.process_live_round(1, &mut control)?;
+        assert_eq!(service.repo.update_calls, 0);
+        let saved = &service.repo.saved_results;
+        assert_eq!(saved.iter().map(|g| g.id).collect::<Vec<_>>(), [1, 3]);
+        assert_eq!(control.0 as usize, saved[0].innings.iter().map(|i| i.counts.len()).sum::<usize>());
+        Ok(())
     }
 
     #[test]

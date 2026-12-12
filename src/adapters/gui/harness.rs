@@ -22,6 +22,7 @@ impl Harness {
             if tokio::time::timeout(std::time::Duration::from_millis(100),self.dom.wait_for_work()).await.is_err(){
                 let html = self.html();
                 if html.contains("class=\"loading\"")
+                    || html.contains("id=\"live-waiting\"")
                     || html.contains("class=\"job-banner\"")
                     || html.contains("id=\"mode-saving\"")
                     || html.contains("id=\"lab-running\"")
@@ -477,9 +478,9 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     h.click("nav-9").await?;
     let html = h.html();
     anyhow::ensure!(
-        html.contains("<h1>Process games</h1>") && !html.contains("id=\"league-filter\"")
+        html.contains("<h1>Game progress</h1>") && html.contains("No upcoming games") && !html.contains("id=\"league-filter\"")
             && !html.contains("id=\"refresh\"") && !html.contains("id=\"management-process\""),
-        "manager game progress must open a blank view",
+        "manager game progress must show the empty schedule",
     );
     h.click("nav-6").await?;
     h.click("refresh").await?;
@@ -892,5 +893,107 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     }
     h.save(output, "management-leagues")?;
     println!("GUI management checks passed: validation, languages, error recovery, manager-only and player generation, delete players, scheduling, delete games, schedule processing, processing, diagnostics, duplicate suppression, navigation survival, automatic refresh and statistics.");
+    Ok(())
+}
+
+/// Mutating check for an isolated database with rosters and a fresh schedule.
+pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
+    use crate::application::management::live::{self, Command, Finish};
+    use crate::repositories::{db::DbClient, game_mode};
+    use std::time::Duration;
+    let db = DbClient::new()?;
+    let conn = db.get_conn()?;
+    anyhow::ensure!(!conn.query_row("SELECT EXISTS(SELECT 1 FROM game WHERE actual_date IS NOT NULL)", [], |r| r.get::<_,bool>(0))?,
+        "live harness requires a fresh test schedule");
+    let (game, team): (u32,u16) = conn.query_row(
+        "SELECT id,home_team_id FROM game ORDER BY season,round_seq,planned_date,seq,id LIMIT 1", [],
+        |r| Ok((r.get(0)?,r.get(1)?)))?;
+    conn.execute("UPDATE game SET weather='Sunny' WHERE id=?1", [game])?;
+    drop(conn);
+    game_mode::save(Some(team))?;
+    let fixture = live::next_game(team)?.unwrap();
+    anyhow::ensure!(fixture.id == game);
+    std::fs::create_dir_all(output)?;
+    dioxus::html::set_event_converter(Box::new(SerializedHtmlEventConverter));
+    let mut h = Harness { dom: VirtualDom::new(super::App), ids: HashMap::new() };
+    let edits = h.dom.rebuild_to_vec();
+    h.apply(edits);
+    h.settle().await;
+    h.click("nav-9").await?;
+    h.save(output,"live-schedule")?;
+    h.click("live-play").await?;
+    h.save(output,"live-first")?;
+    anyhow::ensure!(h.html().contains("data-count=\"1\"") && !h.html().contains("id=\"replay-next\""), "no first pitch");
+    tokio::time::sleep(Duration::from_millis(3100)).await;
+    h.settle().await;
+    h.click("live-pause").await?;
+    h.save(output,"live-paused")?;
+    anyhow::ensure!(h.html().contains("data-count=\"2\""));
+    let option = |html:String, id:&str| -> anyhow::Result<String> {
+        let (_,rest) = html.split_once(&format!("id=\"{id}\"")).ok_or_else(||anyhow::anyhow!("missing {id}"))?;
+        let options = rest.split("</select>").next().unwrap();
+        Ok(options.split("<option value=\"").skip(1).filter_map(|s|s.split('"').next())
+            .find(|s|!s.is_empty()).ok_or_else(||anyhow::anyhow!("no options for {id}"))?.to_owned())
+    };
+    let out = option(h.html(),"live-out")?;
+    h.input("live-out","change",&out).await?;
+    let id = option(h.html(),"live-in")?;
+    h.input("live-in","change",&id).await?;
+    h.save(output,"live-substitution")?;
+    h.click("live-replace").await?;
+    tokio::time::sleep(Duration::from_millis(3100)).await;
+    h.settle().await;
+    anyhow::ensure!(h.html().contains("data-count=\"2\""));
+    h.click("live-play").await?;
+    anyhow::ensure!(h.html().contains("data-count=\"3\""));
+    h.click("live-pause").await?;
+    h.click("live-exit").await?;
+    h.click("live-discard").await?;
+    anyhow::ensure!(live::next_game(team)? == Some(fixture.clone()));
+    // Exercise the same worker on a short clock and reload the saved game.
+    use crate::domain::game_service::live::personnel::Role;
+    use rusqlite::OptionalExtension;
+    let next_id:Option<u32> = db.get_conn()?.query_row(
+        "SELECT id FROM game WHERE id<>?1 AND ?2 IN (home_team_id,away_team_id)
+         AND weather IS NOT 'Rain' ORDER BY season,round_seq,planned_date,seq,id LIMIT 1",
+        [game as i64,team as i64],|r|r.get(0)).optional()?;
+    let (tx,rx) = std::sync::mpsc::channel();
+    let (updates,mut frames) = tokio::sync::mpsc::unbounded_channel();
+    tx.send(Command::Pause)?;
+    let worker = tokio::task::spawn_blocking(move || live::play(fixture,rx,updates,Duration::from_millis(5)));
+    let mut replacements = HashMap::new();
+    while let Some(frame) = frames.recv().await {
+        if !frame.paused { continue; }
+        anyhow::ensure!(frame.notice.is_none(), "substitution failed: {:?}",frame.notice);
+        let mut requests = Vec::new();
+        for choice in &frame.choices {
+            let pos = match choice.role {
+                Role::Defense(pos) => pos,
+                Role::Runner(_) => Position::PR,
+                Role::Hitter => Position::PH,
+            };
+            if (matches!(pos, Position::P | Position::PH | Position::PR)
+                || !replacements.keys().any(|p| !matches!(p, Position::P | Position::PH | Position::PR)))
+                && !replacements.contains_key(&pos)
+            {
+                requests.push((pos,choice.outgoing.id,choice.incoming.id));
+            }
+        }
+        if let Some((pos,out,id))=requests.first().copied() {
+            replacements.insert(pos,id);
+            tx.send(Command::Replace(out,id))?;
+        } else {
+            tx.send(Command::Resume)?;
+            if replacements.len()<4 {tx.send(Command::Pause)?;}
+        }
+    }
+    let Finish::Played(last) = worker.await?? else {anyhow::bail!("game not saved")};
+    anyhow::ensure!(last.game.player_pitchings.iter().any(|p|Some(&p.pitcher_id)==replacements.get(&Position::P)));
+    for (pos,id) in &replacements {
+        anyhow::ensure!(last.game.player_entries.iter().any(|e|e.player.id==*id && e.position==*pos));
+    }
+    println!("Saved live substitutions: {replacements:?}");
+    anyhow::ensure!(live::next_game(team)?.map(|next| next.id) == next_id, "skipped a managed fixture");
+    println!("Live game checks passed for game {game}");
     Ok(())
 }

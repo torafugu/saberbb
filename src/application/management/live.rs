@@ -1,0 +1,232 @@
+//! Run one real scheduled game on a worker. No SQLite connection or transaction
+//! is held while waiting for the manager.
+use super::{GameService, app_context, prepare_next_round};
+use crate::application::viewing;
+use crate::domain::{
+    game_service::live::{
+        CountControl,
+        personnel::{Bench, OptionForSlot},
+    },
+    shared::{
+        game::{GameDetail, GameSchedule, TB},
+        game_state::GameState,
+        player::PlayerInfo,
+    },
+};
+use crate::repositories::{db::DbClient, game_mode, stat_cache, weather};
+use anyhow::{Context, Result, ensure};
+use chrono::NaiveDate;
+use rusqlite::OptionalExtension;
+use std::{
+    sync::{
+        Arc,
+        mpsc::{Receiver, RecvTimeoutError},
+    },
+    time::Duration,
+};
+use tokio::sync::mpsc::UnboundedSender;
+
+mod projection;
+use projection::Pregame;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fixture {
+    pub id: u32,
+    pub team: u16,
+    pub date: NaiveDate,
+    pub away: String,
+    pub home: String,
+    pub park: String,
+    season: u16,
+    round: u16,
+}
+
+pub fn next_game(team: u16) -> Result<Option<Fixture>> {
+    let db = DbClient::new()?;
+    let conn = db.get_conn()?;
+    let column = weather::column(&conn)?;
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT g.id,g.planned_date,a.name,h.name,s.name,g.season,g.round_seq
+         FROM game g JOIN team a ON a.id=g.away_team_id JOIN team h ON h.id=g.home_team_id
+         JOIN stadium s ON s.id=g.stadium_id
+         WHERE g.actual_date IS NULL AND {column} IS NOT 'Rain' AND ?1 IN (a.id,h.id)
+         ORDER BY g.season,g.round_seq,g.planned_date,g.seq,g.id LIMIT 1"
+            ),
+            [team],
+            |r| {
+                Ok(Fixture {
+                    team,
+                    id: r.get(0)?,
+                    date: r.get(1)?,
+                    away: r.get(2)?,
+                    home: r.get(3)?,
+                    park: r.get(4)?,
+                    season: r.get(5)?,
+                    round: r.get(6)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+pub enum Command {
+    Pause,
+    Resume,
+    Replace(i64, i64),
+    Discard,
+}
+
+pub struct Frame {
+    pub game: Arc<GameDetail>,
+    pub stats: stat_cache::ReplayMatchups,
+    pub paused: bool,
+    pub choices: Vec<OptionForSlot>,
+    pub next: (u8, TB),
+    pub batter: Option<i64>,
+    pub runners: [Option<PlayerInfo>; 3],
+    pub notice: Option<String>,
+}
+
+pub enum Finish {
+    Played(Frame),
+    Rain,
+    Discarded,
+}
+
+struct Session {
+    team: u16,
+    bench: Bench,
+    commands: Receiver<Command>,
+    frames: UnboundedSender<Frame>,
+    prior: Pregame,
+    started: bool,
+    discarded: bool,
+    interval: Duration,
+}
+
+impl CountControl for Session {
+    fn team_id(&self) -> u16 {
+        self.team
+    }
+    fn before_count(&mut self, state: &mut GameState, game: &GameSchedule) -> Result<()> {
+        let home = self.team == game.home_team.id;
+        let team = if home {
+            &game.home_team
+        } else {
+            &game.away_team
+        };
+        self.bench.prepare_defense(state, team, home)?;
+        // The first press delivers the opening pitch immediately.
+        if !self.started {
+            self.started = true;
+            return Ok(());
+        }
+        let mut paused = false;
+        let mut notice = None;
+        loop {
+            let choices = if paused {
+                self.bench.choices(state, team, home)
+            } else {
+                vec![]
+            };
+            let frame = self
+                .prior
+                .frame(game, state, paused, choices, notice.take())?;
+            self.frames
+                .send(frame)
+                .map_err(|_| anyhow::anyhow!("Live screen closed"))?;
+            let command = if paused {
+                self.commands.recv().context("Live screen closed")?
+            } else {
+                match self.commands.recv_timeout(self.interval) {
+                    Ok(c) => c,
+                    Err(RecvTimeoutError::Timeout) => return Ok(()),
+                    Err(e) => return Err(e.into()),
+                }
+            };
+            match command {
+                Command::Pause => paused = true,
+                Command::Resume if paused => return Ok(()),
+                Command::Replace(out, id) if paused => {
+                    if let Err(e) = self.bench.substitute(state, team, home, out, id) {
+                        notice = Some(e.to_string());
+                    }
+                }
+                Command::Discard if paused => {
+                    self.discarded = true;
+                    anyhow::bail!("Game discarded before saving");
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+pub fn play(
+    fixture: Fixture,
+    commands: Receiver<Command>,
+    frames: UnboundedSender<Frame>,
+    interval: Duration,
+) -> Result<Finish> {
+    ensure!(
+        game_mode::load()? == Some(fixture.team)
+            && next_game(fixture.team)?.as_ref() == Some(&fixture),
+        "The managed team or schedule changed. Reload the game."
+    );
+    let db = DbClient::new()?;
+    let mut service = GameService {
+        repo: app_context().game_repository.clone(),
+    };
+    loop {
+        let mut conn = db.get_conn()?;
+        prepare_next_round(&mut conn)?;
+        let cursor: (u16, u16) = conn.query_row(
+            "SELECT current_season,current_round_seq FROM game_season",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        drop(conn);
+        if cursor == (fixture.season, fixture.round) {
+            break;
+        }
+        ensure!(
+            cursor < (fixture.season, fixture.round),
+            "Schedule changed before first pitch"
+        );
+        // On a bye, let the rest of the league catch up in normal calendar order.
+        service.process_game_round()?;
+    }
+    stat_cache::ensure_ready(&db)?;
+    let mut session = Session {
+        team: fixture.team,
+        bench: Bench::default(),
+        commands,
+        frames,
+        prior: Pregame::load(&db, fixture.id)?,
+        started: false,
+        discarded: false,
+        interval,
+    };
+    let result = service.process_live_round(fixture.id, &mut session);
+    if session.discarded {
+        return Ok(Finish::Discarded);
+    }
+    result?;
+    if !session.started {
+        return Ok(Finish::Rain);
+    }
+    let game = Arc::new(viewing::game(fixture.id)?);
+    let stats = viewing::replay_matchups(fixture.id)?;
+    Ok(Finish::Played(Frame {
+        game,
+        stats,
+        paused: false,
+        choices: vec![],
+        next: (0, TB::Top),
+        batter: None,
+        runners: [None, None, None],
+        notice: None,
+    }))
+}

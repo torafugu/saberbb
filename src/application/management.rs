@@ -10,6 +10,8 @@ use crate::repositories::manager_repository::SqlManagerRepository;
 use crate::I18nManager;
 
 mod leagues;
+#[cfg(feature = "gui")]
+pub(crate) mod live;
 pub use leagues::{create_leagues, league_teams, team_limit};
 
 #[derive(Clone, Debug)]

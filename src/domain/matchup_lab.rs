@@ -201,7 +201,7 @@ fn matchup_schedule(pitcher: &Player, batter: &Player) -> Result<GameSchedule> {
                 Position::LF | Position::CF | Position::RF => {
                     defense.outfielder = Some(standard_fielder(FielderType::Outfielder))
                 }
-                Position::DH | Position::PH => {}
+                Position::DH | Position::PH | Position::PR => {}
             }
             team.players.push(player);
         }

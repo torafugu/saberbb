@@ -1,0 +1,313 @@
+//! The scheduled engine calls this boundary once, before each count, including pickoffs.
+use crate::domain::shared::{game::GameSchedule, game_state::GameState};
+use anyhow::Result;
+
+pub(crate) trait CountControl {
+    fn team_id(&self) -> u16;
+    fn before_count(&mut self, state: &mut GameState, game: &GameSchedule) -> Result<()>;
+}
+
+#[cfg(feature = "gui")]
+pub(crate) mod personnel {
+    use super::*;
+    use crate::domain::shared::{
+        game::TB,
+        player::{Player, PlayerInfo, Position},
+        team::Team,
+    };
+    use anyhow::{Context, ensure};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Role {
+        Hitter,
+        Runner(usize),
+        Defense(Position),
+    }
+
+    #[derive(Clone)]
+    pub struct OptionForSlot {
+        pub role: Role,
+        pub outgoing: PlayerInfo,
+        pub incoming: PlayerInfo,
+        pub position: Position,
+        pub primary: Position,
+        pub cover: Option<PlayerInfo>,
+    }
+
+    #[derive(Default)]
+    pub struct Bench {
+        // An out-of-position pinch player needs a fresh defender at the next change of sides.
+        covers: Vec<(i64, i64, Position)>,
+    }
+
+    fn player(team: &Team, id: i64) -> Result<&Player> {
+        team.players
+            .iter()
+            .find(|p| p.info.id == id)
+            .context("Unknown player")
+    }
+
+    fn eligible(p: &Player, pos: Position) -> bool {
+        if pos == Position::P {
+            return p.defense_skills.position == pos && p.pitcher().is_ok() && p.fielder().is_ok();
+        }
+        p.defense_skills.position != Position::P
+            && p.batter().is_ok()
+            && (pos == Position::DH
+                || (p.defense_skills.position == pos
+                    && p.fielder().is_ok()
+                    && (pos != Position::C || p.catcher().is_ok())))
+    }
+
+    impl Bench {
+        pub fn prepare_defense(
+            &mut self,
+            state: &mut GameState,
+            team: &Team,
+            home: bool,
+        ) -> Result<()> {
+            if (state.inning_tb == TB::Top) == home {
+                for (out, id, pos) in self.covers.drain(..) {
+                    let defender = player(team, id)?;
+                    if out == id {
+                        // Staying in the game at a new position is not a re-entry.
+                        let lineup = if home {
+                            &mut state.home_lineup
+                        } else {
+                            &mut state.away_lineup
+                        };
+                        let order = lineup.replace_position_player(out, defender, pos)?;
+                        state.game_result.record_lineup_change(
+                            out,
+                            id,
+                            pos,
+                            order,
+                            state.count_seq,
+                        );
+                    } else {
+                        state.change_position_player(home, out, defender, pos)?;
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        pub fn choices(&self, state: &GameState, team: &Team, home: bool) -> Vec<OptionForSlot> {
+            let lineup = if home {
+                &state.home_lineup
+            } else {
+                &state.away_lineup
+            };
+            let defense = (state.inning_tb == TB::Top) == home;
+            let inning = &state.inning_state;
+            let batter = inning
+                .active_batter
+                .as_ref()
+                .map(|b| b.id)
+                .or_else(|| lineup.next_position_player().map(|p| p.id));
+            let r = &inning.runners;
+            let runners = [r.runner_1st, r.runner_2nd, r.runner_3rd];
+            let entries = &state.game_result.player_entries;
+            let unused: Vec<_> = team
+                .players
+                .iter()
+                .filter(|p| {
+                    !entries.iter().any(|e| e.player_id == p.info.id)
+                        && !self.covers.iter().any(|&(_, id, _)| id == p.info.id)
+                })
+                .collect();
+            let mut options = Vec::new();
+            for slot in &lineup.players {
+                // Don't create zero-length appearances by replacing a just-entered player.
+                if entries
+                    .iter()
+                    .any(|e| e.player_id == slot.id && e.start_count_seq == state.count_seq)
+                {
+                    continue;
+                }
+                let role = if defense {
+                    let Some(pos) = slot.fielding_position else {
+                        continue;
+                    };
+                    Role::Defense(pos)
+                } else if Some(slot.id) == batter {
+                    Role::Hitter
+                } else if let Some(i) = runners
+                    .iter()
+                    .position(|r| r.is_some_and(|r| r.id == slot.id))
+                {
+                    Role::Runner(i)
+                } else {
+                    continue;
+                };
+                let Ok(out) = player(team, slot.id) else {
+                    continue;
+                };
+                let reserved = self.covers.iter().find(|&&(id, _, _)| id == slot.id);
+                let pos = reserved
+                    .map(|c| c.2)
+                    .or(slot.fielding_position)
+                    .unwrap_or(Position::DH);
+                for p in &unused {
+                    let cover = if eligible(p, pos) {
+                        None
+                    } else if !defense && eligible(p, Position::DH) {
+                        let Some(cover) = reserved
+                            .filter(|c| c.1 != slot.id)
+                            .and_then(|c| player(team, c.1).ok())
+                            .or_else(|| unused.iter().copied().find(|q| eligible(q, pos)))
+                        else {
+                            continue;
+                        };
+                        Some(cover.info.clone())
+                    } else {
+                        continue;
+                    };
+                    options.push(OptionForSlot {
+                        role,
+                        position: pos,
+                        primary: p.defense_skills.position,
+                        outgoing: out.info.clone(),
+                        incoming: p.info.clone(),
+                        cover,
+                    });
+                }
+            }
+            options
+        }
+
+        pub fn substitute(
+            &mut self,
+            state: &mut GameState,
+            team: &Team,
+            home: bool,
+            out: i64,
+            id: i64,
+        ) -> Result<()> {
+            let choice = self
+                .choices(state, team, home)
+                .into_iter()
+                .find(|c| c.outgoing.id == out && c.incoming.id == id)
+                .context("This substitution is no longer available")?;
+            let replacement = player(team, id)?;
+            if choice.role == Role::Defense(Position::P) {
+                state.change_pitcher(replacement)?;
+                return Ok(());
+            }
+            let role = match choice.role {
+                Role::Runner(_) => Position::PR,
+                Role::Hitter => Position::PH,
+                Role::Defense(pos) => pos,
+            };
+            state.change_position_player(home, out, replacement, role)?;
+            self.covers.retain(|c| c.0 != out);
+            if !matches!(choice.role, Role::Defense(_)) {
+                self.covers
+                    .push((id, choice.cover.map_or(id, |p| p.id), choice.position));
+            }
+            let lineup = if home {
+                &state.home_lineup
+            } else {
+                &state.away_lineup
+            };
+            let active = lineup
+                .players
+                .iter()
+                .find(|p| p.id == id)
+                .context("Missing new player")?;
+            let inning = &mut state.inning_state;
+            match choice.role {
+                Role::Hitter if inning.active_batter.is_some() => {
+                    inning.active_batter = active.active_batter();
+                    inning.runners.batter_runner = Some(active.runner());
+                    inning.previous_pitch_call = None;
+                }
+                Role::Runner(i) => {
+                    let r = &mut inning.runners;
+                    let bases = [&mut r.runner_1st, &mut r.runner_2nd, &mut r.runner_3rd];
+                    ensure!(bases[i].is_some_and(|runner| runner.id == out));
+                    *bases[i] = Some(active.runner());
+                    r.pickoff_pressure[i] = None;
+                }
+                Role::Defense(Position::C) => inning.previous_pitch_call = None,
+                _ => {}
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(all(test, feature = "gui"))]
+mod tests {
+    use super::personnel::{Bench, Role};
+    use crate::domain::{
+        shared::player::Position,
+        test_support::{game_schedule, game_state, player},
+    };
+
+    #[test]
+    fn swaps_change_the_actual_batter_runner_pitcher_and_defense() -> anyhow::Result<()> {
+        let mut s = game_state();
+        s.advance_half_inning()?;
+        let mut game = game_schedule();
+        let mut bench = Bench::default();
+        for (i, pos) in Position::ALL.into_iter().enumerate() {
+            game.away_team
+                .players
+                .push(player(300 + i as i64, pos, None));
+            game.home_team
+                .players
+                .push(player(400 + i as i64, pos, None));
+        }
+        let bat = s.current_batter()?;
+        s.inning_state.active_batter = Some(bat.clone());
+        s.inning_state.strike = 1;
+        s.count_seq = 2;
+        let runner = s.away_lineup.batters()[1].runner();
+        s.inning_state.runners.runner_1st = Some(runner);
+        let away = &game.away_team;
+        let home = &game.home_team;
+        let options = bench.choices(&s, away, false);
+        assert!(options.iter().all(|c| !matches!(c.role, Role::Defense(_))));
+        let hit = options
+            .iter()
+            .find(|c| c.role == Role::Hitter && c.cover.is_some() && c.incoming.id == 309)
+            .unwrap();
+        let cover = hit.cover.as_ref().unwrap().id;
+        bench.substitute(&mut s, away, false, bat.id, hit.incoming.id)?;
+        assert_eq!(s.inning_state.active_batter.as_ref().unwrap().id, 309);
+        assert_eq!(s.inning_state.strike, 1);
+        assert_eq!(
+            s.game_result.player_entries.last().unwrap().position,
+            Position::PH
+        );
+        let run = bench
+            .choices(&s, away, false)
+            .into_iter()
+            .find(|c| c.role == Role::Runner(0) && c.cover.is_none())
+            .unwrap();
+        bench.substitute(&mut s, away, false, runner.id, run.incoming.id)?;
+        assert_eq!(
+            s.inning_state.runners.runner_1st.unwrap().id,
+            run.incoming.id
+        );
+        assert_eq!(
+            s.game_result.player_entries.last().unwrap().position,
+            Position::PR
+        );
+        let starter = s.current_pitcher()?.id;
+        let catcher = s.current_catcher()?.id;
+        assert!(bench.substitute(&mut s, home, true, catcher, 400).is_err());
+        bench.substitute(&mut s, home, true, starter, 400)?;
+        bench.substitute(&mut s, home, true, catcher, 401)?;
+        assert_eq!(s.current_pitcher()?.id, 400);
+        assert_eq!(s.current_catcher()?.id, 401);
+        s.count_seq += 1;
+        assert!(bench.substitute(&mut s, home, true, 400, starter).is_err());
+        s.advance_half_inning()?;
+        bench.prepare_defense(&mut s, away, false)?;
+        assert!(s.away_lineup.players.iter().any(|p| p.id == cover));
+        assert_eq!(s.away_lineup.fielders().len(), 9);
+        Ok(())
+    }
+}

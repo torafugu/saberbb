@@ -10,6 +10,8 @@ use std::sync::Mutex;
 // Serialize cold backfills across repositories so switching tabs cannot start
 // another writer that times out while the first backfill is still running.
 static CACHE_BUILD: Mutex<()> = Mutex::new(());
+#[cfg(feature = "gui")]
+pub(crate) use batting_stat_cache::{ReplayFigures, ScoredAppearance};
 const CACHE_VERSION: u32 = 14;
 
 pub fn ensure_schema(conn:&Connection)->Result<()> {
@@ -157,6 +159,23 @@ mod tests {
             INSERT INTO count(game_id,seq,inning_seq,inning_tb,point) VALUES(1,1,1,'Top',1),(1,2,1,'Top',0),(2,1,1,'Top',2);
             INSERT INTO player_game_pitching_decision VALUES(1,10,'Win');").unwrap();
     }
+    #[test]
+    fn pinch_runner_scores_and_inherits_the_original_pitcher() {
+        let conn = fixture();
+        conn.execute_batch("ALTER TABLE player_game_entry ADD COLUMN batting_order INTEGER;
+            INSERT INTO player_info VALUES(1,1),(2,1),(3,1),(10,2),(11,2);
+            INSERT INTO player_game_entry VALUES(1,1,'DH',1,1,1),(1,2,'PR',2,2,1);
+            UPDATE count SET point=CASE seq WHEN 1 THEN 0 ELSE 2 END WHERE game_id=1;
+            INSERT INTO player_game_running(game_id,count_seq,seq,event,runner_1st_id) VALUES(1,1,1,'GrounderPlay',1);
+            UPDATE player_game_pitching SET pitcher_id=11 WHERE game_id=1 AND count_seq=2;
+            UPDATE player_game_batting SET batter_id=3,pitcher_id=11,result='HomeRun' WHERE game_id=1 AND count_seq=2;").unwrap();
+        refresh_game(&conn, 1).unwrap();
+        for (table, player, runs) in [("batting",1,0),("batting",2,1),("pitching",10,1),("pitching",11,1)] {
+            let sql = format!("SELECT runs FROM game_{table}_stat_cache WHERE game_id=1 AND player_id=?1");
+            assert_eq!(conn.query_row(&sql, [player], |r| r.get::<_,i32>(0)).unwrap(), runs);
+        }
+    }
+
     #[test]
     fn matchup_replay_counts_only_earlier_games_and_plays() {
         let conn = fixture();
