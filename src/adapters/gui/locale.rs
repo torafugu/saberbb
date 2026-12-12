@@ -54,6 +54,13 @@ pub fn tr(source:&str)->String { translate(source,language()) }
 pub fn translate(source:&str,language:Language)->String {
     if language==Language::Japanese{return source.into();}
     let translated=match source {
+        "基準日"=>"As of", "身長"=>"Height", "体重"=>"Weight", "投"=>"Bats", "打"=>"Throws",
+        "右"=>"R", "左"=>"L", "調子"=>"Form", "怪我"=>"Injury", "備考"=>"Notes",
+        "普通 → 好調"=>"Neutral → Hot", "好調 → 普通"=>"Hot → Neutral",
+        "普通 → 不調"=>"Neutral → Cold", "不調 → 普通"=>"Cold → Neutral",
+        "肩"=>"Shoulder", "肘"=>"Elbow", "手首・手"=>"Wrist/hand", "背中・腰"=>"Back",
+        "膝"=>"Knee", "ハムストリング"=>"Hamstring", "足首・足"=>"Ankle/foot",
+        "軽症"=>"Mild", "中等症"=>"Moderate", "重症"=>"Severe", "回復予定"=>"Expected recovery",
         "表"=>"Top", "裏"=>"Bottom", "件"=>"rows", "一塁"=>"First base", "二塁"=>"Second base", "三塁"=>"Third base", "監督"=>"Manager",
         "試合結果"=>"Games", "順位表"=>"Standings", "打撃成績"=>"Batting", "投手成績"=>"Pitching",
         "守備成績"=>"Fielding", "全守備位置"=>"All fielding positions", "守備成績を読み込み中…"=>"Loading fielding statistics…",

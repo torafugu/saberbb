@@ -52,6 +52,37 @@ pub fn games(season: u16, league: u16, team: u16, catalog: &Catalog) -> Result<V
 }
 pub fn game(id: u32) -> Result<GameDetail> { Ok(app_context().game_repository.load_game_detail(id)?) }
 pub fn players(team: u16) -> Result<Vec<Player>> { Ok(app_context().game_repository.load_team_players(team)?) }
+pub struct RosterStatus {
+    pub date: NaiveDate,
+    pub season: u16,
+    pub seed: Option<u64>,
+    pub injuries: Vec<crate::domain::shared::injury::PlayerInjury>,
+}
+
+pub fn roster_status(team: u16) -> Result<RosterStatus> {
+    use chrono::{Datelike, Local};
+    use rusqlite::OptionalExtension;
+    let conn = SqlDb::new()?.get_conn()?;
+    let (date, season): (NaiveDate, Option<u16>) = conn
+        .query_row(
+            "SELECT planned_date, season FROM game
+         WHERE actual_date IS NULL OR actual_date!='1900-01-01'
+         ORDER BY actual_date IS NULL,
+                  CASE WHEN actual_date IS NOT NULL THEN planned_date END DESC,
+                  planned_date, id DESC LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+        .unwrap_or_else(|| (Local::now().date_naive(), None));
+    Ok(RosterStatus {
+        date,
+        season: season.unwrap_or(date.year() as u16),
+        seed: crate::repositories::simulation_settings::read_for_replay(&conn)?.scheduled_game_seed,
+        injuries: crate::repositories::player_injuries::active_for_team(&conn, team, date)?,
+    })
+}
+
 pub fn schedule(team: u16, from: NaiveDate, to: NaiveDate) -> Result<Vec<TeamGameScheduleView>> {
     Ok(app_context().game_repository.load_team_game_schedules(team, from, to)?)
 }
