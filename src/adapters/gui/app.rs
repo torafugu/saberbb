@@ -1,8 +1,14 @@
 use super::locale::tr;
-use dioxus::prelude::*;
+use super::{
+    blocking,
+    game::Games,
+    tables::{DataTable, ErrorPanel},
+    tactics::Tactics,
+    teams::{TeamTab, Teams},
+};
 use crate::application::viewing::{self, Catalog};
 use crate::domain::shared::player::FieldingPosition;
-use super::{blocking, tables::{DataTable, ErrorPanel}, game::Games, tactics::Tactics, teams::{TeamTab, Teams}};
+use dioxus::prelude::*;
 
 const MANAGEMENT_VIEW: u8 = 6;
 const TACTICS_VIEW: u8 = 7;
@@ -10,11 +16,14 @@ const LABORATORY_VIEW: u8 = 8;
 
 #[component]
 pub fn App() -> Element {
-    let language=use_signal(super::locale::Language::current);
-    use_context_provider(||language);
+    let language = use_signal(super::locale::Language::current);
+    use_context_provider(|| language);
     let mut refresh = use_signal(|| 0u32);
     super::management::provide_controller(refresh);
-    let catalog = use_resource(move || { refresh(); blocking(viewing::catalog) });
+    let catalog = use_resource(move || {
+        refresh();
+        blocking(viewing::catalog)
+    });
     rsx! {
         style { {include_str!("style.css")} }
         div { class: "app-shell",
@@ -28,7 +37,7 @@ pub fn App() -> Element {
 }
 
 #[component]
-pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>) -> Element {
+pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()>) -> Element {
     let mut view = use_signal(|| 0u8);
     let mut league = use_signal(|| 0u16);
     let mut team = use_signal(|| 0u16);
@@ -70,17 +79,45 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
     let qualified_batters = use_signal(|| false);
     let qualified_pitchers = use_signal(|| false);
     let qualification_filter = match stats_view {
-        2 => Some((qualified_batters, "qualified-batting-filter", "規定打席以上のみ")),
-        3 => Some((qualified_pitchers, "qualified-pitching-filter", "規定投球回以上のみ")),
+        2 => Some((
+            qualified_batters,
+            "qualified-batting-filter",
+            "規定打席以上のみ",
+        )),
+        3 => Some((
+            qualified_pitchers,
+            "qualified-pitching-filter",
+            "規定投球回以上のみ",
+        )),
         _ => None,
     };
     let qualified_only = qualification_filter.is_some_and(|(checked, _, _)| checked());
-    let locale=super::locale::language();
-    let stats_team=if view()==1 {0} else {team()};
-    let controller=use_context::<super::management::Controller>();
-    let busy=controller.state.read().busy;
-    let headings = ["試合結果", "順位表", "打撃成績", "投手成績", "守備成績", "チーム", "管理", "戦術", "実験室"];
-    let navigation = [0, 1, 2, 3, 4, 5, TACTICS_VIEW, LABORATORY_VIEW, MANAGEMENT_VIEW];
+    let locale = super::locale::language();
+    let stats_team = if view() == 1 { 0 } else { team() };
+    let controller = use_context::<super::management::Controller>();
+    let busy = controller.state.read().busy;
+    let headings = [
+        "試合結果",
+        "順位表",
+        "打撃成績",
+        "投手成績",
+        "守備成績",
+        "チーム",
+        "管理",
+        "戦術",
+        "実験室",
+    ];
+    let navigation = [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        TACTICS_VIEW,
+        LABORATORY_VIEW,
+        MANAGEMENT_VIEW,
+    ];
     let statistics = rsx! {
         if matches!(stats_view, 1..=4) {
             Statistics {
@@ -92,7 +129,7 @@ pub(super) fn Browser(catalog: Catalog, refresh:u32, onrefresh: EventHandler<()>
     };
     rsx! {
         aside { class:"sidebar",
-            div { class:"brand", span { class:"brand-mark","S" } div { strong {"SABERBB"} small {"BASEBALL, PITCH BY PITCH"} } }
+            div { class:"brand", span { class:"brand-mark","S" } div { strong {"SABERBB"} small {"A BASEBALL WORLD," br {} "PITCH BY PITCH"} } }
             nav {
                 for destination in navigation {
                     button { id: format!("nav-{destination}"), class: if view() == destination {"nav-item selected"} else {"nav-item"},
@@ -192,12 +229,28 @@ fn Statistics(
     position: Option<FieldingPosition>,
 ) -> Element {
     let data = use_resource(use_reactive(
-        (&kind, &league, &team, &season, &qualified_only, &refresh, &catalog, &position),
+        (
+            &kind,
+            &league,
+            &team,
+            &season,
+            &qualified_only,
+            &refresh,
+            &catalog,
+            &position,
+        ),
         |(kind, league, team, season, qualified_only, _refresh, catalog, position)| async move {
             blocking(move || match kind {
                 1 => viewing::season_standings(season, league, &catalog),
                 4 => viewing::fielding_statistics(season, league, team, position),
-                _ => viewing::statistics_with_filter(kind, league, team, &catalog, qualified_only, season),
+                _ => viewing::statistics_with_filter(
+                    kind,
+                    league,
+                    team,
+                    &catalog,
+                    qualified_only,
+                    season,
+                ),
             })
             .await
         },
