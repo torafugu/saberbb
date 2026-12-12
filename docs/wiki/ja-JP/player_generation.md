@@ -150,7 +150,7 @@
 | `throw_side` | `pitcher_info/throw_side` からの重み付き選択。 |
 | `arm_slot` | `pitcher_info/arm_slot` からの重み付き選択。 |
 | `pitcher_style` | `pitcher_info/pitcher_style` からの重み付き選択。 |
-| `height` | `normal_param`: `player/pitcher_info/height`。 |
+| `height` | `player_info.height_cm / 100.0` |
 | `extension` | `normal_param`: `player/pitcher_info/extension`。 |
 | `velocity` | `normal_param`: `player/pitcher_info/velocity`。 |
 | `spin_rate` | `normal_param`: `player/pitcher_info/spin_rate`。 |

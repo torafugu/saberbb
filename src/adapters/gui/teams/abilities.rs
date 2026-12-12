@@ -69,7 +69,6 @@ pub(super) fn player_tables(player: &Player, grades: &AbilityGrades) -> Vec<Tabl
     }
     if let Some(p) = &defense.pitcher {
         let mut rows = vec![
-            field("throw_side", p.throw_side),
             field("arm_slot", p.arm_slot),
             field("pitcher_style", p.pitcher_style),
             field("pitcher_character", p.pitcher_character),
@@ -78,7 +77,6 @@ pub(super) fn player_tables(player: &Player, grades: &AbilityGrades) -> Vec<Tabl
             grades,
             "pitcher_info",
             p,
-            height,
             extension,
             velocity,
             spin_rate,

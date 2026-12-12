@@ -55,7 +55,6 @@ impl AbilityGrades {
         match (group, field) {
             ("pitcher_info", "velocity") => format!("{:.1} km/h", value * 3.6),
             ("pitcher_info", "spin_rate") => format!("{value:.0} rpm"),
-            ("pitcher_info", "height") => format!("{:.1} cm", value * 100.0),
             (_, "extension" | "reach_height" | "lead_distance") => format!("{value:.2} m"),
             (_, "swing_speed" | "running_speed" | "throw_speed") => format!("{value:.1} m/s"),
             (_, "attack_angle" | "spin_angle") => format!("{value:.1}°"),

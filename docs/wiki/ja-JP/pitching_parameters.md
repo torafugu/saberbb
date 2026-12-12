@@ -10,7 +10,7 @@
 
 | パラメータ | 型 | DB保存先 | 説明 |
 | --- | --- | --- | --- |
-| `height` | `f64` | `pitcher_info.height` | 投手の身長。リリース高の算出に使用されます。 |
+| `height` | `f64` | `player_info.height_cm` | 選手の身長をメートルに換算してリリース高の計算に使用。 |
 | `extension` | `f64` | `pitcher_info.extension` | 投球のリーチ（前傾によるリリース位置の前進距離）。リリースポイント計算では `PITCH_EXTENSION_MIN = 1.2` と `PITCH_EXTENSION_MAX = 2.3` の間にクランプされます。 |
 | `throw_side` | `RL` | `player_info.throw_side` | 投球側。値は `Right`（右投げ）、`Left`（左投げ）。 |
 | `arm_slot` | `ArmSlot` | `pitcher_info.arm_slot` | 投球フォームのアームスロット。リリースポイントと基本スピン角の算出に使用されます。 |
@@ -92,7 +92,7 @@
 | `throw_side` | `item_weighted`: `pitcher_info/throw_side` |
 | `arm_slot` | `item_weighted`: `pitcher_info/arm_slot` |
 | `pitcher_style` | `item_weighted`: `pitcher_info/pitcher_style` |
-| `height` | `normal_param`: `player/pitcher_info/height` |
+| `height` | `player_info.height_cm / 100.0` |
 | `extension` | `normal_param`: `player/pitcher_info/extension` |
 | `velocity` | `normal_param`: `player/pitcher_info/velocity` |
 | `spin_rate` | `normal_param`: `player/pitcher_info/spin_rate` |

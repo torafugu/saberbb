@@ -114,3 +114,38 @@ mod tests {
         assert_eq!(profiles(&conn), preview);
     }
 }
+
+/// The biography migration runs first, including for rosters that still store age.
+pub(super) fn retire_pitcher_height(conn: &mut Connection) -> rusqlite::Result<()> {
+    use super::fielding_scoring::has_column;
+    if !has_column(conn, "pitcher_info", "height")?
+        || !has_column(conn, "player_info", "height_cm")?
+    {
+        return Ok(());
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if has_column(&tx, "pitcher_info", "height")? {
+        tx.execute_batch("ALTER TABLE pitcher_info DROP COLUMN height")?;
+        if tx.table_exists(None, "normal_param")? {
+            tx.execute("DELETE FROM normal_param WHERE category1='player' AND category2='pitcher_info' AND name='height'", [])?;
+        }
+    }
+    tx.commit()
+}
+
+#[test]
+fn old_pitcher_height_is_retired_without_overwriting_the_profile() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE player_info(id INTEGER PRIMARY KEY,height_cm INTEGER);
+        INSERT INTO player_info VALUES(1,193);
+        CREATE TABLE pitcher_info(player_id INTEGER PRIMARY KEY,height REAL NOT NULL,extension REAL);
+        INSERT INTO pitcher_info VALUES(1,1.85,1.7);
+        CREATE TABLE normal_param(category1 TEXT,category2 TEXT,name TEXT);
+        INSERT INTO normal_param VALUES('player','pitcher_info','height'),('player','pitcher_info','extension');").unwrap();
+    for _ in 0..2 {
+        retire_pitcher_height(&mut conn).unwrap();
+    }
+    assert!(!super::fielding_scoring::has_column(&conn, "pitcher_info", "height").unwrap());
+    let values: (u16, f64, String) = conn.query_row("SELECT height_cm,extension,name FROM player_info JOIN pitcher_info ON player_id=id CROSS JOIN normal_param", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    assert_eq!(values, (193, 1.7, "extension".into()));
+}

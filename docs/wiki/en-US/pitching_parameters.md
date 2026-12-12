@@ -10,7 +10,7 @@ Pitching is now generated and persisted for players with `FielderType::Pitcher`.
 
 | Parameter | Type | Stored in DB | Description |
 | --- | --- | --- | --- |
-| `height` | `f64` | `pitcher_info.height` | Pitcher height. Used to derive release height. |
+| `height` | `f64` | `player_info.height_cm` | Profile height converted from centimetres to metres for release calculations. |
 | `extension` | `f64` | `pitcher_info.extension` | Pitch extension. Release-point calculation clamps it between `PITCH_EXTENSION_MIN = 1.2` and `PITCH_EXTENSION_MAX = 2.3`. |
 | `throw_side` | `RL` | `player_info.throw_side` | Throwing side. Values: `Right`, `Left`. |
 | `arm_slot` | `ArmSlot` | `pitcher_info.arm_slot` | Delivery arm slot. Used for release point and base spin angle. |
@@ -92,7 +92,7 @@ Pitch-type weights are loaded from `item_weighted` for each style by `PlayerServ
 | `throw_side` | `item_weighted`: `pitcher_info/throw_side` |
 | `arm_slot` | `item_weighted`: `pitcher_info/arm_slot` |
 | `pitcher_style` | `item_weighted`: `pitcher_info/pitcher_style` |
-| `height` | `normal_param`: `player/pitcher_info/height` |
+| `height` | `player_info.height_cm / 100.0` |
 | `extension` | `normal_param`: `player/pitcher_info/extension` |
 | `velocity` | `normal_param`: `player/pitcher_info/velocity` |
 | `spin_rate` | `normal_param`: `player/pitcher_info/spin_rate` |

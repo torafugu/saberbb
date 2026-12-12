@@ -341,7 +341,6 @@ impl PlayerRepository for SqlPlayerRepository {
         }
         let insert_pitcher_info_sql = "INSERT INTO pitcher_info (
                                                             player_id,
-                                                            height,
                                                             extension,
                                                             arm_slot,
                                                             pitcher_style,
@@ -358,13 +357,12 @@ impl PlayerRepository for SqlPlayerRepository {
                                                             consistency,
                                                             set_position_stability
                                                             ) VALUES (
-                                                            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)";
+                                                            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)";
         self.db_client.execute_tx(
             tx,
             insert_pitcher_info_sql,
             params![
                 player_id,
-                pitcher_info.height,
                 pitcher_info.extension,
                 pitcher_info.arm_slot,
                 pitcher_info.pitcher_style,
@@ -1112,6 +1110,7 @@ mod tests {
         let mut player = player();
         player.defense_skills.position = Position::P;
         player.info.throw_side = RL::Left;
+        player.info.bio.as_mut().unwrap().height_cm = 192;
         player.defense_skills.pitcher = Some(PitcherInfo {
             height: 1.85,
             extension: 1.8,
@@ -1158,7 +1157,7 @@ mod tests {
         ) = conn
             .query_row(
                 "SELECT player_id, throw_side, arm_slot, pitcher_style, velocity, spin_rate, control, stamina,
-                    height, extension, injury_proneness, clutch, hpp, platoon_splitting, delivery_motion_time, consistency
+                    height_cm / 100.0, extension, injury_proneness, clutch, hpp, platoon_splitting, delivery_motion_time, consistency
                  FROM pitcher_info JOIN player_info ON player_info.id=pitcher_info.player_id",
                 [],
                 |row| {
@@ -1194,7 +1193,7 @@ mod tests {
                 "Sidearm".to_string(),
                 "BalancedPitcher".to_string(),
                 [
-                    1.1, 1.15, 1.2, 1.3, 1.85, 1.8, 1.4, 1.5, 1.6, 1.7, 1.8, 0.03
+                    1.1, 1.15, 1.2, 1.3, 1.92, 1.8, 1.4, 1.5, 1.6, 1.7, 1.8, 0.03
                 ]
             )
         );

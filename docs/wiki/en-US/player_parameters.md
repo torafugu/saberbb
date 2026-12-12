@@ -87,7 +87,7 @@ Most `FielderInfo` numeric values are generated from `normal_param` under `playe
 
 | Parameter | Type | Stored in DB | Description |
 | --- | --- | --- | --- |
-| `height` | `f64` | `pitcher_info.height` | Pitcher height. |
+| `height` | `f64` | `player_info.height_cm` | Profile height converted from centimetres to metres for release calculations. |
 | `extension` | `f64` | `pitcher_info.extension` | Pitch extension. Release-point calculation clamps it between `1.2` and `2.3`. |
 | `throw_side` | `RL` | `player_info.throw_side` | Throwing side. Values: `Right`, `Left`. |
 | `arm_slot` | `ArmSlot` | `pitcher_info.arm_slot` | Delivery arm slot. |

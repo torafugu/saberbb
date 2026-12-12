@@ -116,7 +116,7 @@ impl<R: PlayerRepository> PlayerFactory<R> {
                     defense_skills.corner_infielder = Some(fielder_info)
                 }
                 FielderType::Pitcher => {
-                    defense_skills.pitcher = Some(self.assign_pitcher_info(&fielder_info, player_info.throw_side)?)
+                    defense_skills.pitcher = Some(self.assign_pitcher_info(&fielder_info, &player_info)?)
                 }
                 FielderType::Catcher => {
                     defense_skills.catcher = Some(self.assign_catcher_info(&fielder_info)?)
@@ -299,7 +299,8 @@ impl<R: PlayerRepository> PlayerFactory<R> {
         })
     }
 
-    fn assign_pitcher_info(&mut self, fielder_info: &FielderInfo, throw_side: RL) -> Result<PitcherInfo> {
+    fn assign_pitcher_info(&mut self, fielder_info: &FielderInfo, profile: &PlayerInfo) -> Result<PitcherInfo> {
+        let bio = profile.bio.as_ref().ok_or_else(|| AppError::InvalidInput("missing player biography".into()))?;
         let arm_slot =
             choose_item_weighted(self.rng.as_mut(), &self.pitcher_info_probs.arm_slot)?.clone();
         let pitcher_style =
@@ -312,9 +313,9 @@ impl<R: PlayerRepository> PlayerFactory<R> {
         let pitch_skills = self.assign_pitch_skill(&pitcher_style)?;
 
         Ok(PitcherInfo {
-            height: self.rng.normal(self.pitcher_info_probs.height),
+            height: f64::from(bio.height_cm) / 100.0,
             extension: self.rng.normal(self.pitcher_info_probs.extension),
-            throw_side: throw_side,
+            throw_side: profile.throw_side,
             arm_slot: arm_slot,
             pitcher_style: pitcher_style,
             pitcher_character,
