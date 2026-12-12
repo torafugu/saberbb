@@ -236,3 +236,10 @@ win = Win
 wins = Wins
 zone_aptitude = Zone Aptitude
 zone_balanced = Balanced
+
+set_position_stability = Set position stability
+swing_timing = Swing timing
+speed = Baserunning speed
+fielder_type = Fielding role
+pitch_blocking = Pitch blocking
+calling_style = Pitch calling style

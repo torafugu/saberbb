@@ -52,7 +52,11 @@ pub fn games(season: u16, league: u16, team: u16, catalog: &Catalog) -> Result<V
 }
 pub fn game(id: u32) -> Result<GameDetail> { Ok(app_context().game_repository.load_game_detail(id)?) }
 pub fn players(team: u16) -> Result<Vec<Player>> { Ok(app_context().game_repository.load_team_players(team)?) }
+mod grades;
+pub use grades::AbilityGrades;
+
 pub struct RosterStatus {
+    pub grades: AbilityGrades,
     pub date: NaiveDate,
     pub season: u16,
     pub seed: Option<u64>,
@@ -76,6 +80,7 @@ pub fn roster_status(team: u16) -> Result<RosterStatus> {
         .optional()?
         .unwrap_or_else(|| (Local::now().date_naive(), None));
     Ok(RosterStatus {
+        grades: AbilityGrades::load(&conn)?,
         date,
         season: season.unwrap_or(date.year() as u16),
         seed: crate::repositories::simulation_settings::read_for_replay(&conn)?.scheduled_game_seed,

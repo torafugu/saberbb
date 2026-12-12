@@ -1,4 +1,6 @@
-use super::locale::{bilingual, extra_base_tendency_name, tr};
+mod abilities;
+use abilities::player_tables;
+use super::locale::{bilingual, tr};
 use super::{
     blocking,
     game::GamePanel,
@@ -178,7 +180,7 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
             div { class: "toolbar",
                 button { id: format!("player-back"), onclick: move |_| selected.set(None), {tr("戻る")} }
             }
-            {player_detail(player, status.date)}
+            {player_detail(player, status)}
         };
     }
     rsx! {
@@ -239,7 +241,8 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
     }
 }
 
-fn player_detail(p: &Player, date: NaiveDate) -> Element {
+fn player_detail(p: &Player, status: &viewing::RosterStatus) -> Element {
+    let date = status.date;
     rsx! {
         section { class: "panel player-detail",
             h2 { "{p.info.full_name()}" }
@@ -251,96 +254,23 @@ fn player_detail(p: &Player, date: NaiveDate) -> Element {
                 )} }
             }
         }
-        for (index, table) in player_tables(p).into_iter().enumerate() {
+        for (index, table) in player_tables(p, &status.grades).into_iter().enumerate() {
             DataTable {key:"player-{p.info.id}-{index}",data:table,interactive:false}
         }
     }
-}
-
-fn ability_table(title: &str, value: &serde_json::Value) -> TableData {
-    let mut rows = Vec::new();
-    flatten("", value, &mut rows);
-    TableData::new(title, &["パラメータ", "値"], rows)
-}
-
-fn player_tables(player: &Player) -> Vec<TableData> {
-    let mut tables = Vec::new();
-    if let Some(batter) = &player.offense_skills.batter {
-        tables.push(ability_table(
-            "打撃能力",
-            &serde_json::to_value(batter).unwrap(),
-        ));
-    }
-    if player.defense_skills.position != Position::P {
-        let running = &player.offense_skills.running;
-        let mut table = ability_table("走塁能力", &serde_json::to_value(running).unwrap());
-        table.rows.retain(|row| row[0] != "extra_base_tendency");
-        table.rows.push(vec![
-            tr("追加進塁傾向"),
-            tr(extra_base_tendency_name(running.extra_base_tendency)),
-        ]);
-        tables.push(table);
-    }
-
-    let mut defense = serde_json::to_value(&player.defense_skills).unwrap();
-    if let Some(pitcher) = &player.defense_skills.pitcher {
-        // Pitcher fielding is stored inside PitcherInfo, alongside the repertoire.
-        let mut basic = defense["pitcher"].take();
-        defense["fielder_info"] = basic["fielder_info"].take();
-        basic["pitch_skills"].take();
-        tables.push(ability_table("投球基本能力", &basic));
-        let rows = pitcher
-            .pitch_skills
-            .iter()
-            .map(|skill| {
-                let mut row = vec![skill.pitch_type.to_string()];
-                row.extend(
-                    [
-                        skill.velocity,
-                        skill.control,
-                        skill.stamina,
-                        skill.injury_proneness,
-                        skill.spin_rate,
-                        skill.spin_angle,
-                        skill.spin_efficiency,
-                        skill.usage,
-                    ]
-                    .map(|value| format!("{value:.3}")),
-                );
-                row
-            })
-            .collect();
-        tables.push(TableData::new(
-            "球種",
-            &[
-                "球種名",
-                "球速係数",
-                "制球力",
-                "スタミナ",
-                "故障しやすさ",
-                "回転数係数",
-                "回転角補正",
-                "回転効率",
-                "使用頻度スコア",
-            ],
-            rows,
-        ));
-    }
-    tables.push(ability_table("守備能力", &defense));
-    tables
 }
 
 #[cfg(test)]
 #[test]
 fn pitcher_detail_keeps_pitching_repertoire_and_fielding_separate() {
     let player = crate::domain::test_support::player(1, Position::P, None);
-    let tables = player_tables(&player);
+    let tables = player_tables(&player, &viewing::AbilityGrades::default());
     assert_eq!(
         tables.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
         ["投球基本能力", "球種", "守備能力"]
     );
     let basic = &tables[0].rows;
-    assert!(basic.iter().any(|row| row[0] == "control"));
+    assert!(basic.iter().any(|row| row[0] == crate::t!("control")));
     assert!(basic.iter().all(|row| !row[0].contains(" / ")));
     let pitches = &tables[1];
     assert_eq!(pitches.rows.len(), 2);
@@ -353,18 +283,8 @@ fn pitcher_detail_keeps_pitching_repertoire_and_fielding_separate() {
     assert_ne!(pitches.rows[0][0], pitches.rows[1][0]);
     assert_eq!(pitches.rows[1][8], "0.300");
     let defense = &tables[2].rows;
-    assert!(defense.iter().any(|row| row[0].ends_with("throw_speed")));
-    assert!(defense.iter().all(|row| !row[0].starts_with("pitcher / ")));
-}
-
-fn flatten(prefix:&str,value:&serde_json::Value,rows:&mut Vec<Vec<String>>) {
-    match value {
-        serde_json::Value::Object(map)=>for (key,v) in map { flatten(&if prefix.is_empty(){key.clone()}else{format!("{prefix} / {key}")},v,rows); },
-        serde_json::Value::Array(items)=>for (i,v) in items.iter().enumerate() {flatten(&format!("{prefix} / {}",i+1),v,rows);},
-        serde_json::Value::Null=>{},
-        serde_json::Value::String(s)=>rows.push(vec![prefix.to_owned(),s.clone()]),
-        other=>rows.push(vec![prefix.to_owned(),other.to_string()]),
-    }
+    assert!(defense.iter().any(|row| row[0] == crate::t!("throw_speed")));
+    assert!(defense.iter().all(|row| row[0] != crate::t!("control")));
 }
 
 #[component]
