@@ -23,10 +23,16 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
+#[path = "triple_opportunities/formation.rs"]
+mod formation;
+
 #[derive(Parser)]
 struct Args {
     #[arg(long)]
     season: u16,
+    /// Compare nine-player movement plans for saved outfield hits.
+    #[arg(long)]
+    formation: bool,
 }
 
 /// The recorded catch_fielder_id can be the receiver. Use the candidate at the
@@ -243,7 +249,7 @@ fn summary(rows: &[&Race]) -> Value {
     })
 }
 
-fn report(c: &Connection, season: u16) -> Result<Value> {
+fn report(c: &Connection, season: u16, include_formation: bool) -> Result<Value> {
     let mut fielders = HashMap::new();
     let mut q = c.prepare("SELECT * FROM fielder_info")?;
     let mut it = q.query([])?;
@@ -291,7 +297,7 @@ fn report(c: &Connection, season: u16) -> Result<Value> {
         .take_while(|r| r.lead > 0.)
         .chain(rows.iter().filter(|r| r.lead <= 0.).take(10))
         .collect();
-    Ok(json!({
+    let mut output = json!({
         "season": season,
         "doubles": doubles,
         "ground_rule": awards,
@@ -312,7 +318,11 @@ fn report(c: &Connection, season: u16) -> Result<Value> {
             "Via second starts at recorded defense time. Residual is recorded minus estimated defense time at second.",
             "Tag sensitivity adds the touch penalty to the cutoff route only. Examples are positive leads plus the ten closest misses."
         ]
-    }))
+    });
+    if include_formation {
+        output["formation"] = formation::audit(c, season, &fielders, &rows)?;
+    }
+    Ok(output)
 }
 
 fn main() -> Result<()> {
@@ -323,7 +333,7 @@ fn main() -> Result<()> {
     c.execute_batch("PRAGMA query_only=ON; BEGIN;")?;
     println!(
         "{}",
-        serde_json::to_string_pretty(&report(&c, args.season)?)?
+        serde_json::to_string_pretty(&report(&c, args.season, args.formation)?)?
     );
     Ok(())
 }

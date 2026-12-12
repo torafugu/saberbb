@@ -2472,3 +2472,5 @@ over 100 ms. Fatigue, injuries and roster changes can affect close calls.
 
 These are timing comparisons conditional on saved doubles. They do not predict
 triple totals or replay alternative choices, errors or runner interactions.
+
+For nine-player movement and relay timing comparisons, see [守備フォーメーションと到達時間](fielding_formation.md).
