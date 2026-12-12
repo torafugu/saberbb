@@ -13,11 +13,20 @@ use dioxus::prelude::*;
 const MANAGEMENT_VIEW: u8 = 6;
 const TACTICS_VIEW: u8 = 7;
 const LABORATORY_VIEW: u8 = 8;
+const GAME_PROGRESS_VIEW: u8 = 9;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GameMode {
+    Administrator,
+    Manager,
+}
 
 #[component]
 pub fn App() -> Element {
     let language = use_signal(super::locale::Language::current);
     use_context_provider(|| language);
+    let mode = use_signal(|| GameMode::Administrator);
+    use_context_provider(|| mode);
     let mut refresh = use_signal(|| 0u32);
     super::management::provide_controller(refresh);
     let catalog = use_resource(move || {
@@ -116,8 +125,11 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
         "管理",
         "戦術",
         "実験室",
+        "試合進行",
     ];
+    let mode = use_context::<Signal<GameMode>>();
     let navigation = [
+        GAME_PROGRESS_VIEW,
         0,
         1,
         2,
@@ -127,7 +139,13 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
         TACTICS_VIEW,
         LABORATORY_VIEW,
         MANAGEMENT_VIEW,
-    ];
+    ]
+    .into_iter()
+    .filter(|destination| match *destination {
+        GAME_PROGRESS_VIEW => mode() == GameMode::Manager,
+        LABORATORY_VIEW => mode() == GameMode::Administrator,
+        _ => true,
+    });
     let statistics = rsx! {
         if matches!(stats_view, 1..=4) {
             Statistics {
@@ -151,17 +169,17 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
         }
         main {
             header { class:"topbar", div {
-                    if !matches!(view(), TACTICS_VIEW | LABORATORY_VIEW) { p {class:"eyebrow","SEASON ARCHIVE / LIVE DATABASE"} }
+                    if !matches!(view(), TACTICS_VIEW | LABORATORY_VIEW | GAME_PROGRESS_VIEW) { p {class:"eyebrow","SEASON ARCHIVE / LIVE DATABASE"} }
                     h1 { {tr(headings[usize::from(view())])} }
                 }
                 if view() == MANAGEMENT_VIEW { super::locale::LanguageSwitch {disabled:busy} }
-                if view() != TACTICS_VIEW {
+                if !matches!(view(), TACTICS_VIEW | GAME_PROGRESS_VIEW) {
                     button {id:format!("refresh"),class:"refresh",disabled:busy,onclick:move |_|onrefresh.call(()),{tr("↻ 再読み込み")}}
                 }
             }
             if busy { button {class:"job-banner",onclick:move |_|view.set(MANAGEMENT_VIEW),{tr("管理処理を実行中…")}} }
             if (view() != 0 || selected_game().is_none())
-                && !matches!(view(), MANAGEMENT_VIEW | TACTICS_VIEW | LABORATORY_VIEW)
+                && !matches!(view(), MANAGEMENT_VIEW | TACTICS_VIEW | LABORATORY_VIEW | GAME_PROGRESS_VIEW)
             {
             div { class: if view() == 4 { "filters fielding-filters" } else { "filters" },
                 if view()==0 { label { {tr("シーズン")} select { id:format!("season-filter"), value:current_season.to_string(), onchange:move |e|{games_season.set(e.value().parse().unwrap_or(0));games_date.set(None);},
@@ -217,6 +235,7 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
                 } },
                 1..=4 => statistics,
                 5 => rsx! { Teams { key: "team-{team()}", team: team(), refresh, tab: team_tab, {statistics} } },
+                GAME_PROGRESS_VIEW => rsx! {},
                 TACTICS_VIEW => rsx! { Tactics {} },
                 LABORATORY_VIEW => rsx! { super::matchup_lab::MatchupLab {
                     key: "lab-{refresh}", leagues: catalog.leagues.clone(), teams: catalog.teams.clone(), busy

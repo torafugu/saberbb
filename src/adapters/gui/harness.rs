@@ -440,6 +440,27 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     h.save(output,"management")?;
     h.click("language-en-US").await?;
     h.save(output,"management-english")?;
+    let html = h.html();
+    anyhow::ensure!(
+        html.contains("Administrator mode") && html.contains("Manager mode")
+            && html.contains("id=\"nav-8\"") && !html.contains("id=\"nav-9\""),
+        "administrator mode must expose only the laboratory of the two mode-specific views",
+    );
+    h.input("mode-manager", "change", "true").await?;
+    anyhow::ensure!(h.html().contains("id=\"nav-9\"") && !h.html().contains("id=\"nav-8\""));
+    h.click("nav-9").await?;
+    let html = h.html();
+    anyhow::ensure!(
+        html.contains("<h1>Process games</h1>") && !html.contains("id=\"league-filter\"")
+            && !html.contains("id=\"refresh\"") && !html.contains("id=\"management-process\""),
+        "manager game progress must open a blank view",
+    );
+    h.click("nav-6").await?;
+    h.click("refresh").await?;
+    h.click("nav-6").await?;
+    anyhow::ensure!(h.html().contains("id=\"nav-9\"") && !h.html().contains("id=\"nav-8\""));
+    h.input("mode-administrator", "change", "true").await?;
+    anyhow::ensure!(h.html().contains("id=\"nav-8\"") && !h.html().contains("id=\"nav-9\""));
     use crate::application::management::{load_balance_settings, save_balance_settings};
     use crate::domain::shared::batter_pitch_history::PitchAdaptationMode;
 
