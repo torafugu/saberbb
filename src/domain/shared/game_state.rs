@@ -177,7 +177,7 @@ pub fn with_ground_rule_double_catch_trial<T>(enabled: bool, run: impl FnOnce() 
     run()
 }
 
-const SCHEDULED_OUTFIELD_DEPTH_OFFSET_M: i8 = 6;
+pub const SCHEDULED_OUTFIELD_DEPTH_OFFSET_M: i8 = 6;
 pub const SCHEDULED_OUTFIELD_PREP_REDUCTION_SEC: f64 = 0.10;
 
 #[derive(Clone, Copy, Default)]
