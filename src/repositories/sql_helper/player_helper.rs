@@ -251,7 +251,7 @@ impl FromRow for PitcherInfo {
 
     fn from_row(row: &rusqlite::Row) -> Result<Self, Self::Error> {
         let pitcher_info = PitcherInfo {
-            height: row.get("height")?,
+            height: f64::from(row.get::<_, u16>("height_cm")?) / 100.0,
             extension: row.get("extension")?,
             throw_side: row.get("throw_side")?,
             arm_slot: row.get("arm_slot")?,

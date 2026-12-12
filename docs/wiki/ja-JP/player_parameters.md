@@ -87,7 +87,7 @@
 
 | パラメータ | 型 | DB保存先 | 説明 |
 | --- | --- | --- | --- |
-| `height` | `f64` | `pitcher_info.height` | 投手の身長。 |
+| `height` | `f64` | `player_info.height_cm` | 選手の身長をメートルに換算してリリース高の計算に使用。 |
 | `extension` | `f64` | `pitcher_info.extension` | 投球のリーチ。リリースポイント計算では `1.2` と `2.3` の間にクランプされます。 |
 | `throw_side` | `RL` | `player_info.throw_side` | 投げ手。値は `Right`（右投げ）、`Left`（左投げ）。 |
 | `arm_slot` | `ArmSlot` | `pitcher_info.arm_slot` | 投球フォームのアームスロット。 |

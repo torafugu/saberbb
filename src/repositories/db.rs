@@ -34,7 +34,10 @@ impl Manager for SqliteManager {
         conn.busy_timeout(std::time::Duration::from_secs(30))?;
         super::player_bio::upgrade(&mut conn, self.read_only)?;
         super::player_hands::upgrade(&mut conn, self.read_only)?;
-        if !self.read_only { super::manager_profile::upgrade(&mut conn)?; }
+        if !self.read_only {
+            super::player_bio::retire_pitcher_height(&mut conn)?;
+            super::manager_profile::upgrade(&mut conn)?;
+        }
         Ok(conn)
     }
 

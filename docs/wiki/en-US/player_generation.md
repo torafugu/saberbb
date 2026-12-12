@@ -150,7 +150,7 @@ Pitcher data is generated when the selected fielder types include `FielderType::
 | `throw_side` | Weighted choice from `pitcher_info/throw_side`. |
 | `arm_slot` | Weighted choice from `pitcher_info/arm_slot`. |
 | `pitcher_style` | Weighted choice from `pitcher_info/pitcher_style`. |
-| `height` | `normal_param`: `player/pitcher_info/height`. |
+| `height` | `player_info.height_cm / 100.0` |
 | `extension` | `normal_param`: `player/pitcher_info/extension`. |
 | `velocity` | `normal_param`: `player/pitcher_info/velocity`. |
 | `spin_rate` | `normal_param`: `player/pitcher_info/spin_rate`. |

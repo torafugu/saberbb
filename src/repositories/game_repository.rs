@@ -938,7 +938,7 @@ impl GamePlayerReader for SqlGameRepository {
     #[tracing::instrument(skip(self), fields(player_id = %player_id), err)]
     fn load_pitcher_info(&self, player_id: i64) -> Result<PitcherInfo, AppError> {
         info!("load_pitcher_info() started");
-        let query = "SELECT p.throw_side, b.* FROM pitcher_info b JOIN player_info p ON p.id=b.player_id WHERE b.player_id = ?1";
+        let query = "SELECT p.height_cm, p.throw_side, b.* FROM pitcher_info b JOIN player_info p ON p.id=b.player_id WHERE b.player_id = ?1";
         let mut pitcher_info = self
             .db_client
             .query_row::<PitcherInfo>(query, params![player_id])?;
@@ -1643,10 +1643,10 @@ mod tests {
             if position == Position::P {
                 conn.execute(
                     "INSERT INTO pitcher_info (
-                        player_id, height, extension, arm_slot, pitcher_style, pitcher_character, velocity, spin_rate, control, stamina,
+                        player_id, extension, arm_slot, pitcher_style, pitcher_character, velocity, spin_rate, control, stamina,
                         injury_proneness, clutch, hpp, platoon_splitting,
                         delivery_motion_time, consistency
-                    ) VALUES (?1, 1.85, 1.8, 'ThreeQuarter', 'BalancedPitcher', 'Cautious', 145.0, 2200.0, 0.7, 90.0, 0.1, 0.6, 0.5, 0.2, 1.4, 0.03)",
+                    ) VALUES (?1, 1.8, 'ThreeQuarter', 'BalancedPitcher', 'Cautious', 145.0, 2200.0, 0.7, 90.0, 0.1, 0.6, 0.5, 0.2, 1.4, 0.03)",
                     params![id],
                 )
                 .unwrap();
@@ -1896,6 +1896,9 @@ mod tests {
         seed_players(&repo);
         seed_player_skills(&repo);
         let pitcher = repo.load_pitcher_info(1).unwrap();
+        assert_eq!(pitcher.height, 1.81);
+        conn(&repo).execute("UPDATE player_info SET height_cm=193 WHERE id=1", []).unwrap();
+        assert_eq!(repo.load_pitcher_info(1).unwrap().height, 1.93);
         assert_eq!(
             pitcher.pitcher_character,
             crate::domain::shared::player::PitcherCharacter::Cautious

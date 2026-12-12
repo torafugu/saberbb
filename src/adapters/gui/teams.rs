@@ -246,7 +246,10 @@ fn player_detail(p: &Player, status: &viewing::RosterStatus) -> Element {
     rsx! {
         section { class: "panel player-detail",
             h2 { "{p.info.full_name()}" }
-            p { class: "muted", "#{p.info.uniform_number} · {p.defense_skills.position}" }
+            p { class: "muted",
+                "#{p.info.uniform_number} · {p.defense_skills.position} · "
+                {bilingual(format!("{}投げ", p.info.throw_side), format!("Throws {}", p.info.throw_side))}
+            }
             if let Some(bio) = &p.info.bio {
                 p { {bilingual(
                     format!("生年月日 {}（{}歳） · 身長 {} cm · 体重 {} kg · 出身地 {}", bio.birth_date, p.info.age_on(date).unwrap_or_default(), bio.height_cm, bio.weight_kg, bio.birthplace),
@@ -272,6 +275,7 @@ fn pitcher_detail_keeps_pitching_repertoire_and_fielding_separate() {
     let basic = &tables[0].rows;
     assert!(basic.iter().any(|row| row[0] == crate::t!("control")));
     assert!(basic.iter().all(|row| !row[0].contains(" / ")));
+    assert!(basic.iter().all(|row| row[0] != crate::t!("height") && row[0] != crate::t!("throw_side")));
     let pitches = &tables[1];
     assert_eq!(pitches.rows.len(), 2);
     assert!(

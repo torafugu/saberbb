@@ -787,6 +787,7 @@ impl PitcherCharacter {
 
 #[derive(Clone, Serialize, Deserialize, Debug, Validate)]
 pub struct PitcherInfo {
+    /// Profile height in metres for release physics and frozen game snapshots.
     pub height: f64,
     pub extension: f64,
     pub throw_side: RL,

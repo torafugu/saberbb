@@ -2,13 +2,14 @@
 
 ## Description
 
+Pitching uses the player profile height (`player_info.height_cm`) converted to metres and the throwing side (`player_info.throw_side`).
+
 <details>
 <summary><strong>Table Definition</strong></summary>
 
 ```sql
 CREATE TABLE pitcher_info(
     player_id INTEGER PRIMARY KEY,
-    height REAL NOT NULL,
     extension REAL NOT NULL,
     arm_slot TEXT NOT NULL,
     pitcher_style TEXT NOT NULL,
@@ -33,7 +34,6 @@ CREATE TABLE pitcher_info(
 | Name                 | Type    | Default | Nullable | Children | Parents | Comment |
 | -------------------- | ------- | ------- | -------- | -------- | ------- | ------- |
 | player_id            | INTEGER |         | true     |          |         |         |
-| height               | REAL    |         | false    |          |         |         |
 | extension            | REAL    |         | false    |          |         |         |
 | arm_slot             | TEXT    |         | false    |          |         |         |
 | pitcher_style        | TEXT    |         | false    |          |         |         |

@@ -133,7 +133,6 @@ impl<R: PlayerRepository> PlayerService<R> {
         let arm_slot = self.repo.item_probs(PTI, "arm_slot")?;
         let pitcher_style = self.repo.item_probs(PTI, "pitcher_style")?;
         let pitcher_character = self.repo.item_probs(PTI, "pitcher_character")?;
-        let height = self.repo.normal_params(PLY, PTI, "height")?;
         let extension = self.repo.normal_params(PLY, PTI, "extension")?;
         let velocity = self.repo.normal_params(PLY, PTI, "velocity")?;
         let spin_rate = self.repo.normal_params(PLY, PTI, "spin_rate")?;
@@ -147,7 +146,6 @@ impl<R: PlayerRepository> PlayerService<R> {
         let consistency = self.repo.normal_params(PLY, PTI, "consistency")?;
 
         Ok(PitcherInfoProbs {
-            height: height,
             extension: extension,
             throw_side: throw_side,
             arm_slot: arm_slot,
@@ -374,7 +372,6 @@ mod tests {
                     },
                 },
                 pitcher_attribute_prob: PitcherInfoProbs {
-                    height: normal,
                     extension: normal,
                     throw_side: vec![ItemWeighted {
                         name: RL::Right,
