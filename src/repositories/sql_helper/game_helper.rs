@@ -202,18 +202,11 @@ impl FromRow for GameHeader {
     }
 }
 
-fn stadium_from_row(row: &rusqlite::Row) -> Stadium {
-    let default_stadium = Stadium::default();
-    Stadium::new(
-        row.get("stadium_id").unwrap_or(default_stadium.id),
-        row.get("stadium_name").unwrap_or(default_stadium.name),
-        row.get("stadium_foul_pole_distance")
-            .unwrap_or(default_stadium.foul_pole_distance),
-        row.get("stadium_center_fence_distance")
-            .unwrap_or(default_stadium.center_fence_distance),
-        row.get("stadium_fence_height")
-            .unwrap_or(default_stadium.fence_height),
-    )
+fn stadium_from_row(row: &rusqlite::Row) -> Result<Stadium, AppError> {
+    if row.get::<_, Option<u16>>("id")?.is_some() {
+        return Stadium::from_row(row);
+    }
+    Ok(Stadium { id: row.get("stadium_id")?, ..Stadium::default() })
 }
 
 impl FromRow for GameSchedule {
@@ -221,7 +214,7 @@ impl FromRow for GameSchedule {
 
     fn from_row(row: &rusqlite::Row) -> Result<Self, Self::Error> {
         let game_scheduler = GameSchedule {
-            id: row.get("id")?,
+            id: row.get("game_id")?,
             season: row.get("season")?,
             round_seq: row.get("round_seq")?,
             seq: row.get("seq")?,
@@ -231,11 +224,11 @@ impl FromRow for GameSchedule {
                 &row.get::<_, String>("away_team_name")?,
             ),
             home_team: Team::min(
-                row.get("home_team_id")?,
+                row.get("game_home_team_id")?,
                 &row.get::<_, String>("home_team_name")?,
             ),
             game_type: row.get::<_, GameType>("game_type")?,
-            stadium: stadium_from_row(row),
+            stadium: stadium_from_row(row)?,
             max_inning: row.get("max_inning")?,
             base_four_seam_speed: row.get("base_four_seam_speed")?,
         };
@@ -278,18 +271,18 @@ impl FromRow for GameDetail {
 
     fn from_row(row: &rusqlite::Row) -> Result<Self, Self::Error> {
         let game_detail = GameDetail {
-            id: row.get("id")?,
+            id: row.get("game_id")?,
             actual_date: row.get("actual_date")?,
             away_team: Team::min(
                 row.get("away_team_id")?,
                 &row.get::<_, String>("away_team_name")?,
             ),
             home_team: Team::min(
-                row.get("home_team_id")?,
+                row.get("game_home_team_id")?,
                 &row.get::<_, String>("home_team_name")?,
             ),
             game_type: row.get::<_, GameType>("game_type")?,
-            stadium: stadium_from_row(row),
+            stadium: stadium_from_row(row)?,
             innings: Vec::new(),
             away_points: row.get("away_points")?,
             home_points: row.get("home_points")?,

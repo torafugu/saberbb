@@ -285,6 +285,23 @@ impl FakeScheduleRepository {
 }
 
 impl ScheduleRepository for FakeScheduleRepository {
+    fn home_stadiums(&self) -> Result<std::collections::HashMap<u16, Stadium>, AppError> {
+        Ok(self
+            .leagues
+            .iter()
+            .flat_map(|l| &l.teams)
+            .map(|t| {
+                (
+                    t.id,
+                    Stadium {
+                        id: t.id,
+                        ..Stadium::default()
+                    },
+                )
+            })
+            .collect())
+    }
+
     fn load_game_season(&self) -> Result<GameSeason, AppError> {
         self.call_log.borrow_mut().push("load_game_season");
         self.load_game_season_calls

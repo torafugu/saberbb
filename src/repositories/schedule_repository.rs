@@ -1,11 +1,14 @@
 use crate::domain::shared::game::{GameSchedule, GameSeason};
+use crate::domain::shared::stadium::Stadium;
 use crate::domain::shared::team::{League, Team};
 use crate::error::AppError;
 use crate::repositories::db::{DbClient, SqlDb};
 use anyhow::Result;
 use rusqlite::params;
+use std::collections::HashMap;
 
 pub trait ScheduleRepository {
+    fn home_stadiums(&self) -> Result<HashMap<u16, Stadium>, AppError>;
     fn load_game_season(&self) -> Result<GameSeason, AppError>;
     fn load_all_leagues(&self) -> Result<Vec<League>, AppError>;
     fn save_game_schedules(&mut self, game_schedules: Vec<GameSchedule>) -> Result<(), AppError>;
@@ -19,11 +22,21 @@ pub struct SqlScheduleRepository {
 impl SqlScheduleRepository {
     pub fn new() -> Result<Self> {
         let db_client = DbClient { db: SqlDb::new()? };
+        let mut conn = db_client.get_conn()?;
+        super::home_stadiums::upgrade(&mut conn)?;
         Ok(Self { db_client })
     }
 }
 
 impl ScheduleRepository for SqlScheduleRepository {
+    fn home_stadiums(&self) -> Result<HashMap<u16, Stadium>, AppError> {
+        let conn = self
+            .db_client
+            .get_conn()
+            .map_err(|e| AppError::Internal(e.into()))?;
+        super::home_stadiums::load(&conn)
+    }
+
     #[tracing::instrument(skip(self), err)]
     fn load_game_season(&self) -> Result<GameSeason, AppError> {
         let query = "SELECT season_start_date, scheduled_season FROM game_season";

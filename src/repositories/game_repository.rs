@@ -511,20 +511,17 @@ impl GameScheduleReader for SqlGameRepository {
     fn load_game_schedules_to_process(&self) -> Result<Vec<GameSchedule>, AppError> {
         info!("load_game_schedules_to_process() started");
         let query = "SELECT 
-                            g.id,
+                            g.id AS game_id,
                             g.season,
                             g.round_seq,
                             g.seq,
                             planned_date,
                             g.away_team_id, 
                             t_away.name AS away_team_name,
-                            g.home_team_id, 
+                            g.home_team_id AS game_home_team_id,
                             t_home.name AS home_team_name,
                             g.stadium_id AS stadium_id,
-                            st.name AS stadium_name,
-                            st.foul_pole_distance AS stadium_foul_pole_distance,
-                            st.center_fence_distance AS stadium_center_fence_distance,
-                            st.fence_height AS stadium_fence_height,
+                            st.*,
                             g.game_type,
                             COALESCE(l.max_inning, 12) AS max_inning,
                             COALESCE(l.base_four_seam_speed, 40.833) AS base_four_seam_speed
@@ -705,20 +702,17 @@ impl GameDetailReader for SqlGameRepository {
     fn load_game_detail(&self, game_id: u32) -> Result<GameDetail, AppError> {
         info!("load_game_detail() started");
         let query = "SELECT 
-                g.id,
+                g.id AS game_id,
                 g.actual_date,
                 g.away_team_id, 
                 t_away.name AS away_team_name,
-                g.home_team_id, 
+                g.home_team_id AS game_home_team_id,
                 t_home.name AS home_team_name,
                 g.game_type,
                 g.away_points,
                 g.home_points,
                 g.stadium_id AS stadium_id,
-                st.name AS stadium_name,
-                st.foul_pole_distance AS stadium_foul_pole_distance,
-                st.center_fence_distance AS stadium_center_fence_distance,
-                st.fence_height AS stadium_fence_height
+                st.*
                 FROM game g
                 LEFT JOIN 
                     team t_away ON g.away_team_id = t_away.id
@@ -2103,6 +2097,36 @@ mod tests {
         assert_eq!(eyes.len(), regular.len());
         assert_eq!(eyes.iter().filter(|&&eye| eye == 3.0).count(), 1);
         assert!(!eyes.contains(&4.0));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn home_stadium_upgrade_preserves_history_and_replays_the_scheduled_fence() {
+        let (repo, path) = setup_repo();
+        seed_game_season(&repo, 2026, 2);
+        seed_teams(&repo);
+        seed_players(&repo);
+        seed_player_skills(&repo);
+        seed_game(&repo, 1, 2026, 1, 1, Some("2026-04-01"));
+        seed_game(&repo, 2, 2026, 2, 1, None);
+        let mut db = conn(&repo);
+        db.execute_batch(include_str!("../../migrations/dml/stadium_sample.sql")).unwrap();
+        for _ in 0..2 {
+            crate::repositories::home_stadiums::upgrade(&mut db).unwrap();
+        }
+        let parks = crate::repositories::home_stadiums::load(&db).unwrap();
+        assert_eq!(parks.len(), 2);
+        assert!(parks[&1].is_dome);
+        assert!(!parks[&2].is_dome);
+        drop(db);
+        assert_eq!(repo.load_game_detail(1).unwrap().stadium.id, 1);
+        let scheduled = repo.load_game_schedules_to_process().unwrap().remove(0);
+        assert_eq!(scheduled.stadium.id, parks[&2].id);
+        let distance = |angle| scheduled.stadium.fence_distance_at_angle(angle).unwrap();
+        assert!(distance(-22.5) < distance(22.5));
+        conn(&repo).execute("UPDATE game SET actual_date='2026-04-02' WHERE id=2", []).unwrap();
+        let replay = repo.load_game_detail(2).unwrap();
+        assert_eq!(replay.stadium.fence_line, scheduled.stadium.fence_line);
         std::fs::remove_file(path).ok();
     }
 
