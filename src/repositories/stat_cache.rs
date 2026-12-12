@@ -10,7 +10,7 @@ use std::sync::Mutex;
 // Serialize cold backfills across repositories so switching tabs cannot start
 // another writer that times out while the first backfill is still running.
 static CACHE_BUILD: Mutex<()> = Mutex::new(());
-const CACHE_VERSION: u32 = 13;
+const CACHE_VERSION: u32 = 14;
 
 pub fn ensure_schema(conn:&Connection)->Result<()> {
     // Version 5 counted each touched half-inning as a full inning. Replace only derived tables.
@@ -183,6 +183,25 @@ mod tests {
         assert_eq!((next.season_at_bats, next.season_hits, next.era), (2, 1, Some(27.0)));
         let second = load_replay_matchups(&conn, 2).unwrap();
         assert_eq!((second.plays[&1].season_at_bats, second.plays[&1].season_hits), (3, 2));
+    }
+
+    #[test]
+    fn sacrifice_bunt_counts_as_a_plate_appearance_but_not_an_at_bat() {
+        let conn = fixture();
+        conn.execute_batch(
+            "UPDATE player_game_batting SET batter_id=2 WHERE game_id=1 AND count_seq=1;
+             UPDATE player_game_batting SET result='SacrificeBunt' WHERE game_id=1 AND count_seq=2;
+             INSERT INTO player_game_running VALUES(1,1,1,'GrounderPlay','Safe',2,2,NULL,NULL),
+                 (1,2,1,'GrounderPlay','Out',1,NULL,2,NULL);"
+        ).unwrap();
+        refresh_game(&conn, 1).unwrap();
+        let totals = conn.query_row(
+            "SELECT pa,ab,sh,sf FROM batting_stat_totals WHERE player_id=1", [],
+            |row| Ok([row.get::<_,u32>(0)?,row.get(1)?,row.get(2)?,row.get(3)?]),
+        ).unwrap();
+        assert_eq!(totals, [1, 0, 1, 0]);
+        let ab: u32 = conn.query_row("SELECT at_bats FROM pitching_stat_totals WHERE player_id=10", [], |row|row.get(0)).unwrap();
+        assert_eq!(ab, 1);
     }
 
     #[test]

@@ -38,6 +38,7 @@ pub struct BattingStats {
     pub so: u32,
     pub bb: u32,
     pub hbp: u32,
+    pub sh: u32,
     pub sf: u32,
     pub sb: u32,
     pub cs: u32,

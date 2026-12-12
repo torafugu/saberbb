@@ -116,6 +116,25 @@ impl ExtraBaseTendency {
         *self == Self::Balanced
     }
 
+    /// Per-pitch call probability for a sacrifice, excluding squeeze plays.
+    pub(crate) fn bunt_probability(self, bases: u8, outs: u8, strikes: u8) -> f64 {
+        if bases == 0 || bases & THIRD != 0 {
+            return 0.0;
+        }
+        let base = match (outs, strikes) {
+            (0, 0) => 0.10,
+            (0, 1) => 0.05,
+            (1, 0) => 0.03,
+            (1, 1) => 0.015,
+            _ => return 0.0,
+        };
+        base * match self {
+            Self::Conservative => 2.0,
+            Self::Balanced => 1.0,
+            Self::Aggressive => 0.05,
+        }
+    }
+
     pub(crate) fn required_margin(self, runner: Self) -> f64 {
         0.18 + self.margin_adjustment() + runner.margin_adjustment()
     }

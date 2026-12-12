@@ -11,7 +11,7 @@ use chrono::Days;
 use rusqlite::{Connection, params};
 use std::collections::BTreeMap;
 
-pub(super) const COUNTS: &str = "ab,single,double,triple,homerun,rbi,games,pa,runs,so,bb,hbp,sf,sb,cs,gidp,risp_hits,risp_ab,errors";
+pub(super) const COUNTS: &str = "ab,single,double,triple,homerun,rbi,games,pa,runs,so,bb,hbp,sf,sb,cs,gidp,risp_hits,risp_ab,errors,sh";
 
 pub(super) fn load_form_before_game(
     conn: &Connection,
@@ -74,6 +74,7 @@ struct Line {
     so: u32,
     bb: u32,
     hbp: u32,
+    sh: u32,
     sf: u32,
     sb: u32,
     cs: u32,
@@ -503,7 +504,7 @@ fn score_game(
                 );
             }
             line.ab += u32::from(at_bat);
-            let completed = at_bat || sacrifice_fly || matches!(result, "Walk" | "HitByPitch");
+            let completed = at_bat || sacrifice_fly || matches!(result, "Walk" | "HitByPitch" | "SacrificeBunt");
             line.pa += u32::from(completed);
             line.single += u32::from(result == "Single");
             line.double += u32::from(result == "Double");
@@ -512,6 +513,7 @@ fn score_game(
             line.so += u32::from(result == "Strikeout");
             line.bb += u32::from(result == "Walk");
             line.hbp += u32::from(result == "HitByPitch");
+            line.sh += u32::from(result == "SacrificeBunt");
             line.sf += u32::from(sacrifice_fly);
             line.gidp += u32::from(grounded_into_double_play);
             let risp = if result == "Strikeout" {
@@ -553,7 +555,7 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
     let (lines, pitching) = score_game(conn, game, |_, _, _, _, _, _| {})?;
     let mut insert = conn.prepare_cached(&format!(
         "INSERT INTO game_batting_stat_cache(game_id,player_id,{COUNTS})
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,1,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)"
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,1,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)"
     ))?;
     for (player, s) in lines {
         insert.execute(params![
@@ -577,6 +579,7 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
             s.risp_hits,
             s.risp_ab,
             s.errors,
+            s.sh,
         ])?;
     }
     pitching.save(conn, game)
@@ -608,6 +611,7 @@ pub(crate) struct ScoredAppearance {
 #[derive(Default)]
 pub(crate) struct FinalBattingFigures {
     pub season_average: Option<f64>,
+    pub sacrifice_bunts: u32,
     pub at_bats: u32,
     pub runs: u32,
     pub hits: u32,
@@ -667,7 +671,7 @@ pub(crate) fn load_replay_matchups(conn: &Connection, game: u32) -> Result<Repla
         let season_ab = prior_ab + line.ab;
         let season_average = (season_ab > 0).then(|| f64::from(prior_hits + hits) / f64::from(season_ab));
         (id, FinalBattingFigures {
-            season_average, at_bats: line.ab, runs: line.runs, hits, rbi: line.rbi,
+            season_average, sacrifice_bunts: line.sh, at_bats: line.ab, runs: line.runs, hits, rbi: line.rbi,
             walks: line.bb, hit_by_pitch: line.hbp, steals: line.sb, errors: line.errors,
             home_runs: line.homerun,
         })

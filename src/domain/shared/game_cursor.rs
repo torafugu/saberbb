@@ -742,7 +742,7 @@ impl GameCursor {
                 BattingResult::Walk => {
                     stat.plate_appearances += 1;
                 }
-                BattingResult::HitByPitch => {
+                BattingResult::HitByPitch | BattingResult::SacrificeBunt => {
                     stat.plate_appearances += 1;
                 }
                 BattingResult::Foul

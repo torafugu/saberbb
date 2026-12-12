@@ -185,7 +185,7 @@ fn breakdown(conn: &Connection, season: u16, id: i64) -> Result<Breakdown> {
                 continue;
             }
             data.faced += 1;
-            if matches!(result, BattingResult::Walk | BattingResult::HitByPitch)
+            if matches!(result, BattingResult::Walk | BattingResult::HitByPitch | BattingResult::SacrificeBunt)
                 || row.get::<_, Option<bool>>(9)?.unwrap_or(false)
             {
                 continue;

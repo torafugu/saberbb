@@ -56,6 +56,7 @@ use strum_macros::{AsRefStr, EnumString};
 use tracing::info;
 
 mod balk;
+mod bunt;
 mod pickoff;
 mod position_player_fatigue;
 pub use position_player_fatigue::{PositionFatiguePitch, with_position_fatigue_audit};
@@ -1732,7 +1733,15 @@ impl GameState {
                 self.rng.as_mut(),
             )
         });
-        let steal = if hit_and_run {
+        let bunt_probability = self.offense_extra_base_policy().bunt_probability(
+            self.inning_state.runners.base_mask(),
+            self.inning_state.out,
+            self.inning_state.strike,
+        );
+        let bunt = !hit_and_run && bunt_probability > 0.0 && self.rng.random() < bunt_probability;
+        let steal = if bunt {
+            None
+        } else if hit_and_run {
             Some(HIT_AND_RUN_STEAL)
         } else {
             plan_steal(
@@ -1961,7 +1970,16 @@ impl GameState {
         swing_decision.location_y = pitched_ball.actual_location.y;
         let decision_count_seq = self.count_seq;
         self.record_position_fatigue_pitch(batter_id, batter.swing_speed);
-        let swing_execution = if hit_and_run
+        let swing_execution = if bunt {
+            // Pull the bat back on pitches outside the zone.
+            if matches!(pitched_ball.actual_location.call(batter.batting_side), PitchResult::Strike) {
+                swing_decision.probability = 1.0;
+                SwingExecution::Swing
+            } else {
+                swing_decision.probability = 0.0;
+                SwingExecution::Take
+            }
+        } else if hit_and_run
             && matches!(
                 pitched_ball.actual_location.call(batter.batting_side),
                 PitchResult::WildPitch | PitchResult::HitByPitch
@@ -2002,7 +2020,7 @@ impl GameState {
             }
         }
 
-        if swing_decision.swung
+        if swing_decision.swung && !bunt
             && let Some(selection) = batting_selection.as_mut()
         {
             count_intent_audit::select(decision_count_seq, selection);
@@ -2037,6 +2055,8 @@ impl GameState {
                 batter.batting_side,
                 &catcher,
             );
+        } else if bunt {
+            self.resolve_bunt(pitcher_id, batter_id, &batter, &pitched_ball)?;
         } else {
             let batting_intent_decision = batting_intent_decision();
             let intent = batting_intent_decision.selected_intent;

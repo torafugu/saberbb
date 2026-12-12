@@ -45,6 +45,7 @@ ph = 代打
 diagonal_cross = 対角クロスが得意
 distance = 飛距離
 double = 二塁打
+sacrifice_bunt = 犠打
 double_play = ダブルプレー
 draws = 引分
 era = 防御率
