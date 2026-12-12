@@ -258,7 +258,12 @@ fn player_detail(p: &Player, status: &viewing::RosterStatus) -> Element {
             }
         }
         for (index, table) in player_tables(p, &status.grades).into_iter().enumerate() {
-            DataTable {key:"player-{p.info.id}-{index}",data:table,interactive:false}
+            DataTable {
+                key: "player-{p.info.id}-{index}",
+                show_heading: table.title != "守備能力",
+                data: table,
+                interactive: false,
+            }
         }
     }
 }
@@ -272,10 +277,20 @@ fn pitcher_detail_keeps_pitching_repertoire_and_fielding_separate() {
         tables.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
         ["投球基本能力", "球種", "守備能力"]
     );
-    let basic = &tables[0].rows;
-    assert!(basic.iter().any(|row| row[0] == crate::t!("control")));
-    assert!(basic.iter().all(|row| !row[0].contains(" / ")));
-    assert!(basic.iter().all(|row| row[0] != crate::t!("height") && row[0] != crate::t!("throw_side")));
+    let basic = &tables[0];
+    assert_eq!(basic.columns.len(), 4);
+    assert_eq!(basic.rows.len(), 8);
+    assert!(basic.rows.iter().all(|row| row.len() == 4));
+    let names: Vec<_> = basic
+        .rows
+        .iter()
+        .flat_map(|r| [r[0].as_str(), r[2].as_str()])
+        .filter(|s| !s.is_empty())
+        .collect();
+    assert_eq!(names.len(), 15);
+    assert!(names.contains(&crate::t!("control").as_str()));
+    assert!(!names.contains(&crate::t!("height").as_str()));
+    assert!(!names.contains(&crate::t!("throw_side").as_str()));
     let pitches = &tables[1];
     assert_eq!(pitches.rows.len(), 2);
     assert!(
@@ -286,9 +301,35 @@ fn pitcher_detail_keeps_pitching_repertoire_and_fielding_separate() {
     );
     assert_ne!(pitches.rows[0][0], pitches.rows[1][0]);
     assert_eq!(pitches.rows[1][8], "0.300");
-    let defense = &tables[2].rows;
-    assert!(defense.iter().any(|row| row[0] == crate::t!("throw_speed")));
-    assert!(defense.iter().all(|row| row[0] != crate::t!("control")));
+    let defense = &tables[2];
+    assert_eq!(defense.columns.len(), 8);
+    assert_eq!(defense.rows.len(), 1);
+    assert_eq!(defense.rows[0].len(), defense.columns.len());
+    assert!(defense.columns.contains(&crate::t!("throw_speed")));
+    assert_eq!(defense.columns[0], crate::t!("position"));
+    assert!(!defense.columns.contains(&crate::t!("fielder_type")));
+}
+
+#[cfg(test)]
+#[test]
+fn catcher_fielding_keeps_calling_and_blocking_and_formats_reach() {
+    let mut player = crate::domain::test_support::player(1, Position::C, None);
+    player
+        .defense_skills
+        .catcher
+        .as_mut()
+        .unwrap()
+        .fielder_info
+        .reach_range = 1.2;
+    let dom = VirtualDom::new(|| rsx! {});
+    let tables = dom.in_scope(ScopeId::ROOT, || {
+        player_tables(&player, &viewing::AbilityGrades::default())
+    });
+    let defense = tables.last().unwrap();
+    assert_eq!(defense.rows[0].len(), 10);
+    assert_eq!(defense.rows[0][7], "1.20");
+    assert_eq!(defense.columns[8], crate::t!("calling_style"));
+    assert_eq!(defense.columns[9], crate::t!("pitch_blocking"));
 }
 
 #[component]
