@@ -12,7 +12,7 @@ Pitching is now generated and persisted for players with `FielderType::Pitcher`.
 | --- | --- | --- | --- |
 | `height` | `f64` | `pitcher_info.height` | Pitcher height. Used to derive release height. |
 | `extension` | `f64` | `pitcher_info.extension` | Pitch extension. Release-point calculation clamps it between `PITCH_EXTENSION_MIN = 1.2` and `PITCH_EXTENSION_MAX = 2.3`. |
-| `throw_side` | `RL` | `pitcher_info.throw_side` | Throwing side. Values: `Right`, `Left`. |
+| `throw_side` | `RL` | `player_info.throw_side` | Throwing side. Values: `Right`, `Left`. |
 | `arm_slot` | `ArmSlot` | `pitcher_info.arm_slot` | Delivery arm slot. Used for release point and base spin angle. |
 | `pitcher_style` | `PitcherStyle` | `pitcher_info.pitcher_style` | Pitcher archetype used to choose pitch types. |
 | `pitcher_character` | `PitcherCharacter` | `pitcher_info.pitcher_character` | Pitcher tendencies: `Aggressive`, `Cautious`, `Flexible`, or `Balanced`. Generated from configurable weights (equal in sample data). |

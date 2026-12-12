@@ -630,8 +630,8 @@ pub(crate) fn load_replay_matchups(conn: &Connection, game: u32) -> Result<Repla
          GROUP BY b.player_id")?;
     let prior = query.query_map([game], |r| Ok((r.get::<_, i64>(0)?, (r.get::<_, u32>(1)?, r.get::<_, u32>(2)?))))?
         .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
-    let mut hands = conn.prepare("SELECT player_id,throw_side FROM pitcher_info
-        WHERE player_id IN (SELECT player_id FROM player_game_entry WHERE game_id=?1)")?;
+    let mut hands = conn.prepare("SELECT id,throw_side FROM player_info
+        WHERE id IN (SELECT player_id FROM player_game_entry WHERE game_id=?1)")?;
     let throws = hands.query_map([game], |r| Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     let mut plays = BTreeMap::new();
     let (lines, _) = score_game(conn, game, |seq, pitcher, batter, appearance, lines, pitching| {

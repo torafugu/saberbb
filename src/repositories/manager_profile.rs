@@ -15,7 +15,10 @@ pub(super) fn insert(conn: &Connection, name: &FullName) -> rusqlite::Result<i64
          VALUES(NULL,?1,?2,?3,?4,?5,?6,?7)",
         params![name.first,name.last,bio.birth_date,bio.height_cm,bio.weight_kg,bio.birthplace,rng.gen_range(70,99) as u8],
     )?;
-    Ok(conn.last_insert_rowid())
+    let id = conn.last_insert_rowid();
+    let (throws, bats) = super::player_hands::defaults(id);
+    conn.execute("UPDATE player_info SET throw_side=?1,batting_side=?2 WHERE id=?3", params![throws, bats, id])?;
+    Ok(id)
 }
 
 /// Old rosters and the personnel CLI supply a display name. Recover the name

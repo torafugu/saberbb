@@ -10,7 +10,7 @@ Batting is generated and persisted for non-primary-pitcher players. Primary pitc
 
 | Parameter | Type | Stored in DB | Description |
 | --- | --- | --- | --- |
-| `batting_side` | `RL` | `batter_info.batting_side` | Batting side. Values: `Right`, `Left`. |
+| `batting_side` | `RL` | `player_info.batting_side` | Batting side. Values: `Right`, `Left`. |
 | `batter_type` | `BatterType` | `batter_info.batter_type` | Plate-approach archetype used by `sample_plate_approach()`. |
 | `zone_aptitude` | `ZoneAptitude` | `batter_info.zone_aptitude` | Hot/cold-zone profile used by `zone_modifier()`. |
 | `hot_zone_scale` | `f64` | `batter_info.hot_zone_scale` | Strength multiplier for the zone-aptitude modifier. |

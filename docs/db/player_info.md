@@ -2,18 +2,28 @@
 
 ## Description
 
+Throwing and batting sides belong to the person across playing positions and managerial roles.
+On the first writable connection, existing sides move from the corresponding skill tables.
+Missing sides are seeded by person ID using the default 10% left-throwing and 30% left-batting rates.
+
 <details>
 <summary><strong>Table Definition</strong></summary>
 
 ```sql
 CREATE TABLE player_info (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    team_id INTEGER NOT NULL,
+    team_id INTEGER,
     first_name TEXT NOT NULL,
     last_name TEXT NOT NULL,
-    age INTEGER NOT NULL,
-    uniform_number INTEGER NOT NULL
-)
+    birth_date TEXT NOT NULL,
+    height_cm INTEGER NOT NULL,
+    weight_kg INTEGER NOT NULL,
+    birthplace TEXT NOT NULL,
+    throw_side TEXT NOT NULL DEFAULT 'Right' CHECK (throw_side IN ('Right','Left')),
+    batting_side TEXT NOT NULL DEFAULT 'Right' CHECK (batting_side IN ('Right','Left')),
+    uniform_number INTEGER NOT NULL,
+    base_recovery REAL NOT NULL DEFAULT 1.0 CHECK (base_recovery BETWEEN 0.5 AND 1.5)
+);
 ```
 
 </details>
@@ -23,10 +33,16 @@ CREATE TABLE player_info (
 | Name           | Type    | Default | Nullable | Children | Parents | Comment |
 | -------------- | ------- | ------- | -------- | -------- | ------- | ------- |
 | id             | INTEGER |         | true     |          |         |         |
-| team_id        | INTEGER |         | false    |          |         |         |
+| team_id        | INTEGER |         | true     |          |         |         |
 | first_name     | TEXT    |         | false    |          |         |         |
 | last_name      | TEXT    |         | false    |          |         |         |
-| age            | INTEGER |         | false    |          |         |         |
+| birth_date     | TEXT    |         | false    |          |         |         |
+| height_cm      | INTEGER |         | false    |          |         |         |
+| weight_kg      | INTEGER |         | false    |          |         |         |
+| birthplace     | TEXT    |         | false    |          |         |         |
+| throw_side     | TEXT    | Right   | false    |          |         | Right or Left |
+| batting_side   | TEXT    | Right   | false    |          |         | Right or Left |
+| base_recovery  | REAL    | 1.0     | false    |          |         |         |
 | uniform_number | INTEGER |         | false    |          |         |         |
 
 ## Constraints

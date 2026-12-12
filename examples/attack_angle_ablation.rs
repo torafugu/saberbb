@@ -1,7 +1,7 @@
 //! Replay saved contacts with their launch angle or legacy type contribution varied.
 use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use saberbb::domain::{
     resolver::batting_resolver::{
         calculate_collision_spin_from_offsets, calculate_dynamic_attack_angle,
@@ -311,10 +311,11 @@ fn audit(conn: &Connection, args: &Args) -> Result<serde_json::Value> {
                 "SELECT b.contact_offset_x_m,b.timing_impact_x_m,p.speed,i.swing_power,
                 b.hla_handedness_sign,b.hla_model_version,
                 b.approach_variation_deg,b.pull_bias_deg,b.timing_angle_error,
-                i.swing_speed,i.batting_side,b.timing_error
+                i.swing_speed,profile.batting_side,b.timing_error
          FROM player_game_batting b
          LEFT JOIN player_game_pitching p USING(game_id,count_seq)
          LEFT JOIN batter_info i ON i.player_id=b.batter_id
+         LEFT JOIN player_info profile ON profile.id=b.batter_id
          WHERE b.game_id=?1 AND b.count_seq=?2",
             )
         })
@@ -441,8 +442,7 @@ fn main() -> Result<()> {
         bail!("SABERBB_DB is blank");
     }
     let path = PathBuf::from(path);
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    conn.busy_timeout(std::time::Duration::from_secs(30))?;
+    let conn = saberbb::repositories::db::SqlDb::read_only(std::path::Path::new(&path))?.get_conn()?;
     conn.execute_batch("PRAGMA query_only=ON;BEGIN;")?;
     let result = audit(&conn, &args)?;
     println!("{}", serde_json::to_string_pretty(&result)?);

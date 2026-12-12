@@ -113,9 +113,9 @@ impl PlayerRepository for SqlPlayerRepository {
             }
             let bio = player.info.bio.as_ref().ok_or_else(|| AppError::InvalidInput("missing player biography".into()))?;
             let insert_player_sql = "INSERT INTO player_info (
-                                        team_id, first_name, last_name, birth_date, height_cm, weight_kg, birthplace, uniform_number, base_recovery
+                                        team_id, first_name, last_name, birth_date, height_cm, weight_kg, birthplace, uniform_number, base_recovery, throw_side, batting_side
                                         ) VALUES (
-                                        ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)";
+                                        ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)";
             let generated_id = self.db_client.execute_insert_tx(
                 tx,
                 insert_player_sql,
@@ -126,6 +126,7 @@ impl PlayerRepository for SqlPlayerRepository {
                     bio.birth_date, bio.height_cm, bio.weight_kg, bio.birthplace,
                     player.info.uniform_number,
                     player.info.base_recovery,
+                    player.info.throw_side, player.info.batting_side,
                 ],
             )?;
 
@@ -168,16 +169,15 @@ impl PlayerRepository for SqlPlayerRepository {
             tx.execute_batch("ALTER TABLE batter_info ADD COLUMN swing_timing REAL;")?;
         }
         let insert_batter_info_sql = "INSERT INTO batter_info (
-                                                player_id, batting_side, batter_type, zone_aptitude, hot_zone_scale, batting_eye, swing_speed, swing_power,
+                                                player_id, batter_type, zone_aptitude, hot_zone_scale, batting_eye, swing_speed, swing_power,
                                                 attack_angle, bat_control, swing_timing, consistency
                                                 ) VALUES (
-                                                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)";
+                                                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)";
         self.db_client.execute_tx(
             tx,
             insert_batter_info_sql,
             params![
                 player_id,
-                batter_info.batting_side,
                 batter_info.batter_type,
                 batter_info.zone_aptitude,
                 batter_info.hot_zone_scale,
@@ -343,7 +343,6 @@ impl PlayerRepository for SqlPlayerRepository {
                                                             player_id,
                                                             height,
                                                             extension,
-                                                            throw_side,
                                                             arm_slot,
                                                             pitcher_style,
                                                             pitcher_character,
@@ -359,7 +358,7 @@ impl PlayerRepository for SqlPlayerRepository {
                                                             consistency,
                                                             set_position_stability
                                                             ) VALUES (
-                                                            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)";
+                                                            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)";
         self.db_client.execute_tx(
             tx,
             insert_pitcher_info_sql,
@@ -367,7 +366,6 @@ impl PlayerRepository for SqlPlayerRepository {
                 player_id,
                 pitcher_info.height,
                 pitcher_info.extension,
-                pitcher_info.throw_side,
                 pitcher_info.arm_slot,
                 pitcher_info.pitcher_style,
                 pitcher_info.pitcher_character,
@@ -952,7 +950,7 @@ mod tests {
         repo.insert_player(1, &player()).unwrap();
         let conn = conn(&repo);
         let read_batter = |id| {
-            conn.query_row("SELECT * FROM batter_info WHERE player_id = ?1", [id], |row| {
+            conn.query_row("SELECT b.*, p.batting_side FROM batter_info b JOIN player_info p ON p.id=b.player_id WHERE b.player_id = ?1", [id], |row| {
                 Ok(<BatterInfo as crate::repositories::db::FromRow>::from_row(row).unwrap())
             })
             .unwrap()
@@ -1113,6 +1111,7 @@ mod tests {
         seed_team(&repo, 1, "ライオンズ");
         let mut player = player();
         player.defense_skills.position = Position::P;
+        player.info.throw_side = RL::Left;
         player.defense_skills.pitcher = Some(PitcherInfo {
             height: 1.85,
             extension: 1.8,
@@ -1160,7 +1159,7 @@ mod tests {
             .query_row(
                 "SELECT player_id, throw_side, arm_slot, pitcher_style, velocity, spin_rate, control, stamina,
                     height, extension, injury_proneness, clutch, hpp, platoon_splitting, delivery_motion_time, consistency
-                 FROM pitcher_info",
+                 FROM pitcher_info JOIN player_info ON player_info.id=pitcher_info.player_id",
                 [],
                 |row| {
                     Ok((
