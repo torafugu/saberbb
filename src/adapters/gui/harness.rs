@@ -338,11 +338,22 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
             );
         }
         anyhow::ensure!(!html.contains("class=\"manager\"") && !html.contains("class=\"panel player-detail\""), "stale detail on {tab}");
+        if let Some(player) = roster.iter().find(|p| positions.contains(&p.defense_skills.position)) {
+            let id = format!("roster-{}", player.info.id);
+            h.click(&id).await?;
+            let detail = h.html();
+            anyhow::ensure!(
+                detail.contains("走塁能力") && detail.contains("戻る")
+                    && !detail.contains("class=\"roster-button\"") && !detail.contains("position-tab-"),
+                "expected a separate player detail screen on {tab}"
+            );
+            if tab == "pitchers" {
+                h.save(output, "player-detail")?;
+            }
+            h.click("player-back").await?;
+            anyhow::ensure!(h.html() == html, "back did not restore the {tab} roster");
+        }
         if tab == "pitchers" {
-            let pitcher = roster.iter().find(|p| p.defense_skills.position == Position::P)
-                .ok_or_else(|| anyhow::anyhow!("fixture needs a pitcher"))?;
-            h.click(&format!("roster-{}", pitcher.info.id)).await?;
-            anyhow::ensure!(h.html().contains("走塁能力"), "player selection did not show abilities");
             h.save(output, "players")?;
         }
     }
