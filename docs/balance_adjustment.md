@@ -2380,3 +2380,32 @@ Rows report pitch and swing counts by plate-height band and seed. Compare
 and `non_home_run_hits / (fair_balls - home_runs)` for hits on other fair balls.
 Use the same denominator and the same batter when comparing swaps. These
 per-pitch results do not estimate alternate season totals.
+
+### Diagnose league BABIP from saved fielding decisions
+
+With `SABERBB_DB` pointing to the season database, run the read-only report:
+
+```sh
+python tools/diagnostics/offense_audit.py --season 2026 --league-batting --babip-fielding > babip_fielding_2026.json
+```
+
+Start with `babip_fielding.groups.angle` and `ev_angle`. Each breakdown counts
+the same non-HR balls in play as the league report, including sacrifice flies.
+A band's contribution is its hits divided by league BIP. Sum within a single
+breakdown only. High contribution can reflect frequent contact, a high hit
+rate, or both. It does not measure excess hits relative to a target league.
+
+For low trajectories, compare `angle_path`, `angle_projected_bounce_m` and
+`first_throw_late_s`. A positive time means the recorded play to first was
+late. Plays targeting other bases are not races to first. For high trajectories
+separate airborne fence contacts, direct catches, and pickups after a bounce.
+Projected first bounce times may extend past a catch. Position means the
+first recorded handler, not the initial defensive alignment.
+
+Use `path_air_probe`, `angle_infield_probe` (including pitcher and catcher) and
+`angle_outfield_probe` to compare the independent fine trajectory scan with
+the actual search. A viable sample means the player could reach a catchable
+height with the required time margin. A filtered candidate merits inspection,
+but does not guarantee a catch. A late air probe says nothing about whether
+a ground ball could be stopped after bouncing. Missing probes stay unknown.
+Use `hit_examples_by_path` to locate individual games and counts for replay.
