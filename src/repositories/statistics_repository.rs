@@ -6,6 +6,8 @@ use crate::repositories::db::{DbClient, SqlDb};
 use anyhow::Result;
 use rusqlite::params;
 
+pub(crate) mod player_season;
+
 const COMPLETED_REGULAR_GAME: &str = "game_type='Regular' AND actual_date!='1900-01-01'";
 
 const BATTING_COLUMNS: &str =
@@ -117,8 +119,7 @@ impl SqlStatRepository {
                 "game_batting_stat_cache",
                 super::batting_stat_cache::COUNTS,
                 BATTING_COLUMNS,
-                false,
-                None,
+                SeasonScope::All,
             ),
             params![season, team],
         )
@@ -135,8 +136,7 @@ impl SqlStatRepository {
                 "game_pitching_stat_cache",
                 super::pitching_stat_cache::COUNTS,
                 PITCHING_COLUMNS,
-                false,
-                None,
+                SeasonScope::All,
             ),
             params![season, team],
         )
@@ -153,9 +153,8 @@ impl SqlStatRepository {
                 "game_batting_stat_cache",
                 super::batting_stat_cache::COUNTS,
                 BATTING_COLUMNS,
-                true,
                 // 3.1 PA per team game, rounded to the nearest whole PA.
-                Some("s.pa >= (31 * t.games + 5) / 10"),
+                SeasonScope::Qualified("s.pa >= (31 * t.games + 5) / 10"),
             ),
             params![season, team],
         )
@@ -172,29 +171,36 @@ impl SqlStatRepository {
                 "game_pitching_stat_cache",
                 super::pitching_stat_cache::COUNTS,
                 PITCHING_COLUMNS,
-                true,
-                Some("s.outs >= 3 * t.games"),
+                SeasonScope::Qualified("s.outs >= 3 * t.games"),
             ),
             params![season, team],
         )
     }
 }
 
-/// `regular_only` restricts the games to completed regular-season games, and the
-/// optional `threshold` adds a qualification rule with the team-game count it needs.
+enum SeasonScope {
+    All,
+    Qualified(&'static str),
+    Player,
+}
+
 fn season_stats_query(
     cache: &str,
     counts: &str,
     columns: &str,
-    regular_only: bool,
-    threshold: Option<&str>,
+    scope: SeasonScope,
 ) -> String {
     let sums = counts
         .split(',')
         .map(|name| format!("SUM(c.{name}) AS {name}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let games = if regular_only {
+    let (filter, threshold) = match scope {
+        SeasonScope::All => ("(?2 IS NULL OR pi.team_id=?2)", None),
+        SeasonScope::Qualified(rule) => ("(?2 IS NULL OR pi.team_id=?2)", Some(rule)),
+        SeasonScope::Player => ("s.player_id=?2", None),
+    };
+    let games = if !matches!(scope, SeasonScope::All) {
         format!(" AND {COMPLETED_REGULAR_GAME}")
     } else {
         String::new()
@@ -225,7 +231,7 @@ fn season_stats_query(
         )
         SELECT {columns} FROM season_totals s
         JOIN player_info pi ON pi.id=s.player_id{join}
-        WHERE (?2 IS NULL OR pi.team_id=?2){qualification} ORDER BY s.player_id"
+        WHERE {filter}{qualification} ORDER BY s.player_id"
     )
 }
 
