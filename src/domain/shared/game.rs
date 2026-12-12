@@ -570,6 +570,7 @@ pub enum BattingResult {
     ReachedOnError,
     Out,
     DoublePlay,
+    SacrificeBunt,
 }
 impl std::fmt::Display for BattingResult {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -590,6 +591,7 @@ impl std::fmt::Display for BattingResult {
             BattingResult::FieldersChoice => write!(f, "{}", t!("fielders_choice")),
             BattingResult::ReachedOnError => write!(f, "{}", t!("reached_on_error")),
             BattingResult::Out => write!(f, "{}", t!("out")),
+            BattingResult::SacrificeBunt => write!(f, "{}", t!("sacrifice_bunt")),
             BattingResult::DoublePlay => write!(f, "{}", t!("double_play")),
         }
     }
@@ -605,7 +607,7 @@ impl BattingResult {
     }
 
     pub fn is_out(&self) -> bool {
-        matches!(self, BattingResult::Out | BattingResult::Strikeout)
+        matches!(self, BattingResult::Out | BattingResult::Strikeout | BattingResult::SacrificeBunt)
     }
 }
 

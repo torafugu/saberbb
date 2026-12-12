@@ -45,6 +45,7 @@ ph = PH
 diagonal_cross = Diagonal Cross
 distance = Distance
 double = Double
+sacrifice_bunt = Sacrifice bunt
 double_play = Double Play
 draws = Draws
 era = ERA

@@ -203,8 +203,7 @@ fn batting_row(s: &crate::domain::shared::stats::BattingStats, team: &str, posit
         s.double.to_string(), s.triple.to_string(), s.homerun.to_string(), total_bases.to_string(),
         s.rbi.to_string(), s.runs.to_string(), s.so.to_string(), s.bb.to_string(),
         s.hbp.to_string(),
-        // The simulator has no bunt outcome.
-        "0".into(), s.sf.to_string(), s.sb.to_string(), s.cs.to_string(), s.gidp.to_string(),
+        s.sh.to_string(), s.sf.to_string(), s.sb.to_string(), s.cs.to_string(), s.gidp.to_string(),
         display(obp), display(slg), display(obp.zip(slg).map(|(obp, slg)| obp + slg)),
         display(ratio(s.risp_hits, s.risp_ab)), s.errors.to_string(),
     ]

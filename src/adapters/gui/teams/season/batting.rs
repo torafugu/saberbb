@@ -19,7 +19,7 @@ pub(super) fn render(
         ("三振", r.outcomes.k.to_string()),
         ("四球", r.walks.to_string()),
         ("死球", r.hbp.to_string()),
-        ("犠打", "0".into()),
+        ("犠打", r.sh.to_string()),
         ("犠飛", r.sf.to_string()),
     ];
     rsx! {

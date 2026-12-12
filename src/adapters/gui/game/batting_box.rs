@@ -115,6 +115,7 @@ pub(super) fn result_text(play: &PlayerGameBattingView, sacrifice_fly: bool, swu
         Double => ("2", "2B"),
         Triple => ("3", "3B"),
         HomeRun => ("本", "HR"),
+        SacrificeBunt => ("犠打", "SH"),
         DoublePlay => ("併打", "DP"),
         ReachedOnError => ("失", "ROE"),
         FieldersChoice => ("野選", "FC"),
@@ -194,9 +195,8 @@ fn team_table(
         let empty = Default::default();
         let line = stats.batters.get(&first.player.id).unwrap_or(&empty);
         let average = line.season_average.map(viewing::decimal_rate).unwrap_or_else(|| "—".into());
-        // Sacrifice bunts are not produced by the simulator.
         let counts = [line.at_bats, line.runs, line.hits, line.rbi, line.walks, line.hit_by_pitch,
-            0, line.steals, line.errors, line.home_runs];
+            line.sacrifice_bunts, line.steals, line.errors, line.home_runs];
         for (total, value) in totals.iter_mut().zip(counts) { *total += value; }
         rsx! {
             tr { key: "{first.player.id}",

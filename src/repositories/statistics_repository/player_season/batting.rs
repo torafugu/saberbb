@@ -15,6 +15,7 @@ pub(crate) struct ScoringPosition {
     pub rbi: u32,
     pub walks: u32,
     pub hbp: u32,
+    pub sh: u32,
     pub sf: u32,
 }
 
@@ -38,13 +39,14 @@ impl BatterBreakdown {
         angle: Option<f64>,
     ) {
         use BattingResult::*;
-        let ab = !pa.sacrifice_fly && !matches!(result, Walk | HitByPitch);
+        let ab = !pa.sacrifice_fly && !matches!(result, Walk | HitByPitch | SacrificeBunt);
         if pa.risp {
             let r = &mut self.risp;
             r.pa += 1;
             r.rbi += pa.rbi;
             r.walks += u32::from(result == Walk);
             r.hbp += u32::from(result == HitByPitch);
+            r.sh += u32::from(result == SacrificeBunt);
             r.sf += u32::from(pa.sacrifice_fly);
             if ab {
                 r.outcomes.record(result);

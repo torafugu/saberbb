@@ -94,20 +94,7 @@ impl Outcomes {
                     BattingResult::StrikeSwung | BattingResult::Strikeout
                 ),
         );
-        self.batters_faced += u64::from(matches!(
-            result,
-            BattingResult::Strikeout
-                | BattingResult::Walk
-                | BattingResult::HitByPitch
-                | BattingResult::Single
-                | BattingResult::Double
-                | BattingResult::Triple
-                | BattingResult::HomeRun
-                | BattingResult::FieldersChoice
-                | BattingResult::ReachedOnError
-                | BattingResult::Out
-                | BattingResult::DoublePlay
-        ));
+        self.batters_faced += u64::from(result.completes_plate_appearance());
         self.strikeouts += u64::from(result == BattingResult::Strikeout);
         self.walks += u64::from(result == BattingResult::Walk);
         self.home_runs += u64::from(result == BattingResult::HomeRun);

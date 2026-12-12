@@ -67,6 +67,7 @@ impl FromRow for BattingStats {
             so: row.get("so")?,
             bb: row.get("bb")?,
             hbp: row.get("hbp")?,
+            sh: row.get("sh")?,
             sf: row.get("sf")?,
             sb: row.get("sb")?,
             cs: row.get("cs")?,
