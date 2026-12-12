@@ -116,6 +116,12 @@ impl ToSql for GameType {
     }
 }
 
+impl FromSql for crate::domain::shared::game::Weather {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        value.as_str()?.parse().map_err(|_| rusqlite::types::FromSqlError::InvalidType)
+    }
+}
+
 impl FromSql for GameType {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         let gt = value.as_str()?;
@@ -181,6 +187,8 @@ impl FromRow for GameHeader {
 
     fn from_row(row: &rusqlite::Row) -> Result<Self, Self::Error> {
         let game_header = GameHeader {
+            weather: row.get("weather")?,
+            makeup_date: row.get("makeup_date")?,
             id: row.get("id")?,
             actual_date: row.get("actual_date")?,
             away_team: Team::min(
@@ -248,6 +256,8 @@ impl FromRow for TeamGameScheduleView {
 
     fn from_row(row: &rusqlite::Row) -> Result<Self, Self::Error> {
         let game_schedule = TeamGameScheduleView {
+            weather: row.get("weather")?,
+            makeup_date: row.get("makeup_date")?,
             id: row.get("id")?,
             planned_date: row.get("planned_date")?,
             actual_date: row.get("actual_date")?,
@@ -275,6 +285,7 @@ impl FromRow for GameDetail {
 
     fn from_row(row: &rusqlite::Row) -> Result<Self, Self::Error> {
         let game_detail = GameDetail {
+            weather: row.get("weather")?,
             id: row.get("game_id")?,
             actual_date: row.get("actual_date")?,
             away_team: Team::min(

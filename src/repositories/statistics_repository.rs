@@ -69,10 +69,14 @@ impl SqlStatRepository {
              FROM game_team_stat_cache c JOIN game g ON g.id=c.game_id WHERE g.season=?1 GROUP BY c.team_id"
         } else { "SELECT * FROM team_stat_totals" };
         crate::repositories::stat_cache::ensure_ready(&self.db_client).map_err(AppError::Internal)?;
+        let weather = {
+            let conn = self.db_client.get_conn()?;
+            super::weather::column(&conn)?
+        };
         self.db_client.query_rows(&format!("WITH selected AS ({totals}), pending AS (
             SELECT team_id,COUNT(*) AS remaining FROM (
-                SELECT away_team_id AS team_id FROM game WHERE (actual_date IS NULL OR actual_date='1900-01-01') AND (?1 IS NULL OR season=?1)
-                UNION ALL SELECT home_team_id FROM game WHERE (actual_date IS NULL OR actual_date='1900-01-01') AND (?1 IS NULL OR season=?1)
+                SELECT away_team_id AS team_id FROM game g WHERE {weather} IS NOT 'Rain' AND (actual_date IS NULL OR actual_date='1900-01-01') AND (?1 IS NULL OR season=?1)
+                UNION ALL SELECT home_team_id FROM game g WHERE {weather} IS NOT 'Rain' AND (actual_date IS NULL OR actual_date='1900-01-01') AND (?1 IS NULL OR season=?1)
             ) GROUP BY team_id
         ) SELECT t.id AS team_id,t.name AS team_name,COALESCE(s.games,0) AS games,
             COALESCE(s.wins,0) AS wins,COALESCE(s.losses,0) AS losses,COALESCE(s.draws,0) AS draws,

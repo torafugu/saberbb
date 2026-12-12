@@ -124,7 +124,7 @@ impl<R: ScheduleRepository> ScheduleService<R> {
     }
 }
 
-fn next_playable_date(mut current_date: NaiveDate) -> NaiveDate {
+pub(crate) fn next_playable_date(mut current_date: NaiveDate) -> NaiveDate {
     // Skip to Tuesday if Monday
     if current_date.weekday().number_from_monday() == 1 {
         current_date += Duration::days(1);

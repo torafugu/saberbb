@@ -952,6 +952,7 @@ mod tests {
 
     fn game_detail(innings: Vec<Inning>) -> GameDetail {
         GameDetail {
+            weather: None,
             id: 1,
             actual_date: NaiveDate::from_ymd_opt(2026, 7, 20).unwrap(),
             away_team: Team::min(1, "away"),

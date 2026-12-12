@@ -50,6 +50,16 @@ pub fn language()->Language {
     try_consume_context::<Signal<Language>>().map(|s|*s.read()).unwrap_or_else(Language::current)
 }
 pub fn bilingual(ja:String,en:String)->String {if language()==Language::Japanese{ja}else{en}}
+pub(super) fn weather_label(weather: crate::domain::shared::game::Weather) -> String {
+    use crate::domain::shared::game::Weather;
+    tr(match weather {
+        Weather::Sunny => "晴れ",
+        Weather::Cloudy => "曇り",
+        Weather::Rain => "雨天中止",
+        Weather::Indoor => "ドーム",
+    })
+}
+
 pub fn tr(source:&str)->String { translate(source,language()) }
 pub fn translate(source:&str,language:Language)->String {
     if language==Language::Japanese{return source.into();}
@@ -253,6 +263,10 @@ pub fn translate(source:&str,language:Language)->String {
         "シーズン"=>"Season", "全シーズン"=>"All seasons", "完了試合なし"=>"No completed games", "日付・チームを検索…"=>"Search date or team…", "試合を検索"=>"Search games",
         "前の週"=>"Previous week",
         "次の週"=>"Next week",
+        "晴れ"=>"Sunny",
+        "曇り"=>"Cloudy",
+        "雨天中止"=>"Rainout",
+        "振替"=>"Makeup",
         "試合はありません"=>"No games",
         "試合月"=>"Game month",
         "試合を読み込み中…"=>"Loading games…", "条件に一致する完了試合はありません。"=>"No completed games match the filters.",

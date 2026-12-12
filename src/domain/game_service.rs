@@ -16,7 +16,7 @@ use crate::domain::resolver::fielding_resolver::with_scheduled_outfield_air_dire
 use crate::domain::resolver::pitching_resolver::{PitchLocationSettings, PitchTimingEyeCompression};
 use crate::domain::seeded_diagnostic::derived_seed;
 use crate::domain::shared::batting_timing_or::SeasonBattingReference;
-use crate::domain::shared::game::{GameResult, GameSchedule, GameType, TB};
+use crate::domain::shared::game::{GameResult, GameSchedule, GameType, TB, Weather};
 use crate::domain::shared::injury::{apply_availability, sample_game_injuries};
 use crate::domain::shared::{
     player::{BatterInfo, Position},
@@ -41,6 +41,18 @@ use tracing::info;
 pub const GAME_SWING_SPEED_BONUS_MS: f64 = 2.0;
 pub const GAME_BATTING_EYE_REDUCTION: f64 = 0.25;
 const OPENING_LINEUP_SWING_SPEED_CAP_MS: f64 = 35.5;
+
+fn scheduled_weather(game: &GameSchedule, master_seed: Option<u64>) -> Weather {
+    if game.stadium.is_dome {
+        return Weather::Indoor;
+    }
+    // Keep weather draws independent of the pitch-by-pitch random stream.
+    let roll = match master_seed {
+        Some(seed) => RealRng::from_seed(derived_seed(seed ^ 0x5745_4154_4845_5200, game.id)).random(),
+        None => RealRng::new().random(),
+    };
+    Weather::pregame(false, roll)
+}
 
 fn adjusted_batter(
     mut batter: BatterInfo,
@@ -401,8 +413,13 @@ impl<R: GameRoundRepository> GameService<R> {
             self.repo.freeze_batting_timing_or_reference(season)?;
         }
 
-        // TODO: Check postponement
         for game_schedule in game_schedules {
+            let forecast = scheduled_weather(&game_schedule, master_seed);
+            let weather = self.repo.record_pregame_weather(game_schedule.id, forecast)?;
+            if weather == Weather::Rain {
+                info!(game_id = game_schedule.id, "game canceled before first pitch due to rain");
+                continue;
+            }
             info!("new game started");
 
             let rng = match master_seed {
@@ -816,7 +833,7 @@ mod tests {
     impl RecordingRepo {
         fn new(schedules: Vec<GameSchedule>) -> Self {
             Self {
-                settings: SimulationConfig::default(),
+                settings: SimulationConfig { scheduled_game_seed: Some(42), ..Default::default() },
                 schedules,
                 injury_history: InjuryHistory::new(),
                 load_error: false,
@@ -844,6 +861,10 @@ mod tests {
     }
 
     impl GameRoundWriter for RecordingRepo {
+        fn record_pregame_weather(&mut self, _id: u32, weather: crate::domain::shared::game::Weather) -> Result<crate::domain::shared::game::Weather> {
+            Ok(weather)
+        }
+
         fn load_simulation_settings(&self) -> Result<SimulationConfig> {
             Ok(self.settings.clone())
         }
@@ -1595,6 +1616,23 @@ mod tests {
         let disabled = run(false);
         assert!(disabled.player_entries.iter().any(|p| p.player_id == 2 && p.position == Position::C));
         assert!(disabled.injuries.is_empty());
+    }
+
+    #[test]
+    fn rain_skips_simulation_and_advances_the_round_only_outdoors() {
+        use super::{Weather, scheduled_weather};
+        let mut game = schedule(1);
+        game.stadium.is_dome = false;
+        let seed = (0..10000).find(|&n| scheduled_weather(&game, Some(n)) == Weather::Rain).unwrap();
+        for indoor in [false, true] {
+            game.stadium.is_dome = indoor;
+            let mut repo = RecordingRepo::new(vec![game.clone()]);
+            repo.settings.scheduled_game_seed = Some(seed);
+            let mut service = GameService { repo };
+            service.process_game_round().unwrap();
+            assert_eq!(service.repo.save_calls, usize::from(indoor));
+            assert_eq!(service.repo.update_calls, 1);
+        }
     }
 
     #[test]

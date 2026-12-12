@@ -7,6 +7,8 @@ CREATE TABLE game (
     seq INTEGER,
     planned_date TEXT NOT NULL,
     actual_date TEXT,
+    weather TEXT CHECK (weather IN ('Sunny','Cloudy','Rain','Indoor')),
+    makeup_for INTEGER,
     away_team_id INTEGER NOT NULL,
     home_team_id INTEGER NOT NULL,
     stadium_id INTEGER NOT NULL DEFAULT 1,
@@ -14,3 +16,4 @@ CREATE TABLE game (
     away_points INTEGER,
     home_points INTEGER
 );
+CREATE UNIQUE INDEX game_makeup_for ON game(makeup_for) WHERE makeup_for IS NOT NULL;
