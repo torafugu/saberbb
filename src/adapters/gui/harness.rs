@@ -362,10 +362,21 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
                     && (season.contains("記録なし") || if tab == "pitchers" {
                         season.contains("<h3>投手成績</h3>") && season.contains("投球データ")
                             && season.contains("交代完了") && !season.contains("グラフは投球割合")
-                    } else { season.contains("打率") }),
+                    } else { season.contains("打者成績") && season.contains("打率") }),
                 "missing season data on {tab}"
             );
             h.save(output, &format!("player-season-{tab}"))?;
+            if tab != "pitchers" && season.contains("打者成績") {
+                for label in ["打者成績", "対左投手", "対右投手", "打球方向データ", "得点圏成績"] {
+                    anyhow::ensure!(season.contains(label), "missing {label} on {tab}");
+                }
+                anyhow::ensure!(season.matches("class=\"zone-cells\"").count() == 2);
+                h.click("zones-total").await?;
+                anyhow::ensure!(h.html().matches("class=\"zone-cells\"").count() == 1);
+                h.save(output, &format!("player-total-{tab}"))?;
+                h.click("zones-split").await?;
+                anyhow::ensure!(h.html() == season, "zone split not restored on {tab}");
+            }
             h.click("player-tab-career").await?;
             anyhow::ensure!(!h.html().contains("<table"), "career should be blank");
             h.click("player-tab-abilities").await?;

@@ -534,7 +534,7 @@ fn score_game(
             line.rbi += rbi;
             if completed {
                 appearance = Some(ScoredAppearance {
-                    hit, rbi, sacrifice_fly, swung: row.get(24)?,
+                    hit, rbi, sacrifice_fly, risp, swung: row.get(24)?,
                 });
             }
         }
@@ -582,7 +582,23 @@ fn fill_game(conn: &Connection, game: u32) -> Result<()> {
     pitching.save(conn, game)
 }
 
+/// Reuse official scoring for sacrifice flies, steal timing and RBI on errors.
+pub(super) fn batter_appearances(
+    conn: &Connection,
+    game: u32,
+    player: i64,
+) -> Result<BTreeMap<u32, ScoredAppearance>> {
+    let mut appearances = BTreeMap::new();
+    score_game(conn, game, |seq, _, batter, appearance, _, _| {
+        if batter == Some(player) && let Some(pa) = appearance {
+            appearances.insert(seq, pa);
+        }
+    })?;
+    Ok(appearances)
+}
+
 pub(crate) struct ScoredAppearance {
+    pub risp: bool,
     pub hit: bool,
     pub rbi: u32,
     pub sacrifice_fly: bool,
