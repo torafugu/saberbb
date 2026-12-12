@@ -206,7 +206,7 @@ fn roster_batting_timing_reference(
     conn: &Connection,
     season: u16,
 ) -> Result<Option<SeasonBattingReference>, AppError> {
-    let mut statement = conn.prepare(&SEASON_BATTER_ROSTER_SQL.replace("{projection}", "b.*"))?;
+    let mut statement = conn.prepare(&SEASON_BATTER_ROSTER_SQL.replace("{projection}", "p.batting_side, b.*"))?;
     let mut rows = statement.query([season])?;
     let mut batters = Vec::new();
     while let Some(row) = rows.next()? {

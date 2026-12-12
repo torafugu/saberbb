@@ -53,6 +53,7 @@ pub fn games(season: u16, league: u16, team: u16, catalog: &Catalog) -> Result<V
 pub fn game(id: u32) -> Result<GameDetail> { Ok(app_context().game_repository.load_game_detail(id)?) }
 pub fn players(team: u16) -> Result<Vec<Player>> { Ok(app_context().game_repository.load_team_players(team)?) }
 mod grades;
+pub(crate) mod player_season;
 pub use grades::AbilityGrades;
 
 pub struct RosterStatus {

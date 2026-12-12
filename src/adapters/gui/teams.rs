@@ -1,4 +1,5 @@
 mod abilities;
+mod season;
 use abilities::player_tables;
 use super::locale::{bilingual, tr};
 use super::{
@@ -158,8 +159,16 @@ fn injury_text(severity: InjurySeverity) -> String {
     })
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum DetailTab {
+    Abilities,
+    Season,
+    Career,
+}
+
 #[component]
 fn TeamRoster(team: u16, refresh: u32) -> Element {
+    let mut detail = use_signal(|| DetailTab::Abilities);
     let mut selected = use_signal(|| None::<i64>);
     let mut tab = use_signal(|| RosterTab::Pitchers);
     let tabs = [
@@ -178,9 +187,31 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
     {
         return rsx! {
             div { class: "toolbar",
-                button { id: format!("player-back"), onclick: move |_| selected.set(None), {tr("戻る")} }
+                button { id: format!("player-back"), onclick: move |_| {
+                    detail.set(DetailTab::Abilities);
+                    selected.set(None);
+                }, {tr("戻る")} }
+                for (destination, key, label) in [
+                    (DetailTab::Abilities, "abilities", "能力"),
+                    (DetailTab::Season, "season", "今シーズンの成績"),
+                    (DetailTab::Career, "career", "通算成績"),
+                ] {
+                    button {
+                        key: "{key}", id: "player-tab-{key}",
+                        class: if detail() == destination { "active" } else { "" },
+                        aria_pressed: detail() == destination,
+                        onclick: move |_| detail.set(destination),
+                        {tr(label)}
+                    }
+                }
             }
-            {player_detail(player, status)}
+            {player_detail(player, status, detail() == DetailTab::Abilities)}
+            if detail() == DetailTab::Season {
+                season::Season {
+                    key: "{id}-{status.season}-{refresh}",
+                    id, year: status.season, pitcher: player.defense_skills.position == Position::P,
+                }
+            }
         };
     }
     rsx! {
@@ -241,7 +272,7 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
     }
 }
 
-fn player_detail(p: &Player, status: &viewing::RosterStatus) -> Element {
+fn player_detail(p: &Player, status: &viewing::RosterStatus, show_abilities: bool) -> Element {
     let date = status.date;
     rsx! {
         section { class: "panel player-detail",
@@ -257,12 +288,14 @@ fn player_detail(p: &Player, status: &viewing::RosterStatus) -> Element {
                 )} }
             }
         }
-        for (index, table) in player_tables(p, &status.grades).into_iter().enumerate() {
-            DataTable {
-                key: "player-{p.info.id}-{index}",
-                show_heading: table.title != "守備能力",
-                data: table,
-                interactive: false,
+        if show_abilities {
+            for (index, table) in player_tables(p, &status.grades).into_iter().enumerate() {
+                DataTable {
+                    key: "player-{p.info.id}-{index}",
+                    show_heading: table.title != "守備能力",
+                    data: table,
+                    interactive: false,
+                }
             }
         }
     }
