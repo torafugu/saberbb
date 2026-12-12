@@ -192,7 +192,7 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
                     selected.set(None);
                 }, {tr("戻る")} }
                 for (destination, key, label) in [
-                    (DetailTab::Abilities, "abilities", "能力"),
+                    (DetailTab::Abilities, "abilities", "選手の能力"),
                     (DetailTab::Season, "season", "今シーズンの成績"),
                     (DetailTab::Career, "career", "通算成績"),
                 ] {

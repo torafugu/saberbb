@@ -54,12 +54,12 @@ pub fn tr(source:&str)->String { translate(source,language()) }
 pub fn translate(source:&str,language:Language)->String {
     if language==Language::Japanese{return source.into();}
     let translated=match source {
-        "能力"=>"Abilities", "今シーズンの成績"=>"This season", "通算成績"=>"Career",
+        "選手の能力"=>"Player abilities", "今シーズンの成績"=>"This season", "通算成績"=>"Career",
         "QS率"=>"QS%", "無四球"=>"No-walk CG", "交代完了"=>"GF", "投球データ"=>"Pitch data",
         "球速(km/h)"=>"Speed (km/h)", "最高"=>"Max", "平均"=>"Avg", "投球割合"=>"Pitch mix",
         "全体"=>"Overall", "対左"=>"vs L", "対右"=>"vs R", "奪三振内訳"=>"K share", "空振り率"=>"SwStr%",
         "ゾーン別データ"=>"By zone", "対左打者"=>"vs LHB", "対右打者"=>"vs RHB",
-        "被打数 - 被安打"=>"AB - H", "グラフは投球割合（全体）を示します。"=>"Overall pitch mix",
+        "被打数 - 被安打"=>"AB - H",
         ".300以上"=>".300 or higher", ".200未満"=>"Below .200",
         "基準日"=>"As of", "身長"=>"Height", "体重"=>"Weight", "投"=>"Throws", "打"=>"Bats",
         "右"=>"R", "左"=>"L", "調子"=>"Form", "怪我"=>"Injury", "備考"=>"Notes",

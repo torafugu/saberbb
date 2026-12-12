@@ -19,7 +19,7 @@ pub(super) fn Season(id: i64, year: u16, pitcher: bool) -> Element {
         }
         Some(Ok(Some(SeasonData::Pitching(summary, data)))) => rsx! {
             section {class:"panel pitcher-season",
-                h3 {{tr("投手成績")} " · {year}"}
+                h3 {{tr("投手成績")}}
                 div {class:"table-scroll", table {
                     for line in summary.chunks(15) {
                         tbody {
@@ -125,7 +125,6 @@ fn pitch_mix(data: &Breakdown) -> Element {
                 div {for (i,(kind,_)) in pitches.iter().enumerate() {
                     div {class:"mix-key",span {style:"background:{COLORS[i]}"} "{kind}"}
                 }}
-                figcaption {class:"muted",{tr("グラフは投球割合（全体）を示します。")}}
             }
         }
     }

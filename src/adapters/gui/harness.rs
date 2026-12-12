@@ -343,7 +343,7 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
             h.click(&id).await?;
             let detail = h.html();
             anyhow::ensure!(
-                !detail.contains("<h3>守備能力</h3>") && detail.contains("戻る")
+                !detail.contains("<h3>守備能力</h3>") && detail.contains("戻る") && detail.contains("選手の能力")
                     && detail.contains(">守備位置</th>") && !detail.contains(">守備区分</th>")
                     && detail.contains(">守備範囲</th>") == player.fielder().is_ok()
                     && detail.contains("<h3>走塁能力</h3>") == (tab != "pitchers")
@@ -360,7 +360,8 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
             anyhow::ensure!(
                 !season.contains("class=\"error\"") && !season.contains("<h3>球種</h3>")
                     && (season.contains("記録なし") || if tab == "pitchers" {
-                        season.contains("投球データ") && season.contains("交代完了")
+                        season.contains("<h3>投手成績</h3>") && season.contains("投球データ")
+                            && season.contains("交代完了") && !season.contains("グラフは投球割合")
                     } else { season.contains("打率") }),
                 "missing season data on {tab}"
             );
