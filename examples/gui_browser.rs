@@ -14,7 +14,7 @@ async fn main() -> anyhow::Result<()> {
         schedule_repository:SqlScheduleRepository::new()?,statistics_repository:SqlStatRepository::new()? });
     let pool = dioxus_liveview::LiveViewPool::new();
     let router = Router::new()
-        .route("/", get(|| async { Html(format!("<!doctype html><html lang=\"ja\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>SABERBB GUI Test</title></head><body><div id=\"main\"></div>{}</body></html>",dioxus_liveview::interpreter_glue("ws://127.0.0.1:8787/ws"))) }))
+        .route("/", get(|| async { Html(format!("<!doctype html><html lang=\"ja\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>SABERBB GUI Test</title>{}</head><body><div id=\"main\"></div>{}</body></html>",saberbb::adapters::gui::LIVE_HEAD,dioxus_liveview::interpreter_glue("ws://127.0.0.1:8787/ws"))) }))
         .route("/ws", get(move |ws: WebSocketUpgrade| async move {
             ws.on_upgrade(move |socket| async move {
                 let _ = pool.launch(dioxus_liveview::axum_socket(socket), saberbb::adapters::gui::App).await;
