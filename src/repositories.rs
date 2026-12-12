@@ -1,4 +1,5 @@
 pub mod db;
+pub(crate) mod weather;
 mod fielding_scoring;
 mod fielding_statistics;
 pub mod game_repository;

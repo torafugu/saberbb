@@ -1,3 +1,4 @@
+use super::super::locale::weather_label;
 use super::{bilingual, tr};
 use crate::domain::shared::game::GameHeader;
 use chrono::{Datelike, Duration, NaiveDate};
@@ -102,12 +103,34 @@ fn day_group(
             div {
                 if let Some(games) = days.get(&day) {
                     for game in games {
-                        button { class: "result-match", id: format!("game-card-{}", game.id),
-                            onclick: { let id = game.id; move |_| onselect.call(Some(id)) },
-                            {club(&game.away_team.name, game.away_points, game.home_points, game)}
-                            strong { class: "result-score", "{game.away_points} - {game.home_points}" }
-                            {club(&game.home_team.name, game.home_points, game.away_points, game)}
-                            span { class: "result-venue", {game.stadium_name.as_deref().unwrap_or("—")} }
+                        if let (Some(away), Some(home)) = (game.away_points, game.home_points) {
+                            button { class: "result-match", id: format!("game-card-{}", game.id),
+                                onclick: { let id = game.id; move |_| onselect.call(Some(id)) },
+                                {club(&game.away_team.name, away, home, game)}
+                                strong { class: "result-score", "{away} - {home}" }
+                                {club(&game.home_team.name, home, away, game)}
+                                span { class: "result-venue",
+                                    {game.stadium_name.as_deref().unwrap_or("—")}
+                                    if let Some(weather) = game.weather {
+                                        small { {weather_label(weather)} }
+                                    }
+                                }
+                            }
+                        } else {
+                            div { class: "result-match rainout",
+                                span { class: "result-club", "{game.away_team.name}" }
+                                strong { class: "result-score",
+                                    if game.weather == Some(crate::domain::shared::game::Weather::Rain) { {tr("雨天中止")} }
+                                    else { "—" }
+                                }
+                                span { class: "result-club", "{game.home_team.name}" }
+                                span { class: "result-venue",
+                                    {game.stadium_name.as_deref().unwrap_or("—")}
+                                    if let Some(date) = game.makeup_date {
+                                        small { {tr("振替")} " " {date.format("%-m/%-d").to_string()} }
+                                    }
+                                }
+                            }
                         }
                     }
                 } else {

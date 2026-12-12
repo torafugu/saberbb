@@ -194,7 +194,7 @@ fn process_created_seasons(seasons: u8, progress: &mut impl FnMut(ScheduleProgre
         let season = entry.season;
         let total = entry.rounds;
         progress(ScheduleProgress::Processing { season, completed: 0, total });
-        process_season_with_progress(season, false, |completed| {
+        process_season_with_totals(season, false, |completed, total| {
             progress(ScheduleProgress::Processing { season, completed, total });
         })
         .with_context(|| format!("processing created season {season}"))?;
@@ -207,13 +207,14 @@ fn process_created_seasons(seasons: u8, progress: &mut impl FnMut(ScheduleProgre
 pub fn scheduled_seasons() -> Result<Vec<ScheduledSeason>> {
     let db = crate::repositories::db::DbClient::new()?;
     let conn = db.get_conn()?;
-    let mut stmt = conn.prepare(
+    let weather = crate::repositories::weather::column(&conn)?;
+    let mut stmt = conn.prepare(&format!(
         "SELECT season, COUNT(DISTINCT round_seq)
-         FROM game
-         WHERE actual_date IS NULL
+         FROM game g
+         WHERE actual_date IS NULL AND {weather} IS NOT 'Rain'
          GROUP BY season
-         ORDER BY season",
-    )?;
+         ORDER BY season"
+    ))?;
     let rows = stmt.query_map([], |row| Ok((row.get::<_, u16>(0)?, row.get::<_, i64>(1)?)))?;
     let mut seasons = Vec::new();
     for row in rows {
@@ -234,14 +235,32 @@ pub fn process_season(season: u16, analysis: bool) -> Result<()> {
 pub fn process_season_with_progress(
     season: u16,
     analysis: bool,
-    progress: impl FnMut(u16),
+    mut progress: impl FnMut(u16),
+) -> Result<()> {
+    process_season_with_totals(season, analysis, |completed, _| progress(completed))
+}
+
+pub(crate) fn process_season_with_totals(
+    season: u16,
+    analysis: bool,
+    mut progress: impl FnMut(u16, u16),
 ) -> Result<()> {
     let db = crate::repositories::db::DbClient::new()?;
-    let conn = db.get_conn()?;
-    let status = crate::domain::holdout_schedule::inspect(&conn)?;
-    drop(conn);
-    let rounds = pending_rounds_for_season(&status, season)?;
-    process_rounds_with_progress(rounds, analysis, progress)
+    let mut completed = 0u16;
+    loop {
+        let conn = db.get_conn()?;
+        let status = crate::domain::holdout_schedule::inspect(&conn)?;
+        drop(conn);
+        if completed > 0 && !status.pending_rounds.iter().any(|r| r.season == season) {
+            return Ok(());
+        }
+        // Rainouts can append rounds, including while playing makeups. Never
+        // consume a round belonging to a later, already scheduled season.
+        let rounds = pending_rounds_for_season(&status, season)?;
+        let total = completed.checked_add(rounds).context("Too many rounds in season")?;
+        process_rounds_with_progress(rounds, analysis, |n| progress(completed + n, total))?;
+        completed = total;
+    }
 }
 
 fn pending_rounds_for_season(status: &ScheduleStatus, season: u16) -> Result<u16> {

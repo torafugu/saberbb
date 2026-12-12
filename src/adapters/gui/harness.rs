@@ -779,7 +779,7 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
             && !h.html().contains("id=\"manage-process-amount\""),
         "process tab must use a season selector instead of a round count"
     );
-    let selected_season:i64=db.get_conn()?.query_row("SELECT MIN(season) FROM game WHERE actual_date IS NULL",[],|r|r.get(0))?;
+    let selected_season:i64=db.get_conn()?.query_row("SELECT MIN(season) FROM game WHERE actual_date IS NULL AND weather IS NOT 'Rain'",[],|r|r.get(0))?;
     h.event("manage-process-run","click",EventData::Mouse(SerializedMouseData::default()))?;
     h.event("manage-process-run","click",EventData::Mouse(SerializedMouseData::default()))?;
     let edits=h.dom.render_immediate_to_vec();h.apply(edits);
@@ -790,7 +790,7 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     h.click("nav-6").await?;
     h.save(output,"management-process-result")?;
     h.click("nav-0").await?;
-    let pending:i64=db.get_conn()?.query_row("SELECT COUNT(*) FROM game WHERE season=?1 AND actual_date IS NULL",[selected_season],|r|r.get(0))?;
+    let pending:i64=db.get_conn()?.query_row("SELECT COUNT(*) FROM game WHERE season=?1 AND actual_date IS NULL AND weather IS NOT 'Rain'",[selected_season],|r|r.get(0))?;
     let round:i64=db.get_conn()?.query_row("SELECT current_round_seq FROM game_season",[],|r|r.get(0))?;
     anyhow::ensure!(pending==0 && round>1,"the selected season must be processed to completion, pending={pending}, current_round_seq={round}; inspect management-process-result.html");
     anyhow::ensure!(count("player_game_batting")? > 0 && count("player_game_contact_state")? == 0,"normal GUI processing recorded contact diagnostics or saved no games");

@@ -17,13 +17,15 @@ pub fn inspect(conn:&Connection)->Result<ScheduleStatus> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     ensure!(rows.len()==1,"game_season must contain exactly one cursor row");
     let (season,round,scheduled)=rows[0];let mut pending:Vec<PlannedRound>=Vec::new();
-    for row in conn.prepare("SELECT season,round_seq,id FROM game WHERE actual_date IS NULL AND season>=?1 ORDER BY season,round_seq,id")?
+    let weather = crate::repositories::weather::column(conn)?;
+    let pending_sql = format!("FROM game g WHERE actual_date IS NULL AND {weather} IS NOT 'Rain'");
+    for row in conn.prepare(&format!("SELECT season,round_seq,id {pending_sql} AND season>=?1 ORDER BY season,round_seq,id"))?
         .query_map([season],|r|Ok((r.get::<_,u16>(0)?,r.get::<_,u16>(1)?,r.get::<_,u32>(2)?)))? {
         let (s,r,id)=row?;
         if pending.last().is_none_or(|p|p.season!=s||p.round_seq!=r) { pending.push(PlannedRound {season:s,round_seq:r,game_ids:Vec::new()}); }
         pending.last_mut().unwrap().game_ids.push(id);
     }
-    let past:i64=conn.query_row("SELECT COUNT(*) FROM game WHERE actual_date IS NULL AND season<?1",[season],|r|r.get(0))?;
+    let past:i64=conn.query_row(&format!("SELECT COUNT(*) {pending_sql} AND season<?1"),[season],|r|r.get(0))?;
     Ok(ScheduleStatus { current_season:season,current_round_seq:round,scheduled_season:scheduled,pending_rounds:pending,past_pending_games:past as u64 })
 }
 pub fn read_status(path:&Path)->Result<ScheduleStatus> {

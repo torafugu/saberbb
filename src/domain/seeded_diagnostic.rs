@@ -448,6 +448,9 @@ mod tests {
         }
     }
     impl crate::repositories::game_repository::GameRoundWriter for Repo {
+        fn record_pregame_weather(&mut self, _:u32, _:crate::domain::shared::game::Weather) -> Result<crate::domain::shared::game::Weather> {
+            unreachable!("frozen diagnostics replay fixed game cases")
+        }
         fn update_current_round_seq(&mut self)->Result<usize,crate::error::AppError> { self.updated+=1;Ok(1) }
     }
     #[test]

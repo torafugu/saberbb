@@ -49,7 +49,7 @@ impl JobRequest {
             }).map(Some),
             Operation::Process => {
                 let season = season.ok_or_else(|| anyhow::anyhow!("No season selected."))?;
-                management::process_season_with_progress(season, diagnostics, |completed| {
+                management::process_season_with_totals(season, diagnostics, |completed, amount| {
                     progress(JobProgress { operation: Operation::Process, amount, completed, season: Some(season) });
                 })?;
             }
@@ -144,8 +144,8 @@ pub(super) fn provide_controller(mut refresh: Signal<u32>) {
             if outcome.is_ok() {
                 let mut job = state.write();
                 job.phase = Some(operation);
-                job.amount = amount;
-                job.completed = amount;
+                job.amount = if operation == Operation::Process { job.amount.max(amount) } else { amount };
+                job.completed = job.amount;
                 job.season = season;
             }
             state.write().outcome = Some(outcome);

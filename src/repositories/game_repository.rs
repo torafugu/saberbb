@@ -4,7 +4,7 @@ use crate::domain::shared::injury::InjuryHistory;
 use crate::config::SimulationConfig;
 use crate::domain::shared::game::{
     Count, GameDetail, GameHeader, GamePitcherRuns, GameResult, GameSchedule, GameType, Inning,
-    TB, TeamGameScheduleView,
+    TB, TeamGameScheduleView, Weather,
 };
 use crate::domain::shared::game_stats::{
     PlayerGameBattingView, PlayerGameEntryView, PlayerGameHomeRunView,
@@ -37,6 +37,8 @@ pub trait GameResultWriter {
 }
 
 pub trait GameRoundWriter {
+    fn record_pregame_weather(&mut self, id: u32, weather: Weather) -> Result<Weather>;
+
     fn load_simulation_settings(&self) -> Result<SimulationConfig> {
         Ok(SimulationConfig::default())
     }
@@ -389,8 +391,24 @@ impl SqlGameRepository {
             .collect()
     }
 
+    fn weather_column(&self) -> Result<&'static str, AppError> {
+        let conn = self.db_client.get_conn()?;
+        Ok(super::weather::column(&conn)?)
+    }
+
+    fn makeup_date_column(&self) -> Result<&'static str, AppError> {
+        let conn = self.db_client.get_conn()?;
+        Ok(if super::fielding_scoring::has_column(&conn, "game", "makeup_for")? {
+            "(SELECT planned_date FROM game replacement WHERE replacement.makeup_for=g.id)"
+        } else {
+            "NULL"
+        })
+    }
+
     pub fn new() -> Result<Self> {
         let db_client = DbClient { db: SqlDb::new()? };
+        let mut conn = db_client.get_conn()?;
+        super::weather::upgrade(&mut conn)?;
         Ok(Self { db_client })
     }
 }
@@ -452,6 +470,11 @@ impl GameResultWriter for SqlGameRepository {
 }
 
 impl GameRoundWriter for SqlGameRepository {
+    fn record_pregame_weather(&mut self, id: u32, weather: Weather) -> Result<Weather> {
+        let mut conn = self.db_client.get_conn()?;
+        super::weather::record(&mut conn, id, weather)
+    }
+
     fn load_simulation_settings(&self) -> Result<SimulationConfig> {
         let conn = self.db_client.get_conn()?;
         super::simulation_settings::load_or_import(&conn)
@@ -469,14 +492,11 @@ impl GameRoundWriter for SqlGameRepository {
 impl ProcessedGameReader for SqlGameRepository {
     #[tracing::instrument(skip(self), err)]
     fn load_processed_seasons(&self) -> Result<Vec<u16>, AppError> {
-        let query = "SELECT season 
-                    FROM game
-                    INNER JOIN 
-                    game_season ON current_season >= season 
-                    WHERE actual_date IS NOT NULL
-                    GROUP BY season
-                    ORDER BY season";
-        self.db_client.query_rows::<u16>(query, params![])
+        let weather = self.weather_column()?;
+        let query = format!("SELECT DISTINCT g.season FROM game g
+            INNER JOIN game_season ON current_season >= g.season
+            WHERE g.actual_date IS NOT NULL OR {weather}='Rain' ORDER BY g.season");
+        self.db_client.query_rows::<u16>(&query, params![])
     }
 
     #[tracing::instrument(skip(self), fields(season = %season), err)]
@@ -491,8 +511,11 @@ impl ProcessedGameReader for SqlGameRepository {
         } else {
             "(SELECT NULL AS game_id, NULL AS pitcher_id, NULL AS decision WHERE 0)"
         };
+        let weather = self.weather_column()?;
+        let makeup_date = self.makeup_date_column()?;
         let query = format!(
-            "SELECT g.id, g.actual_date, g.away_team_id, away.name AS away_team_name,
+            "SELECT g.id, COALESCE(g.actual_date,g.planned_date) AS actual_date, {weather} AS weather, {makeup_date} AS makeup_date,
+                    g.away_team_id, away.name AS away_team_name,
                     g.home_team_id, home.name AS home_team_name, g.game_type,
                     g.away_points, g.home_points, stadium.name AS stadium_name,
                     MAX(CASE d.decision WHEN 'Win' THEN p.last_name END) AS winning_pitcher,
@@ -504,10 +527,10 @@ impl ProcessedGameReader for SqlGameRepository {
              LEFT JOIN stadium ON stadium.id = g.stadium_id
              LEFT JOIN {decisions} d ON d.game_id = g.id AND d.decision IN ('Win','Save','Loss')
              LEFT JOIN player_info p ON p.id = d.pitcher_id
-             WHERE g.season = ?1 AND g.actual_date IS NOT NULL
+             WHERE g.season = ?1 AND (g.actual_date IS NOT NULL OR {weather}='Rain')
                AND EXISTS (SELECT 1 FROM game_season s WHERE s.current_season > g.season
                    OR (s.current_season = g.season AND s.current_round_seq >= g.round_seq))
-             GROUP BY g.id ORDER BY g.actual_date, g.id"
+             GROUP BY g.id ORDER BY COALESCE(g.actual_date,g.planned_date), g.id"
         );
         self.db_client.query_rows::<GameHeader>(&query, params![season])
     }
@@ -517,7 +540,8 @@ impl GameScheduleReader for SqlGameRepository {
     #[tracing::instrument(skip(self), err)]
     fn load_game_schedules_to_process(&self) -> Result<Vec<GameSchedule>, AppError> {
         info!("load_game_schedules_to_process() started");
-        let query = "SELECT 
+        let weather = self.weather_column()?;
+        let query = format!("SELECT
                             g.id AS game_id,
                             g.season,
                             g.round_seq,
@@ -544,11 +568,11 @@ impl GameScheduleReader for SqlGameRepository {
                                 stadium st ON g.stadium_id = st.id
                             LEFT JOIN
                                 league l ON t_away.league_id = l.id
-                            WHERE g.actual_date IS NULL
-                            ORDER BY g.planned_date, g.seq, g.id";
+                            WHERE g.actual_date IS NULL AND {weather} IS NOT 'Rain'
+                            ORDER BY g.planned_date, g.seq, g.id");
         let mut game_schedules = self
             .db_client
-            .query_rows::<GameSchedule>(query, params![])?;
+            .query_rows::<GameSchedule>(&query, params![])?;
 
         for game_schedule in &mut game_schedules {
             game_schedule.away_team.players = self.load_team_players(game_schedule.away_team.id)?;
@@ -678,7 +702,9 @@ impl GameScheduleReader for SqlGameRepository {
         end_date: NaiveDate,
     ) -> Result<Vec<TeamGameScheduleView>, AppError> {
         info!("load_team_game_schedules() started");
-        let query = "SELECT 
+        let weather = self.weather_column()?;
+        let makeup_date = self.makeup_date_column()?;
+        let query = format!("SELECT
                             g.id,
                             g.planned_date,
                             g.actual_date,
@@ -686,7 +712,7 @@ impl GameScheduleReader for SqlGameRepository {
                             t_away.name AS away_team_name,
                             g.home_team_id, 
                             t_home.name AS home_team_name,
-                            g.game_type,
+                            g.game_type, {weather} AS weather, {makeup_date} AS makeup_date,
                             g.away_points,
                             g.home_points
                             FROM game g
@@ -697,10 +723,10 @@ impl GameScheduleReader for SqlGameRepository {
                             WHERE (g.away_team_id = ?1 OR g.home_team_id = ?1)
                                 AND g.planned_date >= ?2
                                 AND g.planned_date < ?3
-                            ORDER BY g.planned_date, g.round_seq, g.seq";
+                            ORDER BY g.planned_date, g.round_seq, g.seq");
 
         self.db_client
-            .query_rows::<TeamGameScheduleView>(query, params![team_id, start_date, end_date])
+            .query_rows::<TeamGameScheduleView>(&query, params![team_id, start_date, end_date])
     }
 }
 
@@ -708,14 +734,15 @@ impl GameDetailReader for SqlGameRepository {
     #[tracing::instrument(skip(self), fields(game_id = %game_id), err)]
     fn load_game_detail(&self, game_id: u32) -> Result<GameDetail, AppError> {
         info!("load_game_detail() started");
-        let query = "SELECT 
+        let weather = self.weather_column()?;
+        let query = format!("SELECT
                 g.id AS game_id,
                 g.actual_date,
                 g.away_team_id, 
                 t_away.name AS away_team_name,
                 g.home_team_id AS game_home_team_id,
                 t_home.name AS home_team_name,
-                g.game_type,
+                g.game_type, {weather} AS weather,
                 g.away_points,
                 g.home_points,
                 g.stadium_id AS stadium_id,
@@ -726,10 +753,10 @@ impl GameDetailReader for SqlGameRepository {
                 LEFT JOIN 
                     team t_home ON g.home_team_id = t_home.id
                 LEFT JOIN stadium st ON g.stadium_id = st.id
-                WHERE g.id = ?1";
+                WHERE g.id = ?1");
         let mut game = self
             .db_client
-            .query_row::<GameDetail>(query, params![game_id])?;
+            .query_row::<GameDetail>(&query, params![game_id])?;
 
         game.innings = self.load_innings(game.id)?;
         for inning in &mut game.innings {
@@ -1937,6 +1964,48 @@ mod tests {
     }
 
     #[test]
+    fn rainouts_are_atomic_repeatable_and_rescheduled_after_the_regular_season() {
+        use crate::domain::shared::game::Weather;
+        use crate::repositories::weather;
+        let (repo, path) = setup_repo();
+        seed_game_season(&repo, 2026, 1);
+        seed_teams(&repo);
+        seed_game_with_planned_date(&repo, 1, "2026-04-01", 1, 2);
+        seed_game_with_planned_date(&repo, 2, "2026-10-04", 2, 1);
+        seed_game(&repo, 3, 2027, 1, 1, None);
+        {
+            let mut db = conn(&repo);
+            weather::upgrade(&mut db).unwrap();
+            weather::upgrade(&mut db).unwrap();
+            assert_eq!(weather::record(&mut db, 1, Weather::Rain).unwrap(), Weather::Rain);
+            assert_eq!(weather::record(&mut db, 1, Weather::Sunny).unwrap(), Weather::Rain);
+            // Sunday season finale, Monday off, Tuesday makeup, then another rainout.
+            db.execute("UPDATE game_season SET current_round_seq=3", []).unwrap();
+            weather::record(&mut db, 4, Weather::Rain).unwrap();
+            let count: i64 = db.query_row(
+                "SELECT count(*) FROM game WHERE season=2026 AND away_team_id=1 AND home_team_id=2
+                 AND stadium_id=1 AND actual_date IS NULL AND game_type='Regular'
+                 AND ((makeup_for=1 AND round_seq=3 AND planned_date='2026-10-06')
+                   OR (makeup_for=4 AND round_seq=4 AND planned_date='2026-10-07'))",
+                [], |row| row.get(0),
+            ).unwrap();
+            assert_eq!(count, 2);
+            db.execute_batch("CREATE TRIGGER fail_makeup BEFORE INSERT ON game
+                BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
+            assert!(weather::record(&mut db, 5, Weather::Rain).is_err());
+            let pending = crate::domain::holdout_schedule::inspect(&db).unwrap();
+            let ids: Vec<_> = pending.pending_rounds.into_iter().flat_map(|r| r.game_ids).collect();
+            assert_eq!(ids, vec![2, 5, 3]);
+        }
+        let games = repo.load_processed_game_headers(2026).unwrap();
+        assert_eq!(games.len(), 2);
+        assert_eq!(games[0].makeup_date.unwrap().to_string(), "2026-10-06");
+        assert!(games.iter().all(|g| g.weather == Some(Weather::Rain)
+            && g.home_points.is_none() && g.away_points.is_none()));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
     fn load_processed_game_headers_returns_completed_games_for_season() {
         let (repo, path) = setup_repo();
         seed_game_season(&repo, 2026, 1);
@@ -1968,8 +2037,8 @@ mod tests {
         assert_eq!(games[0].home_team.id, 2);
         assert_eq!(games[0].home_team.name.as_ref(), "Home");
         assert!(matches!(games[0].game_type, GameType::Regular));
-        assert_eq!(games[0].away_points, 3);
-        assert_eq!(games[0].home_points, 2);
+        assert_eq!(games[0].away_points, Some(3));
+        assert_eq!(games[0].home_points, Some(2));
         std::fs::remove_file(path).ok();
     }
 

@@ -410,10 +410,20 @@ fn TeamSchedule(team:u16,refresh:u32,onopen:EventHandler<u32>)->Element {
             Some(Ok(games))=>rsx!{
                 if games.is_empty(){p {class:"empty",{tr("この月の日程はありません。")}}}
                 div {class:"game-list",for g in games {
-                    button {class:"game-card",disabled:g.actual_date.is_none(),onclick:{let id=g.id;move |_|onopen.call(id)},
+                    button {class:if g.weather == Some(crate::domain::shared::game::Weather::Rain) { "game-card rainout" } else { "game-card" },disabled:g.actual_date.is_none(),onclick:{let id=g.id;move |_|onopen.call(id)},
                         time {"{g.planned_date}"} strong {"{g.away_team.name}"}
-                        span {class:"score",{format!("{} : {}", g.away_points.map(|v|v.to_string()).unwrap_or_else(||"—".into()), g.home_points.map(|v|v.to_string()).unwrap_or_else(||"—".into()))}}
-                        strong {class:"home","{g.home_team.name}"} span {class:"tag",if g.actual_date.is_some(){{tr("結果を見る")}}else{{tr("未実施")}}}
+                        span {class:"score",
+                            if g.weather == Some(crate::domain::shared::game::Weather::Rain) { {tr("雨天中止")} }
+                            else if let (Some(away), Some(home)) = (g.away_points, g.home_points) { "{away} : {home}" }
+                            else { "— : —" }
+                        }
+                        strong {class:"home","{g.home_team.name}"}
+                        span {class:"tag",
+                            if let Some(weather) = g.weather.filter(|_| g.actual_date.is_some()) { {super::locale::weather_label(weather)} }
+                            else if g.actual_date.is_some() { {tr("結果を見る")} }
+                            else if let Some(date) = g.makeup_date { {tr("振替")} " " {date.format("%-m/%-d").to_string()} }
+                            else if g.weather.is_none() { {tr("未実施")} }
+                        }
                     }
                 }}
             },

@@ -29,6 +29,30 @@ use validator::Validate;
 
 pub const BASE_DISTANCE: f64 = 27.431;
 
+/// A decision made once before a scheduled game. Rain ends an outdoor fixture
+/// without a first pitch. Indoor games are independent of outdoor conditions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, EnumString, AsRefStr)]
+pub enum Weather {
+    Sunny,
+    Cloudy,
+    Rain,
+    Indoor,
+}
+
+impl Weather {
+    pub fn pregame(is_dome: bool, roll: f64) -> Self {
+        if is_dome {
+            Self::Indoor
+        } else if roll < 0.05 {
+            Self::Rain
+        } else if roll < 0.40 {
+            Self::Cloudy
+        } else {
+            Self::Sunny
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug, EnumString, AsRefStr)]
 #[strum(ascii_case_insensitive)]
 pub enum GameType {
@@ -84,6 +108,10 @@ pub struct GameSchedule {
 
 #[derive(Clone, Serialize, Deserialize, Debug, Validate)]
 pub struct TeamGameScheduleView {
+    #[serde(default)]
+    pub weather: Option<Weather>,
+    #[serde(default)]
+    pub makeup_date: Option<NaiveDate>,
     pub id: u32,
     pub planned_date: NaiveDate,
     pub actual_date: Option<NaiveDate>,
@@ -96,13 +124,17 @@ pub struct TeamGameScheduleView {
 
 #[derive(Clone, Serialize, Deserialize, Debug, Validate)]
 pub struct GameHeader {
+    #[serde(default)]
+    pub weather: Option<Weather>,
+    #[serde(default)]
+    pub makeup_date: Option<NaiveDate>,
     pub id: u32,
     pub actual_date: NaiveDate,
     pub away_team: Team,
     pub home_team: Team,
     pub game_type: GameType,
-    pub away_points: u8,
-    pub home_points: u8,
+    pub away_points: Option<u8>,
+    pub home_points: Option<u8>,
     #[serde(default)]
     pub stadium_name: Option<String>,
     #[serde(default)]
@@ -497,6 +529,8 @@ pub struct GamePitcherRuns {
 
 #[derive(Clone, Serialize, Deserialize, Debug, Validate)]
 pub struct GameDetail {
+    #[serde(default)]
+    pub weather: Option<Weather>,
     pub id: u32,
     pub actual_date: NaiveDate,
     pub away_team: Team,

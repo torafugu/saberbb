@@ -77,7 +77,9 @@ fn GameLoaded(game: SharedGame, tab: Signal<u8>) -> Element {
     let detail=&game.0;
     rsx!{
         div { class: "game-title",
-            p { class: "eyebrow", "{detail.actual_date} / {detail.game_type} / {detail.stadium.name}" }
+            p { class: "eyebrow", "{detail.actual_date} / {detail.game_type} / {detail.stadium.name}"
+                if let Some(weather) = detail.weather { " / " {super::locale::weather_label(weather)} }
+             }
             h2 { "{detail.away_team.name} vs {detail.home_team.name}" }
         }
         if tab()!=1 {DataTable {data:viewing::scoreboard(&final_c.final_scoreboard()),interactive:false,show_heading:false}}
