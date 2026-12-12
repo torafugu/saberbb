@@ -2409,3 +2409,33 @@ height with the required time margin. A filtered candidate merits inspection,
 but does not guarantee a catch. A late air probe says nothing about whether
 a ground ball could be stopped after bouncing. Missing probes stay unknown.
 Use `hit_examples_by_path` to locate individual games and counts for replay.
+
+### Paired airborne candidate filters
+
+Set `SABERBB_DB` to the season database. The command reads regular-season
+schedules and saved pregame inputs without saving games. Omit `--games` for
+the full schedule, or add `--games 3` for a smoke test.
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --seeds 73,101,20261204 --candidate-filter-comparison > candidate_filters_2026.json
+```
+
+Each scheduled simulation generates new contacts. For a given swing the four
+arms share the trajectory, fielders, runners and initial random state. The
+current arm must agree with live batting and air-out results. Only the
+scheduled result advances the game. This measures immediate changes and
+excludes subsequent lineup, pitching and score effects.
+
+* `current` keeps the scheduled search including the supplemental outfield allowance.
+* `direction` admits additional fielders outside the angle lane if distance permits.
+* `distance` admits additional fielders beyond the ball's final radius within the lane.
+* `both` admits either exclusion, including players failing both checks.
+
+Additional searches cover all positions and require a viable fine air probe.
+The normal airborne interception and error checks still apply. Ordinary
+searches, existing air attempts and ground pickup rules retain priority.
+Compare `paired_babip`, `pooled.totals`, `pooled.by_angle` and `pooled.by_ev_ms`.
+Check matched BIP against each seed's `all_bip` for coverage (e.g. bunts can
+bypass the swing replay). `changes` counts batting-result transitions.
+`hit_to_air_out` excludes other ways to lose a hit. Example counts refer to
+seeded simulations, not the original saved play numbers.

@@ -77,6 +77,8 @@ pub use airborne_lift_audit::{
 mod lift_line_drive_trace;
 pub use lift_line_drive_trace::{LineDriveArm, LineDriveTrace};
 mod outfield_depth_audit;
+mod candidate_audit;
+pub use candidate_audit::{CandidatePlay, with_candidate_audit};
 mod infield_position_audit;
 pub use infield_position_audit::{
     GrounderOutcome, INFIELD_SHIFT_ANGLE_DEG, INFIELD_SHIFT_ARMS, InfieldPositionPlay,
@@ -2412,6 +2414,9 @@ impl GameState {
             swing_contact,
             flight,
         );
+        let candidate_play = candidate_audit::prepare(
+            self, pitcher_id, batter_id, batter.batting_side, swing_contact, flight,
+        );
         let depth_play = outfield_depth_audit::prepare(
             self,
             pitcher_id,
@@ -2458,6 +2463,9 @@ impl GameState {
             pair.record(self, count_seq, flight);
         }
         if let Some(play) = lift_play {
+            play.record(self, count_seq);
+        }
+        if let Some(play) = candidate_play {
             play.record(self, count_seq);
         }
         if let Some(play) = depth_play {
