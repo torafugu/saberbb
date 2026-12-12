@@ -393,6 +393,7 @@ fn LeagueSetup(busy: bool, refresh: u32) -> Element {
         }
         match current.read().as_ref() {
             Some(Ok(rows)) => rsx! {
+                h2 { class: "current-teams-heading", {tr("現在のチーム情報")} }
                 div { class: "table-scroll", table {
                     thead { tr {
                         for label in ["リーグ","チーム","本拠地","ホーム球場","球場種別","両翼 (m)","左中間 (m)","中堅 (m)","右中間 (m)","フェンス高 (m)"] {

@@ -281,6 +281,7 @@ pub fn translate(source:&str,language:Language)->String {
         "リーグ名・チーム名と本拠地を抽選します。東京23区と大阪市は各2チームまで、その他の都市は各1チームまでです。"=>"League names, team names and home cities are drawn at random. Tokyo and Osaka can each host two teams. Other cities can host one.",
         "リーグ数"=>"Leagues",
         "既存のリーグ・チーム、選手・監督、全日程と試合データを削除することを確認しました。"=>"I confirm deletion of all existing leagues, teams, players, managers, schedules and game data.",
+        "現在のチーム情報"=>"Current team information",
         "本拠地"=>"Home city",
         "ホーム球場"=>"Home stadium",
         "球場種別"=>"Type",
