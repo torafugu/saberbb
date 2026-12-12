@@ -170,6 +170,17 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
     let roster = use_resource(use_reactive((&team, &refresh), |(team, _refresh)| async move {
         blocking(move || Ok((viewing::players(team)?, viewing::manager_profile(team)?, viewing::roster_status(team)?))).await
     }));
+    if let Some(id) = selected()
+        && let Some(Ok((players, _, status))) = roster.read().as_ref()
+        && let Some(player) = players.iter().find(|p| p.info.id == id)
+    {
+        return rsx! {
+            div { class: "toolbar",
+                button { id: format!("player-back"), onclick: move |_| selected.set(None), {tr("戻る")} }
+            }
+            {player_detail(player, status.date)}
+        };
+    }
     rsx! {
         div { class: "tabs", role: "group", aria_label: tr("選手一覧"),
             for (group, id, label) in tabs {
@@ -222,23 +233,26 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
                             }
                         }}
                     }}}
-                    if let Some(p)=players.iter().find(|p|Some(p.info.id)==selected() && tab().includes(p.defense_skills.position)) {
-                        section { class: "panel player-detail",
-                            h2 { "{p.info.full_name()}" }
-                            p { class: "muted", "#{p.info.uniform_number} · {p.defense_skills.position}" }
-                            if let Some(bio) = &p.info.bio {
-                                p { {bilingual(
-                                    format!("生年月日 {}（{}歳） · 身長 {} cm · 体重 {} kg · 出身地 {}", bio.birth_date, p.info.age_on(status.date).unwrap_or_default(), bio.height_cm, bio.weight_kg, bio.birthplace),
-                                    format!("Born {} (age {}) · Height {} cm · Weight {} kg · Birthplace {}", bio.birth_date, p.info.age_on(status.date).unwrap_or_default(), bio.height_cm, bio.weight_kg, bio.birthplace),
-                                )} }
-                            }
-                        }
-                        for (index, table) in player_tables(p).into_iter().enumerate() {
-                            DataTable {key:"player-{p.info.id}-{index}",data:table,interactive:false}
-                        }
-                    }
                 }
             },
+        }
+    }
+}
+
+fn player_detail(p: &Player, date: NaiveDate) -> Element {
+    rsx! {
+        section { class: "panel player-detail",
+            h2 { "{p.info.full_name()}" }
+            p { class: "muted", "#{p.info.uniform_number} · {p.defense_skills.position}" }
+            if let Some(bio) = &p.info.bio {
+                p { {bilingual(
+                    format!("生年月日 {}（{}歳） · 身長 {} cm · 体重 {} kg · 出身地 {}", bio.birth_date, p.info.age_on(date).unwrap_or_default(), bio.height_cm, bio.weight_kg, bio.birthplace),
+                    format!("Born {} (age {}) · Height {} cm · Weight {} kg · Birthplace {}", bio.birth_date, p.info.age_on(date).unwrap_or_default(), bio.height_cm, bio.weight_kg, bio.birthplace),
+                )} }
+            }
+        }
+        for (index, table) in player_tables(p).into_iter().enumerate() {
+            DataTable {key:"player-{p.info.id}-{index}",data:table,interactive:false}
         }
     }
 }
