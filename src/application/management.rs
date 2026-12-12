@@ -9,6 +9,9 @@ use crate::domain::{game_service::GameService, holdout_schedule::ScheduleStatus,
 use crate::repositories::manager_repository::SqlManagerRepository;
 use crate::I18nManager;
 
+mod leagues;
+pub use leagues::{create_leagues, league_teams, team_limit};
+
 #[derive(Clone, Debug)]
 pub struct GenerationReport { pub players: u16, pub managers: usize }
 
@@ -94,6 +97,12 @@ pub fn delete_players_and_managers() -> Result<()> {
     let db = crate::repositories::db::DbClient::new()?;
     let mut conn = db.get_conn()?;
     let tx = conn.transaction()?;
+    clear_personnel(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn clear_personnel(tx: &rusqlite::Connection) -> Result<()> {
     // Catcher attributes are optional in databases created before catcher profiles.
     if tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='catcher_info' AND type='table')", [], |r| r.get::<_,bool>(0))? {
         tx.execute("DELETE FROM catcher_info", [])?;
@@ -102,7 +111,6 @@ pub fn delete_players_and_managers() -> Result<()> {
         tx.execute(&format!("DELETE FROM {table}"), [])
             .with_context(|| format!("failed to delete {table} rows"))?;
     }
-    tx.commit()?;
     Ok(())
 }
 
@@ -299,7 +307,7 @@ fn prepare_next_round(conn: &mut rusqlite::Connection) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn populated_game_database() -> rusqlite::Connection {
+    pub(super) fn populated_game_database() -> rusqlite::Connection {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         for table in GAME_DATA_TABLES {
             conn.execute_batch(&format!(

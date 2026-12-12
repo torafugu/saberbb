@@ -4,7 +4,6 @@ use crate::repositories::schedule_repository::ScheduleRepository;
 use crate::t;
 use anyhow::{Context, Result, ensure};
 use chrono::{Datelike, Duration, NaiveDate};
-use std::collections::HashMap;
 use std::collections::VecDeque;
 
 pub struct ScheduleService<R: ScheduleRepository> {
@@ -37,16 +36,9 @@ impl<R: ScheduleRepository> ScheduleService<R> {
             );
 
             let mut dequed_teams = VecDeque::from(league.teams.clone());
-            // let mut game_rounds = Vec::new();
             let mut current_date = game_season.start_date;
-
-            // Initialize the map with team IDs as keys and 0 as the starting game count
-            let mut games_played: HashMap<u16, u16> =
-                league.teams.iter().map(|t| (t.id as u16, 0)).collect();
-
-            // We need a reference key for the while loop condition
-            let first_team_id = league.teams[0].id;
-            let mut round_seq = 1;
+            let teams = dequed_teams.len() as u16;
+            let odd = teams % 2 == 1;
             let mut game_schedules = Vec::new();
             let number_of_games = league
                 .number_of_games
@@ -56,18 +48,23 @@ impl<R: ScheduleRepository> ScheduleService<R> {
                 .base_four_seam_speed
                 .unwrap_or(Self::DEFAULT_BASE_FOUR_SEAM_SPEED);
 
-            while *games_played.get(&first_team_id).unwrap_or(&0) < number_of_games {
+            // An odd league needs complete rotations so every team gets the same
+            // number of byes. The first slot sits out instead of playing the middle.
+            let series = number_of_games.div_ceil(3);
+            let rounds = if odd {
+                series.div_ceil(teams - 1) * teams
+            } else {
+                series
+            };
+            for round_seq in 1..=rounds {
                 current_date = next_playable_date(current_date);
-
                 let mut temp_teams = dequed_teams.clone();
                 let mut pairings = Vec::new();
-                let fixed = temp_teams
-                    .pop_front()
-                    .context("league team queue unexpectedly empty")?;
-                let n = temp_teams.len(); // this value must be 5
-                // let round_seq = round_count + 1;
-
-                pairings.push((fixed, temp_teams[n / 2].clone())); // match the center of the temp_teams and the fixed team
+                let fixed = temp_teams.pop_front().context("empty team queue")?;
+                let n = temp_teams.len();
+                if !odd {
+                    pairings.push((fixed, temp_teams[n / 2].clone()));
+                }
                 for i in 0..(n / 2) {
                     pairings.push((temp_teams[i].clone(), temp_teams[n - 1 - i].clone()));
                 }
@@ -84,44 +81,30 @@ impl<R: ScheduleRepository> ScheduleService<R> {
                             (t_b, t_a)
                         };
 
-                        if *games_played.get(&home.id).unwrap_or(&0) < number_of_games {
-                            // last_game_id += 1;
-                            game_schedules.push(GameSchedule {
-                                id: 0, // Dummy
-                                season: game_season.season + 1,
-                                round_seq: round_seq,
-                                seq: day_offset + 1,
-                                planned_date: game_date,
-                                home_team: home.clone(),
-                                away_team: away.clone(),
-                                stadium: Stadium::default(),
-                                game_type: GameType::Regular,
-                                max_inning,
-                                base_four_seam_speed,
-                            });
-                        }
-                    }
-                }
-                // game_rounds.push(game_round);
-
-                for (t_a, t_b) in &pairings {
-                    if let Some(count) = games_played.get_mut(&(t_a.id)) {
-                        *count += 3;
-                    }
-                    if let Some(count) = games_played.get_mut(&(t_b.id)) {
-                        *count += 3;
+                        game_schedules.push(GameSchedule {
+                            id: 0, // Dummy
+                            season: game_season.season + 1,
+                            round_seq,
+                            seq: day_offset + 1,
+                            planned_date: game_date,
+                            home_team: home.clone(),
+                            away_team: away.clone(),
+                            stadium: Stadium::default(),
+                            game_type: GameType::Regular,
+                            max_inning,
+                            base_four_seam_speed,
+                        });
                     }
                 }
 
                 // Change to 3 days after. (Move to the next card.)
                 current_date += Duration::days(3);
 
-                // Roll the teams (1st id fixed)
+                // Rotate the bye as well for odd team counts.
                 let last = dequed_teams
                     .pop_back()
                     .context("league team queue unexpectedly empty during rotation")?;
-                dequed_teams.insert(1, last);
-                round_seq += 1;
+                dequed_teams.insert(if odd { 0 } else { 1 }, last);
             }
 
             self.repo
@@ -156,6 +139,31 @@ mod tests {
             .iter()
             .filter(|schedule| schedule.home_team.id == team_id || schedule.away_team.id == team_id)
             .count()
+    }
+
+    #[test]
+    fn odd_leagues_rotate_byes_and_balance_home_and_away() {
+        for n in [5, 7, 9] {
+            let mut league = league(1, 1);
+            league.teams = (1..=n)
+                .map(crate::domain::test_support::minimal_team)
+                .collect();
+            let mut service = ScheduleService {
+                repo: RecordingRepo::new(vec![league]),
+            };
+            service.schedule_season().unwrap();
+            let games = &service.repo.saved_batches[0];
+            let mut played = std::collections::HashSet::new();
+            for g in games {
+                for id in [g.home_team.id, g.away_team.id] {
+                    assert!(played.insert((g.planned_date, id)));
+                }
+            }
+            for id in 1..=n {
+                assert_eq!(team_game_count(games, id), 144);
+                assert_eq!(games.iter().filter(|g| g.home_team.id == id).count(), 72);
+            }
+        }
     }
 
     #[test]

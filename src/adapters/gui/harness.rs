@@ -820,6 +820,22 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     h.input("manage-schedule-amount","input","1").await?;
     h.click("manage-schedule-run").await?;
     anyhow::ensure!(count("player_game_batting")? > 0 && count("player_game_contact_state")? == 0,"scheduling with process games did not simulate the created schedule without diagnostics");
+    h.click("management-leagues").await?;
+    h.input("manage-teams-0", "change", "10").await?;
+    h.input("manage-league-count", "change", "2").await?;
+    h.input("manage-teams-1", "change", "5").await?;
+    h.click("manage-leagues-run").await?;
+    anyhow::ensure!(count("game")? > 0, "unconfirmed setup deleted games");
+    h.input("manage-leagues-confirm", "change", "true").await?;
+    h.click("manage-leagues-run").await?;
+    anyhow::ensure!(count("league")? == 2 && count("team")? == 11, "expected 6 + 5 teams");
+    for table in ["player_info", "manager", "team_manager", "game", "player_game_batting"] {
+        anyhow::ensure!(count(table)? == 0, "league setup left rows in {table}");
+    }
+    for (_, name, city) in crate::application::management::league_teams()? {
+        anyhow::ensure!(h.html().contains(&name) && city.is_some(), "missing team or home city");
+    }
+    h.save(output, "management-leagues")?;
     println!("GUI management checks passed: validation, languages, error recovery, manager-only and player generation, delete players, scheduling, delete games, schedule processing, processing, diagnostics, duplicate suppression, navigation survival, automatic refresh and statistics.");
     Ok(())
 }
