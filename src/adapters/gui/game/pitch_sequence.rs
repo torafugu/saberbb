@@ -111,7 +111,7 @@ pub(super) fn render(
     Some((sequence, matchup))
 }
 
-fn pitch_result(b: &PlayerGameBattingView, x: f64, y: f64) -> String {
+pub(super) fn pitch_result(b: &PlayerGameBattingView, x: f64, y: f64) -> String {
     if b.result == BattingResult::Take && !b.catcher_passed_ball {
         if x.abs() <= 1.0 && y.abs() <= 1.0 {
             bilingual("見逃しストライク".into(), "Called strike".into())

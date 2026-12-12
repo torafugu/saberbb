@@ -9,6 +9,7 @@ use crate::repositories::stat_cache::{ReplayFigures, ReplayMatchups, ScoredAppea
 use std::collections::{BTreeMap, HashMap};
 
 pub(super) struct Pregame {
+    pub(super) bases: BTreeMap<u16, [Option<i64>; 3]>,
     batting: BTreeMap<i64, (u32, u32)>,
     era: BTreeMap<i64, f64>,
 }
@@ -35,11 +36,15 @@ impl Pregame {
         let era = q
             .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        Ok(Self { batting, era })
+        Ok(Self {
+            batting,
+            era,
+            bases: Default::default(),
+        })
     }
 
     pub fn frame(
-        &self,
+        &mut self,
         schedule: &GameSchedule,
         s: &GameState,
         paused: bool,
@@ -91,6 +96,12 @@ impl Pregame {
             .filter(|r| r.event == RunningEvent::TagUp && r.runs_scored > 0)
             .map(|r| r.count_seq)
             .collect();
+        let points: HashMap<_, _> = innings
+            .iter()
+            .flat_map(|i| &i.counts)
+            .filter(|c| c.point > 0)
+            .map(|c| (c.seq, u32::from(c.point)))
+            .collect();
         for b in &g.player_battings {
             let batter = info(&b.batter_id).context("Missing batter")?;
             let hit = matches!(b.result, B::Single | B::Double | B::Triple | B::HomeRun);
@@ -119,9 +130,40 @@ impl Pregame {
                         .then_some(ScoredAppearance {
                             hit,
                             sacrifice_fly: sf,
-                            swung: None,
+                            swung: b.swing_decision.map(|d| d.swung),
                             risp: false,
-                            rbi: 0,
+                            rbi: points.get(&b.count_seq).map_or(0, |&runs| {
+                                // A run on ball four only earns an RBI if forced.
+                                if b.result == B::DoublePlay
+                                    || (matches!(b.result, B::Walk | B::HitByPitch)
+                                        && !self
+                                            .bases
+                                            .get(&b.count_seq.saturating_sub(1))
+                                            .is_some_and(|bases| bases.iter().all(Option::is_some)))
+                                    || b.fielding_misplays.iter().flatten().any(|m| {
+                                        m.error.as_ref().is_some_and(|e| e.prevented_double_play)
+                                    })
+                                {
+                                    return 0;
+                                }
+                                let errors = b
+                                    .fielding_misplays
+                                    .iter()
+                                    .flatten()
+                                    .filter_map(|m| m.error.as_ref())
+                                    .map(|e| u32::from(e.runs_scored_on_error))
+                                    .sum::<u32>();
+                                let steals = g
+                                    .player_runnings
+                                    .iter()
+                                    .filter(|r| {
+                                        r.count_seq == b.count_seq
+                                            && r.event == RunningEvent::BaseSteal
+                                    })
+                                    .map(|r| u32::from(r.runs_scored))
+                                    .sum::<u32>();
+                                runs.saturating_sub(errors + steals)
+                            }),
                         }),
                     pitcher: Some(b.pitcher_id),
                     era: self.era.get(&b.pitcher_id).copied(),
@@ -151,9 +193,6 @@ impl Pregame {
         for r in &g.player_runnings {
             if r.event == RunningEvent::PickoffError {
                 *errors.entry(r.count_seq).or_default() += 1;
-            }
-            if r.count_seq + 1 != s.count_seq {
-                continue;
             }
             running.push(PlayerGameRunningView {
                 count_seq: r.count_seq,
@@ -212,7 +251,13 @@ impl Pregame {
             .as_ref()
             .map(|b| b.id)
             .or_else(|| lineup.next_position_player().map(|p| p.id));
+        // Keep post-play occupancy even on pitches without a running record.
+        // Paused substitutions affect the next pitch, never the recorded past.
+        self.bases.entry(s.count_seq - 1).or_insert_with(|| {
+            [r.runner_1st, r.runner_2nd, r.runner_3rd].map(|v| v.map(|runner| runner.id))
+        });
         Ok(Frame {
+            bases: self.bases.clone(),
             game: Arc::new(game),
             stats,
             paused,

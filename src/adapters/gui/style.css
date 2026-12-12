@@ -334,3 +334,15 @@ td .table-cell-action { border: 0; background: transparent; }
 .live-subs {background:#edf6f3;border-left:4px solid #146b60}
 .live-subs strong {color:#146b60;margin-right:8px}
 .live-subs select {max-width:100%}
+
+.live-result {
+  position:absolute; inset: 4% 0 auto; z-index:1; display:grid; justify-items:center;
+  padding:4px 0; background:rgba(248,250,249,.84); pointer-events:none;
+}
+.live-result strong,.live-result span {
+  background:rgba(212,224,221,.94);width:fit-content;min-width:60%;text-align:center;
+  padding:0 10px;line-height:1.35;color:#303839;font-weight:750;
+}
+.live-result strong {font-size:clamp(16px,6.4cqi,30px)}
+.live-result span {font-size:clamp(12px,4.5cqi,21px)}
+.live-result.live-hit strong {color:#e40000}

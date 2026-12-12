@@ -557,6 +557,7 @@ fn field_svg(
     if !ball_path.is_empty() {
         let mut track = svg::node::element::Group::new()
             .set("id", "batted-ball-path")
+            .set("data-scale",scale).set("data-x",home_x).set("data-y",home_y)
             .set("clip-path", "url(#stadium-boundary)");
         let (mut x, mut y) = (home_x, home_y);
         for segment in ball_path {

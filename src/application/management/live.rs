@@ -87,6 +87,7 @@ pub struct Frame {
     pub batter: Option<i64>,
     pub runners: [Option<PlayerInfo>; 3],
     pub notice: Option<String>,
+    pub bases: std::collections::BTreeMap<u16, [Option<i64>; 3]>,
 }
 
 pub enum Finish {
@@ -228,5 +229,6 @@ pub fn play(
         batter: None,
         runners: [None, None, None],
         notice: None,
+        bases: session.prior.bases,
     }))
 }

@@ -10,6 +10,8 @@ mod teams;
 mod tactics;
 mod matchup_lab;
 
+pub const LIVE_HEAD: &str = concat!("<script>", include_str!("gui/game/presentation.js"), "</script>");
+
 #[cfg(feature = "desktop")]
 pub fn launch() {
     use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
@@ -17,7 +19,7 @@ pub fn launch() {
         .with_title("SABERBB — Game & Statistics")
         .with_inner_size(LogicalSize::new(1440.0, 960.0));
     dioxus::LaunchBuilder::desktop()
-        .with_cfg(Config::new().with_window(window).with_menu(None))
+        .with_cfg(Config::new().with_window(window).with_menu(None).with_custom_head(LIVE_HEAD.into()))
         .launch(app::App);
 }
 

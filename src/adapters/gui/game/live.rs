@@ -13,6 +13,7 @@ pub(in crate::adapters::gui) fn LiveGame(
     mut dirty: Signal<bool>,
 ) -> Element {
     let mut upcoming = use_resource(move || blocking(move || live::next_game(team)));
+    let mut reviewing = use_signal(|| false);
     let mut commands = use_signal(|| None::<mpsc::Sender<Command>>);
     let mut current = use_signal(|| None::<Arc<Frame>>);
     let mut finished = use_signal(|| None::<&'static str>);
@@ -69,6 +70,7 @@ pub(in crate::adapters::gui) fn LiveGame(
             let worker =
                 tokio::task::spawn_blocking(move || live::play(game, rx, updates, INTERVAL));
             while let Some(frame) = frames.recv().await {
+                reviewing.set(false);
                 current.set(Some(Arc::new(frame)));
                 waiting.set(false);
             }
@@ -130,12 +132,18 @@ pub(in crate::adapters::gui) fn LiveGame(
                         button {onclick:move |_|confirm.set(false),{tr("戻る")}}
                         button {id:format!("live-discard"),onclick:move |_|send(Command::Discard),{tr("破棄する")}}
                     }
+                } else if reviewing() {
+                    p {class:"muted",{bilingual("振り返り中です。選手交代は最新のカウントで行えます。進行すると停止位置から再開します。".into(),"Reviewing earlier pitches. Return to the latest count to substitute. Play resumes from the pause point.".into())}}
                 } else {
                     {substitutions(f,team,outgoing,incoming,waiting(),move |out,id|send(Command::Replace(out,id)))}
                 }
             }
             div { id:format!("live-count"), "data-count":f.game.innings.iter().map(|i|i.counts.len()).sum::<usize>().to_string(),
-                {replay_body(SharedGame(f.game.clone()),viewing::final_game_cursor((*f.game).clone()),None,Some(Ok(&f.stats)),active().then_some(f))}
+                if f.paused {
+                    Review { current, reviewing }
+                } else {
+                    {replay_body(SharedGame(f.game.clone()),viewing::final_game_cursor((*f.game).clone()),None,Some(Ok(&f.stats)),Some(f))}
+                }
             }
         }
     }
@@ -225,4 +233,24 @@ fn substitutions(
             if let Some(message)=&f.notice {span {role:"alert","{message}"}}
         }
     }
+}
+
+#[component]
+fn Review(current: Signal<Option<Arc<Frame>>>, mut reviewing: Signal<bool>) -> Element {
+    let frame = current().expect("paused frame");
+    let cursor = use_signal(|| viewing::final_game_cursor((*frame.game).clone()));
+    let end = frame
+        .game
+        .innings
+        .last()
+        .and_then(|i| i.counts.last())
+        .map(|c| c.seq);
+    use_effect(move || reviewing.set(Some(cursor.read().count_seq) != end));
+    replay_body(
+        SharedGame(frame.game.clone()),
+        cursor.read().clone(),
+        Some(cursor),
+        Some(Ok(&frame.stats)),
+        Some(&frame),
+    )
 }

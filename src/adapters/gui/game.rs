@@ -1,4 +1,5 @@
 mod live;
+mod presentation;
 pub(super) use live::LiveGame;
 mod weekly;
 mod batting_box;
@@ -163,7 +164,9 @@ fn replay_body(
     };
     let current=positions.iter().position(|(_,_,seq)|*seq==c.count_seq).unwrap_or(0);
     let max=positions.len().saturating_sub(1);
-    let current_board = viewing::scoreboard(&c.current_scoreboard());
+    let mut board = c.current_scoreboard();
+    if live.is_some() { board.max_inning_num = board.max_inning_num.max(9); }
+    let current_board = viewing::scoreboard(&board);
     half_inning_starts.retain(|&(row, column), _| {
         current_board.rows[row].get(column).is_some_and(|score| score.parse::<u8>().is_ok())
     });
@@ -176,13 +179,18 @@ fn replay_body(
     let base_runners = runners_view.as_ref().map_or([None; 3], |play| {
         [play.runner_1st.as_ref(), play.runner_2nd.as_ref(), play.runner_3rd.as_ref()]
     });
-    let base_runners = live.map_or(base_runners, |frame| frame.runners.each_ref().map(Option::as_ref));
-    let lineup_seq = c.count_seq + u16::from(live.is_some());
-    let active = live.map_or_else(|| batting.map(|b| b.batter.id), |frame| frame.batter);
+    let edge=live.filter(|f| current==max && f.next.0!=0);
+    let base_runners = if let Some(frame)=edge {
+        frame.runners.each_ref().map(Option::as_ref)
+    } else if let Some(ids)=live.and_then(|f|f.bases.get(&c.count_seq)) {
+        ids.map(|id|id.and_then(|id|game.0.player_entries.iter().find(|e| e.player.id==id).map(|e| &e.player)))
+    } else { base_runners };
+    let lineup_seq = c.count_seq + u16::from(edge.is_some());
+    let active = edge.map_or_else(|| batting.map(|b| b.batter.id), |frame| frame.batter);
     let runners = base_runners.map(|runner| runner.is_some());
     let inning = crate::I18nManager::global().inning(c.inning_seq, c.inning_tb);
     let (sequence, matchup) = pitch_sequence::render(
-        &game.0, &c, matchups, live.is_some(),
+        &game.0, &c, matchups, live.is_some_and(|f| f.next.0!=0),
     ).unzip();
     rsx!{
         if let Some(mut cursor) = cursor {
@@ -252,6 +260,9 @@ fn replay_body(
             div { class: "replay-field-column",
                 section {class:"replay-runners",
                     div { class: "replay-field-diagram",
+                        if let Some(frame)=live {
+                            {presentation::overlay(frame, &c, runners)}
+                        }
                         ReplayField {game: game.clone(), runners, positions: count.fielding_positions.unwrap_or_default(),
                             ball_path: batting.map(|b| b.ball.replay_path(b.time_to_field)).unwrap_or_default()}
                         if let Some(hit) = batting.filter(|hit| hit.ball.launch_speed > 0.0) {

@@ -929,6 +929,11 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
     h.click("live-pause").await?;
     h.save(output,"live-paused")?;
     anyhow::ensure!(h.html().contains("data-count=\"2\""));
+    anyhow::ensure!(h.html().contains("id=\"replay-prev\"") && h.html().contains(">9</") && h.html().contains("—"));
+    h.click("replay-prev").await?;
+    anyhow::ensure!(replay_index_is(&h.html(),0) && h.html().contains("data-count=\"2\"") && !h.html().contains("id=\"live-out\""));
+    h.click("replay-next").await?;
+    anyhow::ensure!(replay_index_is(&h.html(),1));
     let option = |html:String, id:&str| -> anyhow::Result<String> {
         let (_,rest) = html.split_once(&format!("id=\"{id}\"")).ok_or_else(||anyhow::anyhow!("missing {id}"))?;
         let options = rest.split("</select>").next().unwrap();
