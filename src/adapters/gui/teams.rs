@@ -8,7 +8,11 @@ use super::{
     tables::{DataTable, ErrorPanel},
 };
 use crate::application::viewing::{self, TableData};
-use crate::domain::shared::player::{Player, Position};
+use crate::domain::shared::{
+    injury::{InjuryRegion, InjurySeverity, PlayerInjury},
+    player::{Player, PlayerInfo, Position, RL},
+    player_form::{FormCycle, form_cycle_on},
+};
 use chrono::{Datelike, Local, Months, NaiveDate};
 use dioxus::prelude::*;
 
@@ -79,9 +83,107 @@ impl RosterTab {
     }
 }
 
+fn roster_header(staff: bool) -> Element {
+    rsx! {
+        thead { tr {
+            th { {tr(if staff { "監督" } else { "選手" })} }
+            for label in ["背番号", "年齢", "身長", "体重", "投", "打"] {
+                th { {tr(label)} }
+            }
+            if !staff {
+                th { {tr("調子")} }
+                th { {tr("怪我")} }
+            }
+            th { {tr("備考")} }
+        } }
+    }
+}
+
+fn side_label(side: Option<RL>) -> String {
+    match side {
+        Some(RL::Right) => tr("右"),
+        Some(RL::Left) => tr("左"),
+        None => "—".into(),
+    }
+}
+
+fn profile_cells(info: &PlayerInfo, player: Option<&Player>, date: NaiveDate) -> Element {
+    let bio = info.bio.as_ref();
+    let bats = player
+        .and_then(|p| p.offense_skills.batter.as_ref())
+        .map(|b| b.batting_side);
+    let throws = player
+        .and_then(|p| p.defense_skills.pitcher.as_ref())
+        .map(|p| p.throw_side);
+    rsx! {
+        td { "{info.uniform_number}" }
+        td { {info.age_on(date).map_or_else(|| "—".into(), |age| age.to_string())} }
+        td { {bio.map_or_else(|| "—".into(), |b| format!("{} cm", b.height_cm))} }
+        td { {bio.map_or_else(|| "—".into(), |b| format!("{} kg", b.weight_kg))} }
+        td { {side_label(bats)} }
+        td { {side_label(throws)} }
+    }
+}
+
+fn form_arrow(p: &Player, status: &viewing::RosterStatus) -> Element {
+    let (consistency, pitching) = if let Some(pitcher) = &p.defense_skills.pitcher {
+        (pitcher.consistency, true)
+    } else if let Some(batter) = &p.offense_skills.batter {
+        (batter.consistency, false)
+    } else {
+        return rsx! { "—" };
+    };
+    let cycle = form_cycle_on(
+        p.info.id,
+        status.season,
+        status.date,
+        status.seed,
+        consistency,
+        pitching,
+    );
+    cycle_arrow(cycle)
+}
+
+fn cycle_arrow(cycle: FormCycle) -> Element {
+    let (arrow, size, label) = match cycle {
+        FormCycle::Hot => ("↑", "24px", "普通 → 好調"),
+        FormCycle::AfterHot => ("↓", "15px", "好調 → 普通"),
+        FormCycle::Cold => ("↓", "24px", "普通 → 不調"),
+        FormCycle::AfterCold => ("↑", "15px", "不調 → 普通"),
+    };
+    rsx! {
+        span { class: "form-arrow", role: "img", title: tr(label), aria_label: tr(label),
+            style: "font-size:{size};font-weight:700;line-height:1", "{arrow}"
+        }
+    }
+}
+
+fn injury_text(injury: &PlayerInjury) -> String {
+    let region = match injury.region {
+        InjuryRegion::Shoulder => "肩",
+        InjuryRegion::Elbow => "肘",
+        InjuryRegion::WristHand => "手首・手",
+        InjuryRegion::Back => "背中・腰",
+        InjuryRegion::Knee => "膝",
+        InjuryRegion::Hamstring => "ハムストリング",
+        InjuryRegion::AnkleFoot => "足首・足",
+    };
+    let severity = match injury.severity {
+        InjurySeverity::Mild => "軽症",
+        InjurySeverity::Moderate => "中等症",
+        InjurySeverity::Severe => "重症",
+    };
+    format!(
+        "{}（{}）{} {}",
+        tr(region),
+        tr(severity),
+        tr("回復予定"),
+        injury.eligible_on
+    )
+}
+
 #[component]
 fn TeamRoster(team: u16, refresh: u32) -> Element {
-    let today = Local::now().date_naive();
     let mut selected = use_signal(|| None::<i64>);
     let mut tab = use_signal(|| RosterTab::Pitchers);
     let tabs = [
@@ -92,7 +194,7 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
         (RosterTab::Staff, "staff", "監督・コーチ"),
     ];
     let roster = use_resource(use_reactive((&team, &refresh), |(team, _refresh)| async move {
-        blocking(move || Ok((viewing::players(team)?, viewing::manager_profile(team)?))).await
+        blocking(move || Ok((viewing::players(team)?, viewing::manager_profile(team)?, viewing::roster_status(team)?))).await
     }));
     rsx! {
         div { class: "tabs", role: "group", aria_label: tr("選手一覧"),
@@ -114,16 +216,21 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
         match roster.read().as_ref() {
             None=>rsx!{p {class:"loading",{tr("選手を読み込み中…")}}},
             Some(Err(e))=>rsx!{ErrorPanel {message:e.clone()}},
-            Some(Ok((players,manager)))=>rsx!{
+            Some(Ok((players,manager,status)))=>rsx!{
+                p {class:"muted", {tr("基準日")} " {status.date}"}
                 if tab() == RosterTab::Staff {
                     div {class:"manager",
                         if let Some((m, profile))=manager {
-                            strong {{format!("{}: {}",tr("監督"),m.name)}}
+                            div {class:"table-scroll", table {
+                                {roster_header(true)}
+                                tbody {tr {
+                                    td {strong {"{m.name}"}}
+                                    {profile_cells(profile, None, status.date)}
+                                    td {}
+                                }}
+                            }}
                             if let Some(bio) = &profile.bio {
-                                span { {bilingual(
-                                    format!(" / 背番号 {} · {}生（{}歳） · {} cm · {} kg · {}", profile.uniform_number, bio.birth_date, profile.age_on(today).unwrap_or_default(), bio.height_cm, bio.weight_kg, bio.birthplace),
-                                    format!(" / #{} · Born {} (age {}) · {} cm · {} kg · {}", profile.uniform_number, bio.birth_date, profile.age_on(today).unwrap_or_default(), bio.height_cm, bio.weight_kg, bio.birthplace),
-                                )} }
+                                span { "{bio.birth_date} · {bio.birthplace}" }
                             }
                             span {" / {m.batting_policy:?}"}
                             span {{format!(" / {}: {}", tr("先発起用"), tr(lineup_strategy_name(m.lineup_strategy)))}}
@@ -140,10 +247,17 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
                     }
                 } else {
                     section {class:"panel", div {class:"table-scroll",table {
-                        thead {tr {th {{tr("選手")}} th {{tr("背番号")}} th {{tr("年齢")}} th {{tr("守備位置")}} th {{tr("打撃傾向")}}}}
+                        {roster_header(false)}
                         tbody {for p in players.iter().filter(|p|tab().includes(p.defense_skills.position)) {
                             tr {td {button {id:format!("roster-{}",p.info.id),class:"roster-button",onclick:{let id=p.info.id;move |_|selected.set(Some(id))},"{p.info.full_name()}"}}
-                                td {"{p.info.uniform_number}"} td {{p.info.age_on(today).map_or_else(|| "—".to_owned(), |age| age.to_string())}} td {"{p.defense_skills.position}"} td {"{p.batting_character:?}"}
+                                {profile_cells(&p.info, Some(p), status.date)}
+                                td { {form_arrow(p, status)} }
+                                td {
+                                    for injury in status.injuries.iter().filter(|i| i.player_id == p.info.id) {
+                                        div { {injury_text(injury)} }
+                                    }
+                                }
+                                td {}
                             }
                         }}
                     }}}
@@ -153,8 +267,8 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
                             p { class: "muted", "#{p.info.uniform_number} · {p.defense_skills.position}" }
                             if let Some(bio) = &p.info.bio {
                                 p { {bilingual(
-                                    format!("生年月日 {}（{}歳） · 身長 {} cm · 体重 {} kg · 出身地 {}", bio.birth_date, p.info.age_on(today).unwrap_or_default(), bio.height_cm, bio.weight_kg, bio.birthplace),
-                                    format!("Born {} (age {}) · Height {} cm · Weight {} kg · Birthplace {}", bio.birth_date, p.info.age_on(today).unwrap_or_default(), bio.height_cm, bio.weight_kg, bio.birthplace),
+                                    format!("生年月日 {}（{}歳） · 身長 {} cm · 体重 {} kg · 出身地 {}", bio.birth_date, p.info.age_on(status.date).unwrap_or_default(), bio.height_cm, bio.weight_kg, bio.birthplace),
+                                    format!("Born {} (age {}) · Height {} cm · Weight {} kg · Birthplace {}", bio.birth_date, p.info.age_on(status.date).unwrap_or_default(), bio.height_cm, bio.weight_kg, bio.birthplace),
                                 )} }
                             }
                         }
@@ -223,4 +337,56 @@ fn TeamSchedule(team:u16,refresh:u32,onopen:EventHandler<u32>)->Element {
             },
         }
     }
+}
+
+#[cfg(all(test, feature = "gui-tests"))]
+#[test]
+fn roster_renders_profiles_four_arrows_and_staff_columns() {
+    fn fixture() -> Element {
+        use super::locale::Language;
+        use crate::domain::test_support::player;
+        use FormCycle::*;
+        use_context_provider(|| Signal::new(Language::Japanese));
+        let date = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+        let mut p = player(1, Position::P, None);
+        p.defense_skills.pitcher.as_mut().unwrap().throw_side = RL::Left;
+        let injury = PlayerInjury {
+            player_id: 1,
+            region: InjuryRegion::Elbow,
+            severity: InjurySeverity::Moderate,
+            injured_on: date,
+            eligible_on: date + chrono::Days::new(7),
+        };
+        rsx! {
+            table {
+                {roster_header(false)}
+                tbody { tr {
+                    {profile_cells(&p.info, Some(&p), date)}
+                    td { for cycle in [Hot, AfterHot, Cold, AfterCold] { {cycle_arrow(cycle)} } }
+                    td { {injury_text(&injury)} }
+                } }
+            }
+            table { {roster_header(true)} }
+        }
+    }
+    let mut dom = VirtualDom::new(fixture);
+    dom.rebuild_in_place();
+    let html = dioxus_ssr::render(&dom);
+    let (players, staff) = html.split_once("</table>").unwrap();
+    assert!(players.contains("<td>—</td><td>左</td>"));
+    assert!(players.contains("肘（中等症）回復予定 2026-04-08"));
+    for label in ["調子", "怪我"] {
+        assert!(players.contains(label) && !staff.contains(label));
+    }
+    assert!(players.contains("備考") && staff.contains("備考"));
+    for (span, (size, arrow)) in players.split("<span").skip(1).zip([
+        ("24px", "↑"),
+        ("15px", "↓"),
+        ("24px", "↓"),
+        ("15px", "↑"),
+    ]) {
+        let content = span.split_once("</span>").unwrap().0;
+        assert!(content.contains(size) && content.ends_with(arrow));
+    }
+    assert_eq!(players.matches("form-arrow").count(), 4);
 }

@@ -43,14 +43,32 @@ impl Form {
     }
 }
 
-fn form_on(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormCycle {
+    Hot,
+    AfterHot,
+    Cold,
+    AfterCold,
+}
+
+impl FormCycle {
+    fn form(self) -> Form {
+        match self {
+            Self::Hot => Form::Hot,
+            Self::Cold => Form::Cold,
+            Self::AfterHot | Self::AfterCold => Form::Neutral,
+        }
+    }
+}
+
+pub fn form_cycle_on(
     id: i64,
     season: u16,
     date: NaiveDate,
     seed: Option<u64>,
     consistency: f64,
     pitching: bool,
-) -> Form {
+) -> FormCycle {
     let mut hash = Sha256::new();
     hash.update(b"saberbb:player-form:v1\0");
     hash.update(id.to_le_bytes());
@@ -72,7 +90,12 @@ fn form_on(
         for phase in [next, Form::Neutral] {
             let span = phase.span(consistency, &mut rng);
             if remaining < span {
-                return phase;
+                return match phase {
+                    Form::Hot => FormCycle::Hot,
+                    Form::Cold => FormCycle::Cold,
+                    Form::Neutral if next == Form::Hot => FormCycle::AfterHot,
+                    Form::Neutral => FormCycle::AfterCold,
+                };
             }
             remaining -= span;
         }
@@ -92,7 +115,7 @@ pub fn batting_form_on(
     seed: Option<u64>,
     consistency: f64,
 ) -> Form {
-    form_on(player_id, season, date, seed, consistency, false)
+    form_cycle_on(player_id, season, date, seed, consistency, false).form()
 }
 
 fn apply_batting_form(batter: &mut BatterInfo, form: Form) {
@@ -126,7 +149,7 @@ pub(crate) fn apply_player_form(game: &mut GameSchedule, seed: Option<u64>) {
     {
         let id = player.info.id;
         if let Some(pitcher) = &mut player.defense_skills.pitcher {
-            let form = form_on(id, season, date, seed, pitcher.consistency, true);
+            let form = form_cycle_on(id, season, date, seed, pitcher.consistency, true).form();
             apply_pitching_form(pitcher, form, game.base_four_seam_speed);
         } else if let Some(batter) = &mut player.offense_skills.batter {
             let form = batting_form_on(id, season, date, seed, batter.consistency);
@@ -175,7 +198,7 @@ mod tests {
     fn dated_form_is_reproducible_and_hot_cold_stretches_last_multiple_days() {
         let start = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
         let phase = |day| {
-            form_on(
+            form_cycle_on(
                 938,
                 2026,
                 start + chrono::Days::new(day),
@@ -184,6 +207,18 @@ mod tests {
                 false,
             )
         };
+        use FormCycle::*;
+        let cycles: Vec<_> = (0..45).map(phase).collect();
+        for pair in cycles.windows(2) {
+            assert!(
+                pair[0] == pair[1]
+                    || matches!(
+                        (pair[0], pair[1]),
+                        (Hot, AfterHot) | (AfterHot, Cold) | (Cold, AfterCold) | (AfterCold, Hot)
+                    )
+            );
+        }
+        let phase = |day| phase(day).form();
         let phases: Vec<_> = (0..45).map(phase).collect();
         assert_eq!(phases, (0..45).map(phase).collect::<Vec<_>>());
         assert!(

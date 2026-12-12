@@ -65,6 +65,30 @@ fn read_injury(row: &Row<'_>) -> Result<PlayerInjury> {
     })
 }
 
+pub(crate) fn active_for_team(
+    conn: &Connection,
+    team: u16,
+    date: NaiveDate,
+) -> Result<Vec<PlayerInjury>> {
+    if !table_exists(conn, "game_player_injury")? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "WITH ranked AS (
+             SELECT i.*, ROW_NUMBER() OVER (
+                 PARTITION BY i.player_id,i.region
+                 ORDER BY i.injured_on DESC,COALESCE(g.seq,0) DESC,i.game_id DESC
+             ) AS rn
+             FROM game_player_injury i JOIN player_info p ON p.id=i.player_id
+             JOIN game g ON g.id=i.game_id
+             WHERE p.team_id=?1 AND i.injured_on<=?2
+         )
+         SELECT player_id,region,severity,injured_on,eligible_on FROM ranked
+         WHERE rn=1 AND eligible_on>?2 ORDER BY player_id,eligible_on,region",
+    )?;
+    stmt.query_map(params![team, date], read_injury)?.collect()
+}
+
 pub(super) fn load_before_game(conn: &Connection, game: &GameSchedule) -> Result<InjuryHistory> {
     let mut history = InjuryHistory::new();
     let args = params![
@@ -223,6 +247,21 @@ mod tests {
         };
         game.injuries.push(injury.clone());
         record_game(&conn, &game).unwrap();
+        let team = next.away_team.id;
+        assert_eq!(
+            active_for_team(&conn, team, date).unwrap(),
+            vec![injury.clone()]
+        );
+        assert!(
+            active_for_team(&conn, team, injury.eligible_on)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            active_for_team(&conn, team, date - Days::new(1))
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
             load_before_game(&conn, &next).unwrap()[&2].active[&InjuryRegion::Elbow],
             injury
