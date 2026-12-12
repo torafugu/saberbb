@@ -188,15 +188,15 @@ td .table-cell-action { border: 0; background: transparent; }
 .two-column-abilities :is(th, td):nth-child(even) { width: 20%; }
 .two-column-abilities :is(th, td):nth-child(3) { border-left: 1px solid #e4ebe7; }
 
-.pitcher-season { padding: 18px; container-type: inline-size; font-variant-numeric: tabular-nums; }
-.pitcher-season h3 { margin: 22px 0 10px; }
-.pitcher-season h3:first-child { margin-top: 0; }
-.pitcher-season :is(th, td) { position: static; padding: 8px 6px; border: 1px solid #dfe5e3; text-align: right; }
-.pitcher-season th { text-align: center; background: #f2f5f4; color: #455551; }
+.player-season { padding: 18px; container-type: inline-size; font-variant-numeric: tabular-nums; }
+.player-season h3 { margin: 22px 0 10px; }
+.player-season h3:first-child { margin-top: 0; }
+.player-season :is(th, td) { position: static; padding: 8px 6px; border: 1px solid #dfe5e3; text-align: right; }
+.player-season th { text-align: center; background: #f2f5f4; color: #455551; }
 .season-mix { display: grid; grid-template-columns: minmax(0, 7fr) 3fr; align-items: center; gap: 18px; }
 .season-mix td:first-child { text-align: left; padding-left: 12px; }
 .season-mix tbody tr:nth-child(even) { background: #f8faf9; }
-.pitcher-season figure { margin: 0; }
+.player-season figure { margin: 0; }
 .season-mix figure { display: grid; grid-template-columns: minmax(105px, 155px) auto; gap: 10px 16px; align-items: center; justify-content: center; }
 .mix-ring { aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; }
 .mix-ring::after { content: ""; width: 66%; aspect-ratio: 1; border-radius: 50%; background: white; }
@@ -227,4 +227,31 @@ td .table-cell-action { border: 0; background: transparent; }
     .zone-legend div { grid-column: 1 / -1; }
     .zone-legend br { display: none; }
     .zone-legend strong { margin: 0 8px; }
+}
+
+.batter-season h3:first-child, .batter-season h3:last-of-type {
+    padding-bottom: 11px;
+    background: linear-gradient(to right, #1d3937 52px, #edf1ee 52px) bottom / 100% 2px no-repeat;
+}
+.zone-switch { display: flex; align-items: center; margin-bottom: 16px; }
+.zone-switch button { border: 0; padding: 1px 10px; border-radius: 0; color: #1269ad; }
+.zone-switch button:first-child { padding-left: 0; border-right: 1px solid #a5b2ae; }
+.zone-switch button[aria-pressed="true"] { font-weight: 700; color: inherit; }
+.batter-side { grid-template-columns: 1fr 3fr 1fr; }
+.batter-side svg:last-of-type { transform: scaleX(-1); }
+.batter-side .outline { fill: none; stroke: #a4aca9; stroke-width: 1.5; stroke-dasharray: 4 4; }
+.season-zones.combined { max-width: 620px; grid-template-columns: 1fr auto; }
+.spray { display: flex; align-items: flex-end; gap: 8px; }
+.spray svg { width: min(100% - 110px, 400px); fill: #25312f; font-size: 13px; }
+.spray figcaption { display: grid; gap: 7px; font-size: 12px; padding-bottom: 8px; }
+.spray span::before { content: ""; background: #ffb4c6; display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: middle; }
+.spray span:last-child::before { background: #abd3e1; }
+@container (max-width: 740px) {
+    .season-zones.combined { grid-template-columns: minmax(0, 400px); }
+}
+@container (max-width: 480px) {
+    .spray { flex-direction: column; align-items: center; }
+    .spray svg { width: 100%; }
+    .spray figcaption { display: flex; gap: 16px; }
+    .batter-side { gap: 3px; grid-template-columns: 1fr 5fr 1fr; }
 }

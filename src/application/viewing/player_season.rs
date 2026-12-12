@@ -1,22 +1,35 @@
-use super::{BATTING_COLUMNS, PITCHING_COLUMNS, TableData, batting_row, pitching_row};
+use super::{BATTING_COLUMNS, PITCHING_COLUMNS, batting_row, pitching_row};
 use crate::app_context;
-pub(crate) use crate::repositories::statistics_repository::player_season::{Breakdown, Outcomes};
+pub(crate) use crate::repositories::statistics_repository::player_season::{
+    BatterBreakdown, Breakdown, Outcomes,
+};
 
 pub(crate) enum SeasonData {
-    Batting(TableData),
+    Batting(Vec<(&'static str, String)>, Box<BatterBreakdown>),
     Pitching(Vec<(&'static str, String)>, Box<Breakdown>),
 }
 
 pub(crate) fn load(year: u16, id: i64, pitcher: bool) -> anyhow::Result<Option<SeasonData>> {
     let repo = &app_context().statistics_repository;
     if !pitcher {
-        return Ok(repo.batter_season(year, id)?.map(|stats| {
-            let row = batting_row(&stats, "", None);
-            SeasonData::Batting(TableData::new(
-                "打撃成績",
-                &BATTING_COLUMNS[3..],
-                vec![row[3..].to_vec()],
-            ))
+        return Ok(repo.batter_season(year, id)?.map(|(stats, data)| {
+            let summary = BATTING_COLUMNS
+                .iter()
+                .copied()
+                .zip(batting_row(&stats, "", None))
+                .skip(3)
+                .map(|(label, value)| {
+                    (
+                        match label {
+                            "ＯＰＳ" => "OPS",
+                            "得点圏打率" => "得点圏",
+                            name => name,
+                        },
+                        value,
+                    )
+                })
+                .collect();
+            SeasonData::Batting(summary, Box::new(data))
         }));
     }
     Ok(repo.pitcher_season(year, id)?.map(|(stats, data)| {

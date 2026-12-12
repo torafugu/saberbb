@@ -1,4 +1,5 @@
-use super::{DataTable, ErrorPanel, blocking, tr};
+mod batting;
+use super::{ErrorPanel, blocking, tr};
 use crate::application::viewing::{
     decimal_rate,
     player_season::{self, Breakdown, Outcomes, SeasonData},
@@ -7,6 +8,7 @@ use dioxus::prelude::*;
 
 #[component]
 pub(super) fn Season(id: i64, year: u16, pitcher: bool) -> Element {
+    let combined = use_signal(|| false);
     let result = use_resource(move || async move {
         blocking(move || player_season::load(year, id, pitcher)).await
     });
@@ -14,20 +16,13 @@ pub(super) fn Season(id: i64, year: u16, pitcher: bool) -> Element {
         None => rsx! {p {class:"loading","…"}},
         Some(Err(e)) => rsx! {ErrorPanel{message:e.clone()}},
         Some(Ok(None)) => rsx! {p{class:"empty","{year} · " {tr("記録なし")}}},
-        Some(Ok(Some(SeasonData::Batting(table)))) => {
-            rsx! {DataTable{data:table.clone(),interactive:false}}
+        Some(Ok(Some(SeasonData::Batting(summary, data)))) => {
+            batting::render(summary, data, combined)
         }
         Some(Ok(Some(SeasonData::Pitching(summary, data)))) => rsx! {
-            section {class:"panel pitcher-season",
+            section {class:"panel player-season",
                 h3 {{tr("投手成績")}}
-                div {class:"table-scroll", table {
-                    for line in summary.chunks(15) {
-                        tbody {
-                            tr {for (name,_) in line {th {scope:"col",{tr(name)}}}}
-                            tr {for (_,value) in line {td {"{value}"}}}
-                        }
-                    }
-                }}
+                {summary_table(summary,15)}
                 h3 {{tr("投球データ")}}
                 if data.pitches.is_empty() {
                     p {class:"empty",{tr("記録なし")}}
@@ -133,9 +128,36 @@ fn pitch_mix(data: &Breakdown) -> Element {
 fn zone_grid(zones: &[Outcomes; 9], left: bool) -> Element {
     rsx! {
         figure {class:if left {"season-side"} else {"season-side right-handed"},
-            svg {view_box:"0 0 84 232","aria-hidden":"true",fill:"#e4e8e7",
+            {silhouette(false)}
+            {zone_cells(zones)}
+            figcaption {{tr(if left {"対左打者"}else{"対右打者"})}}
+        }
+    }
+}
+
+fn summary_table(summary: &[(&str, String)], width: usize) -> Element {
+    rsx! {
+                div {class:"table-scroll", table {
+                    for line in summary.chunks(width) {
+                        tbody {
+                            tr {for (name,_) in line {th {scope:"col",{tr(name)}}}}
+                            tr {for (_,value) in line {td {"{value}"}}}
+                        }
+                    }
+                }}
+    }
+}
+
+fn silhouette(outline: bool) -> Element {
+    rsx! {
+            svg {view_box:"0 0 84 232","aria-hidden":"true",class:if outline {"outline"} else {"solid"},fill:"#e4e8e7",
                 path {d:"M40 44 L13 5 Q9 -2 5 2 Q1 5 7 12 L36 48Z M46 40 Q48 22 63 27 Q73 29 73 42 L81 46 L73 46 Q70 62 61 59 L61 68 Q83 82 76 101 Q70 111 62 96 L51 90 L47 113 Q71 124 79 145 L66 186 L57 210 L73 224 Q72 231 49 223 L40 214 L48 184 L55 155 L36 145 L30 177 L22 217 Q45 226 37 231 L6 230 L8 211 L9 167 L5 137 Q3 118 20 108 L26 78 Q28 64 47 61 L48 55 L37 48Z"}
             }
+    }
+}
+
+fn zone_cells(zones: &[Outcomes; 9]) -> Element {
+    rsx! {
             div {class:"zone-cells",
                 for o in zones {
                     div {class:if o.ab==0 {""} else if o.hits*10>=o.ab*3 {"high-avg"} else if o.hits*5<o.ab {"low-avg"} else {""},
@@ -145,7 +167,5 @@ fn zone_grid(zones: &[Outcomes; 9], left: bool) -> Element {
                     }
                 }
             }
-            figcaption {{tr(if left {"対左打者"}else{"対右打者"})}}
-        }
     }
 }

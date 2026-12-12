@@ -49,8 +49,15 @@ pub(crate) struct Breakdown {
     pub no_walks: u32,
 }
 
+mod batting;
+pub(crate) use batting::BatterBreakdown;
+
 impl SqlStatRepository {
-    pub(crate) fn batter_season(&self, season: u16, id: i64) -> Result<Option<BattingStats>> {
+    pub(crate) fn batter_season(
+        &self,
+        season: u16,
+        id: i64,
+    ) -> Result<Option<(BattingStats, BatterBreakdown)>> {
         stat_cache::ensure_ready(&self.db_client)?;
         let sql = season_stats_query(
             "game_batting_stat_cache",
@@ -58,7 +65,11 @@ impl SqlStatRepository {
             BATTING_COLUMNS,
             SeasonScope::Player,
         );
-        Ok(self.db_client.query_rows(&sql, params![season, id])?.pop())
+        let Some(stats) = self.db_client.query_rows(&sql, params![season, id])?.pop() else {
+            return Ok(None);
+        };
+        let conn = self.db_client.db.get_conn()?;
+        Ok(Some((stats, batting::load(&conn, season, id)?)))
     }
 
     pub(crate) fn pitcher_season(
