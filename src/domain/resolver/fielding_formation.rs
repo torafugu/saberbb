@@ -1,4 +1,4 @@
-//! Counterfactual outfield-hit plans. No simulation state or random draws.
+//! Outfield-hit plans shared by games and read-only timing comparisons.
 use super::{fielding_config::TOUCH_PENALTY_TIME, fielding_timing::DefenseTimeCalculator};
 use crate::domain::{
     shared::{game_state::ActiveFielder, player::Position, stadium::Base},
@@ -60,6 +60,15 @@ impl FieldingFormation {
         self.direct.min(self.relay)
     }
 
+    pub(super) fn arrival_at(player: &ActiveFielder, target: &PolarPosition) -> f64 {
+        let distance = calculate_polar_distance(&player.polar_position, target);
+        if distance < 1e-6 {
+            0.
+        } else {
+            player.info.reaction.max(0.) + distance / player.info.running_speed
+        }
+    }
+
     /// All times are absolute seconds from contact. The observed pickup anchors
     /// the throw, independently of the handler's estimated travel time.
     pub fn outfield_hit(
@@ -70,9 +79,28 @@ impl FieldingFormation {
         destination: Base,
         touch: bool,
     ) -> Option<Self> {
+        let cutoff = if handler == Position::RF {
+            Position::SB
+        } else {
+            Position::SS
+        };
+        Self::with_cutoff(players, handler, origin, pickup, destination, touch, cutoff)
+    }
+
+    /// Preserve the middle infielder selected by the live throw rule.
+    pub(super) fn with_cutoff(
+        players: &[ActiveFielder; 9],
+        handler: Position,
+        origin: PolarPosition,
+        pickup: f64,
+        destination: Base,
+        touch: bool,
+        cutoff_position: Position,
+    ) -> Option<Self> {
         use FieldingRole::*;
         use Position::*;
-        if !handler.is_outfielder()
+        if !cutoff_position.is_middle_infielder()
+            || !handler.is_outfielder()
             || !pickup.is_finite()
             || pickup < 0.
             || !origin.distance.is_finite()
@@ -99,7 +127,7 @@ impl FieldingFormation {
         }
         let find = |pos| players.iter().find(|p| p.position == pos);
         let thrower = find(handler)?;
-        let cutoff = find(if handler == RF { SB } else { SS })?;
+        let cutoff = find(cutoff_position)?;
         let backup_point = beyond(Base::Home.polar_position(), origin, 8.);
         let backup = players
             .iter()
@@ -137,12 +165,7 @@ impl FieldingFormation {
                     beyond(cut, Base::Second.polar_position(), 12.),
                 ),
             };
-            let distance = calculate_polar_distance(&p.polar_position, &target);
-            let arrival = if distance < 1e-6 {
-                0.
-            } else {
-                p.info.reaction + distance / p.info.running_speed
-            };
+            let arrival = Self::arrival_at(p, &target);
             FieldingAssignment {
                 player_id: p.id,
                 position: p.position,

@@ -1,4 +1,5 @@
 use super::fielding_config::*;
+use super::fielding_formation::FieldingFormation;
 use super::running_resolver::{
     DoublePlayRunnerAdvanceResult, OutfieldRunningPlan, RunnerAdvanceResult, RunnersOnBase,
     outfield::DESTINATIONS,
@@ -318,9 +319,13 @@ pub(crate) fn plan_outfield_hit(
     });
     let mut clocks = [0.0; 4];
     for (clock, target) in clocks.iter_mut().zip(&targets) {
-        *clock = outfield_hit_tagup_defense_play(ctx, target, &origin)?
-            .0
-            .defense_time;
+        *clock = if target.base == normal_target.base {
+            normal.defense_time
+        } else {
+            outfield_hit_tagup_defense_play(ctx, target, &origin)?
+                .0
+                .defense_time
+        };
     }
     let running = OutfieldRunningPlan::new(
         ctx.runners,
@@ -338,6 +343,52 @@ pub(crate) fn plan_outfield_hit(
     target.play_type = running.play_type(base);
     let (defense, throws) = outfield_hit_tagup_defense_play(ctx, &target, &origin)?;
     Ok((defense, throws, running))
+}
+
+/// Return absolute time from contact and the route used for scoring and replay.
+fn outfield_hit_time(
+    ctx: &PlayContext,
+    origin: &PolarPosition,
+    base: Base,
+    touch: bool,
+    receiver: &ActiveFielder,
+    cutoff: Option<&ActiveFielder>,
+) -> (f64, bool) {
+    let handler = ctx.try_catch_fielder;
+    let pickup = ctx.fielded_ball.time_to_field;
+    if let Some(relay) = cutoff
+        && let Ok(players) = ctx.fielders.try_into()
+        && let Some(plan) = FieldingFormation::with_cutoff(
+            players,
+            handler.position,
+            *origin,
+            pickup,
+            base,
+            touch,
+            relay.position,
+        )
+    {
+        return (plan.best(), plan.relay < plan.direct);
+    }
+
+    // Shallow hits can mandate a direct throw to a randomly selected cover.
+    let clock = DefenseTimeCalculator::default();
+    let tag = if touch { TOUCH_PENALTY_TIME } else { 0. };
+    let cover = clock.cover_arrival_time(receiver, base);
+    let direct = pickup + clock.direct_throw_time(handler, origin, &base.polar_position());
+    let Some(cutoff) = cutoff else {
+        return (direct.max(cover) + tag, false);
+    };
+
+    // Isolated play scenarios may supply only the participating fielders.
+    let cut = clock.cutoff_position(origin, base);
+    let ready = FieldingFormation::arrival_at(cutoff, &cut);
+    let first = pickup + clock.direct_throw_time(handler, origin, &cut);
+    let relay = first.max(ready) + clock.direct_throw_time(cutoff, &cut, &base.polar_position());
+    (
+        direct.min(relay).max(cover) + tag,
+        relay.max(cover) < direct.max(cover),
+    )
 }
 
 fn outfield_hit_tagup_defense_play(
@@ -368,17 +419,23 @@ fn outfield_hit_tagup_defense_play(
         .map(|position| find_fielder_by_position(ctx.fielders, position))
         .transpose()?;
 
-    // Catch + Throw time
-    let (throw_time, uses_relay) = calculator.outfield_throw_time(
-        ctx.try_catch_fielder,
-        origin,
-        throw_target.base,
-        !matches!(throw_target.play_type, PlayType::ForcePlay | PlayType::RetouchPlay),
-        cutoff_fielder,
-    );
-    let defense_time = throw_time + ctx.fielded_ball.time_to_field;
-
     let final_player = find_fielder_by_position(ctx.fielders, throw_target.final_fielder_position)?;
+    let pickup = ctx.fielded_ball.time_to_field;
+    let base = throw_target.base;
+    let touch = !matches!(
+        throw_target.play_type,
+        PlayType::ForcePlay | PlayType::RetouchPlay
+    );
+    let handler = ctx.try_catch_fielder;
+    let (defense_time, uses_relay) =
+        if ctx.fielded_ball.is_fly_catch || !handler.position.is_outfielder() {
+            // Tag-ups, retouches and infield recoveries retain their own timing.
+            let (elapsed, relay) =
+                calculator.outfield_throw_time(handler, origin, base, touch, cutoff_fielder);
+            (pickup + elapsed, relay)
+        } else {
+            outfield_hit_time(ctx, origin, base, touch, final_player, cutoff_fielder)
+        };
     let cutoff_fielder_id = if let Some(fielder) = cutoff_fielder {
         Some(fielder.id)
     } else {
@@ -2254,6 +2311,90 @@ mod tests {
         assert_eq!(result.final_fielder_position, Position::C);
         assert_eq!(result.cutoff_fielder_position, Some(Position::SS));
         assert_near(result.defense_time, expected_defense_time);
+    }
+
+    fn live_outfield_return(
+        fielders: &[ActiveFielder; 9],
+        play_type: PlayType,
+        cutoff: Option<Position>,
+        caught: bool,
+    ) -> (DefensePlayResult, ThrowPlan) {
+        let hit = ball(TrajectoryType::Fly, 110.0, 28.0, 5.0, 45.0, 23.0);
+        let fielded = fielded_ball(hit, Position::RF, 5.0, caught);
+        let ctx = PlayContext {
+            runners: &runners_on_base(None, None, None),
+            fielders,
+            try_catch_fielder: &fielders[6],
+            fielded_ball: &fielded,
+        };
+        let target = ThrowTarget {
+            base: Base::Third,
+            play_type,
+            final_fielder_position: Position::TB,
+            cutoff_fielder_position: cutoff,
+        };
+        outfield_hit_tagup_defense_play(&ctx, &target, &fielded.catch_position).unwrap()
+    }
+
+    fn identified_fielders() -> [ActiveFielder; 9] {
+        let mut team = default_fielders();
+        for (index, player) in team.iter_mut().enumerate() {
+            player.id = index as i64 + 1;
+        }
+        team
+    }
+
+    #[test]
+    fn relay_adds_one_tag_only_on_an_outfield_hit_touch_play() {
+        let team = identified_fielders();
+        let cutoff = Some(Position::SB);
+        let (touch, throws) = live_outfield_return(&team, PlayType::TouchPlay, cutoff, false);
+        let (force, _) = live_outfield_return(&team, PlayType::ForcePlay, cutoff, false);
+        let (fly, _) = live_outfield_return(&team, PlayType::TouchPlay, cutoff, true);
+        let origin = PolarPosition::new(110.0, 28.0);
+        let expected = 5.0
+            + DefenseTimeCalculator::default().relay_throw_time(
+                &team[6],
+                &origin,
+                Base::Third,
+                &team[3],
+            );
+        assert_eq!(throws[0].unwrap().receiver.position, Position::SB);
+        assert_eq!(throws[1].unwrap().receiver.position, Position::TB);
+        assert_near(force.defense_time, expected);
+        assert_near(touch.defense_time, expected + TOUCH_PENALTY_TIME);
+        assert_near(fly.defense_time, expected);
+    }
+
+    #[test]
+    fn selected_cutoff_controls_route_and_matches_the_throw_legs() {
+        let mut team = identified_fielders();
+        // The rule can choose SS even when a ball is handled in right.
+        team[5].polar_position = team[3].polar_position;
+        let cutoff = Some(Position::SS);
+        let (early, throws) = live_outfield_return(&team, PlayType::TouchPlay, cutoff, false);
+        assert_eq!(throws[1].unwrap().thrower.position, Position::SS);
+        team[5].info.running_speed = 0.5;
+        let (late, throws) = live_outfield_return(&team, PlayType::TouchPlay, cutoff, false);
+        assert!(late.defense_time > early.defense_time);
+        assert_eq!(throws[0].unwrap().receiver.position, Position::TB);
+        assert!(throws[1].is_none());
+        let (direct, _) = live_outfield_return(&team, PlayType::TouchPlay, None, false);
+        assert_near(late.defense_time, direct.defense_time);
+    }
+
+    #[test]
+    fn late_base_cover_delays_direct_and_relay_eligible_plays() {
+        let mut team = identified_fielders();
+        team[4].info.running_speed = 0.25;
+        let ready = DefenseTimeCalculator::default().cover_arrival_time(&team[4], Base::Third);
+        for cutoff in [None, Some(Position::SB)] {
+            let (touch, throws) = live_outfield_return(&team, PlayType::TouchPlay, cutoff, false);
+            let (force, _) = live_outfield_return(&team, PlayType::ForcePlay, cutoff, false);
+            assert_near(touch.defense_time, ready + TOUCH_PENALTY_TIME);
+            assert_near(force.defense_time, ready);
+            assert!(throws[1].is_none());
+        }
     }
 
     #[test]
