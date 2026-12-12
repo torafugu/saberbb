@@ -5,7 +5,7 @@ use super::{
     outfield_depth_audit::replay_outfield,
 };
 use crate::domain::{
-    resolver::{batting_resolver::SwingContactResult, fielding_resolver::CandidateTrial},
+    resolver::{batting_resolver::SwingContactResult, fielding_resolver::AirCandidatePolicy},
     shared::{
         ball::{BattedBall, OutboundResult},
         game_stats::PlayerGameBattingMetrics,
@@ -57,12 +57,12 @@ pub(super) fn prepare(
         return None;
     }
     let replay = || replay_outfield(state, pitcher_id, batter_id, side, contact, launch, |_| {});
-    use CandidateTrial::*;
+    use AirCandidatePolicy::*;
     Some(CandidatePlay {
         count_seq: state.count_seq,
         ball: launch.0,
         observed: Err("missing_live_result"),
-        control: replay(),
+        control: Legacy.run(replay),
         alternatives: [Direction, Distance, Both].map(|arm| arm.run(replay)),
     })
 }
