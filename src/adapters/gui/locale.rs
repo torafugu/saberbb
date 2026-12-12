@@ -260,6 +260,8 @@ pub fn translate(source:&str,language:Language)->String {
         "読み込みできませんでした"=>"Unable to load data", "DB設定と初期化を確認し、再読み込みしてください。"=>"Check your database settings and setup, then refresh.",
         "選手・チームを検索…"=>"Search players or teams…", "表を検索"=>"Search table", "前へ"=>"Previous", "次へ"=>"Next",
 
+        "試合なし"=>"No game", "試合終了"=>"Final", "試合前"=>"Scheduled",
+        "日程がありません。"=>"No games scheduled.",
         "シーズン"=>"Season", "全シーズン"=>"All seasons", "完了試合なし"=>"No completed games", "日付・チームを検索…"=>"Search date or team…", "試合を検索"=>"Search games",
         "前の週"=>"Previous week",
         "次の週"=>"Next week",

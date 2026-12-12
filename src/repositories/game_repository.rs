@@ -501,16 +501,7 @@ impl ProcessedGameReader for SqlGameRepository {
 
     #[tracing::instrument(skip(self), fields(season = %season), err)]
     fn load_processed_game_headers(&self, season: u16) -> Result<Vec<GameHeader>, AppError> {
-        // Older databases may have completed scores without decision records.
-        let has_decisions = self.db_client.query_row::<bool>(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='player_game_pitching_decision')",
-            params![],
-        )?;
-        let decisions = if has_decisions {
-            "player_game_pitching_decision"
-        } else {
-            "(SELECT NULL AS game_id, NULL AS pitcher_id, NULL AS decision WHERE 0)"
-        };
+        let decisions = self.decision_source()?;
         let weather = self.weather_column()?;
         let makeup_date = self.makeup_date_column()?;
         let query = format!(
@@ -701,32 +692,67 @@ impl GameScheduleReader for SqlGameRepository {
         start_date: NaiveDate,
         end_date: NaiveDate,
     ) -> Result<Vec<TeamGameScheduleView>, AppError> {
-        info!("load_team_game_schedules() started");
+        self.team_fixtures(team_id, None, Some(start_date), Some(end_date))
+    }
+}
+
+impl SqlGameRepository {
+    fn decision_source(&self) -> Result<&'static str, AppError> {
+        // Older databases may have completed scores without decision records.
+        let has_decisions = self.db_client.query_row::<bool>(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='player_game_pitching_decision')",
+            params![],
+        )?;
+        let decisions = if has_decisions {
+            "player_game_pitching_decision"
+        } else {
+            "(SELECT NULL AS game_id, NULL AS pitcher_id, NULL AS decision WHERE 0)"
+        };
+        Ok(decisions)
+    }
+
+    pub fn team_seasons(&self, team: u16) -> Result<Vec<u16>, AppError> {
+        self.db_client.query_rows(
+            "SELECT DISTINCT season FROM game WHERE (away_team_id=?1 OR home_team_id=?1)
+             AND season IS NOT NULL ORDER BY season DESC",
+            params![team],
+        )
+    }
+
+    pub fn team_season_games(&self, team: u16, season: u16) -> Result<Vec<TeamGameScheduleView>, AppError> {
+        self.team_fixtures(team, Some(season), None, None)
+    }
+
+    fn team_fixtures(
+        &self,
+        team: u16,
+        season: Option<u16>,
+        start: Option<NaiveDate>,
+        end: Option<NaiveDate>,
+    ) -> Result<Vec<TeamGameScheduleView>, AppError> {
         let weather = self.weather_column()?;
         let makeup_date = self.makeup_date_column()?;
-        let query = format!("SELECT
-                            g.id,
-                            g.planned_date,
-                            g.actual_date,
-                            g.away_team_id, 
-                            t_away.name AS away_team_name,
-                            g.home_team_id, 
-                            t_home.name AS home_team_name,
-                            g.game_type, {weather} AS weather, {makeup_date} AS makeup_date,
-                            g.away_points,
-                            g.home_points
-                            FROM game g
-                            LEFT JOIN 
-                                team t_away ON g.away_team_id = t_away.id
-                            LEFT JOIN 
-                                team t_home ON g.home_team_id = t_home.id
-                            WHERE (g.away_team_id = ?1 OR g.home_team_id = ?1)
-                                AND g.planned_date >= ?2
-                                AND g.planned_date < ?3
-                            ORDER BY g.planned_date, g.round_seq, g.seq");
-
-        self.db_client
-            .query_rows::<TeamGameScheduleView>(&query, params![team_id, start_date, end_date])
+        let decisions = self.decision_source()?;
+        let query = format!(
+            "SELECT g.id, g.planned_date, g.actual_date, g.game_type, g.away_points, g.home_points,
+                    g.away_team_id, away.name AS away_team_name,
+                    g.home_team_id, home.name AS home_team_name,
+                    {weather} AS weather, {makeup_date} AS makeup_date, st.name AS stadium_name,
+                    MAX(CASE d.decision WHEN 'Win' THEN p.last_name END) AS winning_pitcher,
+                    MAX(CASE d.decision WHEN 'Loss' THEN p.last_name END) AS losing_pitcher,
+                    MAX(CASE d.decision WHEN 'Save' THEN p.last_name END) AS saving_pitcher
+             FROM game g
+             LEFT JOIN team away ON away.id=g.away_team_id
+             LEFT JOIN team home ON home.id=g.home_team_id
+             LEFT JOIN stadium st ON st.id=g.stadium_id
+             LEFT JOIN {decisions} d ON d.game_id=g.id AND d.decision IN ('Win','Loss','Save')
+             LEFT JOIN player_info p ON p.id=d.pitcher_id
+             WHERE (g.away_team_id=?1 OR g.home_team_id=?1)
+               AND ((?2 IS NOT NULL AND g.season=?2)
+                 OR (?2 IS NULL AND g.planned_date>=?3 AND g.planned_date<?4))
+             GROUP BY g.id ORDER BY g.planned_date, g.round_seq, g.seq, g.id"
+        );
+        self.db_client.query_rows(&query, params![team, season, start, end])
     }
 }
 
@@ -2273,6 +2299,31 @@ mod tests {
 
         let ids: Vec<_> = schedules.iter().map(|game| game.id).collect();
         assert_eq!(ids, [2, 4, 3]);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn team_calendar_separates_seasons_with_shared_dates_and_includes_pending_games() {
+        let (repo, path) = setup_repo();
+        seed_teams(&repo);
+        seed_players(&repo);
+        conn(&repo).execute_batch(include_str!("../../migrations/dml/stadium_sample.sql")).unwrap();
+        seed_game(&repo, 1, 2026, 1, 1, Some("2026-04-01"));
+        seed_game(&repo, 2, 2027, 1, 1, None);
+        seed_game_with_planned_date(&repo, 3, "2026-09-30", 2, 1);
+        seed_game_with_planned_date(&repo, 4, "2026-05-01", 2, 3);
+        seed_player_game_pitching_decision(&repo, 1, 1, "Win");
+        seed_player_game_pitching_decision(&repo, 1, 2, "Save");
+        seed_player_game_pitching_decision(&repo, 1, 10, "Loss");
+        assert_eq!(repo.team_seasons(1).unwrap(), vec![2027, 2026]);
+        let games = repo.team_season_games(1, 2026).unwrap();
+        assert_eq!(games.iter().map(|g| g.id).collect::<Vec<_>>(), vec![1, 3]);
+        assert_eq!(games[0].stadium_name.as_deref(), Some("Stadium A"));
+        assert_eq!(games[0].winning_pitcher.as_deref(), Some("Last1"));
+        assert_eq!(games[0].saving_pitcher.as_deref(), Some("Last2"));
+        assert_eq!(games[0].losing_pitcher.as_deref(), Some("Last10"));
+        assert!(games[1].actual_date.is_none());
+        assert_eq!(repo.team_season_games(1, 2027).unwrap()[0].id, 2);
         std::fs::remove_file(path).ok();
     }
 

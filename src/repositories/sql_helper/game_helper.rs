@@ -256,6 +256,10 @@ impl FromRow for TeamGameScheduleView {
 
     fn from_row(row: &rusqlite::Row) -> Result<Self, Self::Error> {
         let game_schedule = TeamGameScheduleView {
+            stadium_name: row.get("stadium_name")?,
+            winning_pitcher: row.get("winning_pitcher")?,
+            losing_pitcher: row.get("losing_pitcher")?,
+            saving_pitcher: row.get("saving_pitcher")?,
             weather: row.get("weather")?,
             makeup_date: row.get("makeup_date")?,
             id: row.get("id")?,

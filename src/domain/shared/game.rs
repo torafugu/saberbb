@@ -109,6 +109,14 @@ pub struct GameSchedule {
 #[derive(Clone, Serialize, Deserialize, Debug, Validate)]
 pub struct TeamGameScheduleView {
     #[serde(default)]
+    pub stadium_name: Option<String>,
+    #[serde(default)]
+    pub winning_pitcher: Option<String>,
+    #[serde(default)]
+    pub losing_pitcher: Option<String>,
+    #[serde(default)]
+    pub saving_pitcher: Option<String>,
+    #[serde(default)]
     pub weather: Option<Weather>,
     #[serde(default)]
     pub makeup_date: Option<NaiveDate>,

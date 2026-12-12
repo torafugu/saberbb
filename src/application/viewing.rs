@@ -89,6 +89,21 @@ pub fn roster_status(team: u16) -> Result<RosterStatus> {
     })
 }
 
+pub struct TeamCalendar {
+    pub seasons: Vec<u16>,
+    pub season: u16,
+    pub games: Vec<TeamGameScheduleView>,
+}
+
+pub fn team_calendar(team: u16, selected: Option<u16>) -> Result<Option<TeamCalendar>> {
+    let repo = &app_context().game_repository;
+    let seasons = repo.team_seasons(team)?;
+    let Some(&latest) = seasons.first() else { return Ok(None) };
+    let season = selected.filter(|s| seasons.contains(s)).unwrap_or(latest);
+    let games = repo.team_season_games(team, season)?;
+    Ok(Some(TeamCalendar { seasons, season, games }))
+}
+
 pub fn schedule(team: u16, from: NaiveDate, to: NaiveDate) -> Result<Vec<TeamGameScheduleView>> {
     Ok(app_context().game_repository.load_team_game_schedules(team, from, to)?)
 }
