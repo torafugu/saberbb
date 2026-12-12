@@ -110,8 +110,8 @@ fn profile_cells(info: &PlayerInfo, date: NaiveDate) -> Element {
         td { {info.age_on(date).map_or_else(|| "—".into(), |age| age.to_string())} }
         td { {bio.map_or_else(|| "—".into(), |b| format!("{} cm", b.height_cm))} }
         td { {bio.map_or_else(|| "—".into(), |b| format!("{} kg", b.weight_kg))} }
-        td { {side_label(info.batting_side)} }
         td { {side_label(info.throw_side)} }
+        td { {side_label(info.batting_side)} }
     }
 }
 
@@ -329,7 +329,7 @@ fn roster_renders_profiles_four_arrows_and_staff_columns() {
     dom.rebuild_in_place();
     let html = dioxus_ssr::render(&dom);
     let (players, staff) = html.split_once("</table>").unwrap();
-    assert!(players.contains("<td>右</td><td>左</td>"));
+    assert!(players.contains("<td>左</td><td>右</td>"));
     assert!(players.contains("<td>軽症</td><td>中等症</td><td>重症</td>"));
     assert!(players.contains("text-align:center"));
     for label in ["調子", "怪我"] {

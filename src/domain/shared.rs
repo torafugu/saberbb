@@ -7,6 +7,7 @@ pub mod game_state;
 pub mod game_stats;
 pub mod player;
 pub mod player_bio;
+pub(crate) mod handedness;
 pub mod prob;
 pub mod stadium;
 pub mod stats;

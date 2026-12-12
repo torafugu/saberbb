@@ -4,7 +4,12 @@
 
 Throwing and batting sides belong to the person across playing positions and managerial roles.
 On the first writable connection, existing sides move from the corresponding skill tables.
-Missing sides are seeded by person ID using the default 10% left-throwing and 30% left-batting rates.
+New catchers, second basemen, third basemen and shortstops throw right-handed.
+Other primary positions use the configured throwing weights (10% left by default).
+The chance of batting left is 35% for right-handed throwers and 98% for left-handed throwers.
+Migration preserves recorded sides and seeds missing sides by person ID using the same conditional rates.
+When only batting side is known, the default throwing weights are conditioned on it.
+Profiles with both sides already stored are unchanged.
 
 <details>
 <summary><strong>Table Definition</strong></summary>
