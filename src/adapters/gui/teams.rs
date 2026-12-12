@@ -1,7 +1,4 @@
-use super::locale::{
-    bilingual, extra_base_tendency_name, lineup_strategy_name, pitchout_policy_name,
-    steal_policy_name, tr,
-};
+use super::locale::{bilingual, extra_base_tendency_name, tr};
 use super::{
     blocking,
     game::GamePanel,
@@ -9,7 +6,7 @@ use super::{
 };
 use crate::application::viewing::{self, TableData};
 use crate::domain::shared::{
-    injury::{InjuryRegion, InjurySeverity, PlayerInjury},
+    injury::InjurySeverity,
     player::{Player, PlayerInfo, Position, RL},
     player_form::{FormCycle, form_cycle_on},
 };
@@ -91,7 +88,7 @@ fn roster_header(staff: bool) -> Element {
                 th { {tr(label)} }
             }
             if !staff {
-                th { {tr("調子")} }
+                th { style: "text-align:center", {tr("調子")} }
                 th { {tr("怪我")} }
             }
             th { {tr("備考")} }
@@ -138,41 +135,25 @@ fn form_arrow(p: &Player, status: &viewing::RosterStatus) -> Element {
 }
 
 fn cycle_arrow(cycle: FormCycle) -> Element {
-    let (arrow, size, label) = match cycle {
-        FormCycle::Hot => ("↑", "24px", "普通 → 好調"),
-        FormCycle::AfterHot => ("↓", "15px", "好調 → 普通"),
-        FormCycle::Cold => ("↓", "24px", "普通 → 不調"),
-        FormCycle::AfterCold => ("↑", "15px", "不調 → 普通"),
+    let (arrow, size, color, label) = match cycle {
+        FormCycle::Hot => ("↑", "24px", "#c62828", "普通 → 好調"),
+        FormCycle::AfterHot => ("↓", "15px", "#1565c0", "好調 → 普通"),
+        FormCycle::Cold => ("↓", "24px", "#1565c0", "普通 → 不調"),
+        FormCycle::AfterCold => ("↑", "15px", "#c62828", "不調 → 普通"),
     };
     rsx! {
         span { class: "form-arrow", role: "img", title: tr(label), aria_label: tr(label),
-            style: "font-size:{size};font-weight:700;line-height:1", "{arrow}"
+            style: "color:{color};font-size:{size};font-weight:700;display:block;line-height:24px", "{arrow}"
         }
     }
 }
 
-fn injury_text(injury: &PlayerInjury) -> String {
-    let region = match injury.region {
-        InjuryRegion::Shoulder => "肩",
-        InjuryRegion::Elbow => "肘",
-        InjuryRegion::WristHand => "手首・手",
-        InjuryRegion::Back => "背中・腰",
-        InjuryRegion::Knee => "膝",
-        InjuryRegion::Hamstring => "ハムストリング",
-        InjuryRegion::AnkleFoot => "足首・足",
-    };
-    let severity = match injury.severity {
+fn injury_text(severity: InjurySeverity) -> String {
+    tr(match severity {
         InjurySeverity::Mild => "軽症",
         InjurySeverity::Moderate => "中等症",
         InjurySeverity::Severe => "重症",
-    };
-    format!(
-        "{}（{}）{} {}",
-        tr(region),
-        tr(severity),
-        tr("回復予定"),
-        injury.eligible_on
-    )
+    })
 }
 
 #[component]
@@ -222,19 +203,6 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
                                     td {}
                                 }}
                             }}
-                            if let Some(bio) = &profile.bio {
-                                span { "{bio.birth_date} · {bio.birthplace}" }
-                            }
-                            span {" / {m.batting_policy:?}"}
-                            span {{format!(" / {}: {}", tr("先発起用"), tr(lineup_strategy_name(m.lineup_strategy)))}}
-                            span {{format!(" / {}: {}", tr("盗塁方針"), tr(steal_policy_name(m.steal_policy)))}}
-                            span {{format!(" / {}: {}", tr("追加進塁方針"), tr(extra_base_tendency_name(m.extra_base_policy)))}}
-                            span {{format!(" / {}", tr(if m.hit_and_run_policy.is_off() {
-                                "ヒットエンドランなし"
-                            } else {
-                                "ヒットエンドランを適宜使う"
-                            }))}}
-                            span {{format!(" / {}: {}", tr("走塁警戒"), tr(pitchout_policy_name(m.pitchout_policy)))}}
                         }
                         else {{tr("監督未配置（管理画面の選手・監督作成で補充できます）")}}
                     }
@@ -244,10 +212,10 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
                         tbody {for p in players.iter().filter(|p|tab().includes(p.defense_skills.position)) {
                             tr {td {button {id:format!("roster-{}",p.info.id),class:"roster-button",onclick:{let id=p.info.id;move |_|selected.set(Some(id))},"{p.info.full_name()}"}}
                                 {profile_cells(&p.info, status.date)}
-                                td { {form_arrow(p, status)} }
+                                td { style: "text-align:center", {form_arrow(p, status)} }
                                 td {
                                     for injury in status.injuries.iter().filter(|i| i.player_id == p.info.id) {
-                                        div { {injury_text(injury)} }
+                                        div { {injury_text(injury.severity)} }
                                     }
                                 }
                                 td {}
@@ -343,20 +311,15 @@ fn roster_renders_profiles_four_arrows_and_staff_columns() {
         let date = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
         let mut p = player(1, Position::P, None);
         p.info.throw_side = RL::Left;
-        let injury = PlayerInjury {
-            player_id: 1,
-            region: InjuryRegion::Elbow,
-            severity: InjurySeverity::Moderate,
-            injured_on: date,
-            eligible_on: date + chrono::Days::new(7),
-        };
         rsx! {
             table {
                 {roster_header(false)}
                 tbody { tr {
                     {profile_cells(&p.info, date)}
                     td { for cycle in [Hot, AfterHot, Cold, AfterCold] { {cycle_arrow(cycle)} } }
-                    td { {injury_text(&injury)} }
+                    for severity in [InjurySeverity::Mild, InjurySeverity::Moderate, InjurySeverity::Severe] {
+                        td { {injury_text(severity)} }
+                    }
                 } }
             }
             table { {roster_header(true)} }
@@ -367,7 +330,8 @@ fn roster_renders_profiles_four_arrows_and_staff_columns() {
     let html = dioxus_ssr::render(&dom);
     let (players, staff) = html.split_once("</table>").unwrap();
     assert!(players.contains("<td>右</td><td>左</td>"));
-    assert!(players.contains("肘（中等症）回復予定 2026-04-08"));
+    assert!(players.contains("<td>軽症</td><td>中等症</td><td>重症</td>"));
+    assert!(players.contains("text-align:center"));
     for label in ["調子", "怪我"] {
         assert!(players.contains(label) && !staff.contains(label));
     }
@@ -379,7 +343,8 @@ fn roster_renders_profiles_four_arrows_and_staff_columns() {
         ("15px", "↑"),
     ]) {
         let content = span.split_once("</span>").unwrap().0;
-        assert!(content.contains(size) && content.ends_with(arrow));
+        let color = if arrow == "↑" { "#c62828" } else { "#1565c0" };
+        assert!(content.contains(color) && content.contains(size) && content.ends_with(arrow));
     }
     assert_eq!(players.matches("form-arrow").count(), 4);
 }
