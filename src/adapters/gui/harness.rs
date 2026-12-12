@@ -23,6 +23,7 @@ impl Harness {
                 let html = self.html();
                 if html.contains("class=\"loading\"")
                     || html.contains("class=\"job-banner\"")
+                    || html.contains("id=\"mode-saving\"")
                     || html.contains("id=\"lab-running\"")
                 { continue; } else { break; }
             }
@@ -446,7 +447,32 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
             && html.contains("id=\"nav-8\"") && !html.contains("id=\"nav-9\""),
         "administrator mode must expose only the laboratory of the two mode-specific views",
     );
+    anyhow::ensure!(html.contains("Advance season"));
+    // A catalog with no team belonging to a league must keep manager mode disabled.
+    db.get_conn()?.execute("UPDATE team SET league_id = -league_id", [])?;
+    h.click("refresh").await?;
+    h.click("nav-6").await?;
+    let empty = h.html();
+    db.get_conn()?.execute("UPDATE team SET league_id = -league_id", [])?;
+    anyhow::ensure!(
+        empty.split_once("id=\"mode-manager\"").and_then(|(_, tail)| tail.split_once('>'))
+            .is_some_and(|(attrs, _)| attrs.contains("disabled"))
+            && empty.contains("Create a league and a team first")
+            && !empty.contains("id=\"managed-team\"")
+    );
+    h.click("refresh").await?;
+    h.click("nav-6").await?;
     h.input("mode-manager", "change", "true").await?;
+    anyhow::ensure!(h.html().contains("id=\"managed-team\"") && !h.html().contains("id=\"nav-9\""));
+    let team = viewing::catalog()?.teams.last().unwrap().clone();
+    h.input("managed-team", "change", &team.id.to_string()).await?;
+    anyhow::ensure!(crate::repositories::game_mode::load()? == Some(team.id));
+    h.save(output, "manager-mode")?;
+    // Recreate the entire App so an in-memory mode signal cannot satisfy this check.
+    h = Harness { dom: VirtualDom::new(super::App), ids: HashMap::new() };
+    let edits = h.dom.rebuild_to_vec();
+    h.apply(edits);
+    h.settle().await;
     anyhow::ensure!(h.html().contains("id=\"nav-9\"") && !h.html().contains("id=\"nav-8\""));
     h.click("nav-9").await?;
     let html = h.html();
@@ -459,7 +485,9 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     h.click("refresh").await?;
     h.click("nav-6").await?;
     anyhow::ensure!(h.html().contains("id=\"nav-9\"") && !h.html().contains("id=\"nav-8\""));
+    anyhow::ensure!(h.html().contains(&format!("value=\"{}\" selected=true", team.id)));
     h.input("mode-administrator", "change", "true").await?;
+    anyhow::ensure!(crate::repositories::game_mode::load()?.is_none());
     anyhow::ensure!(h.html().contains("id=\"nav-8\"") && !h.html().contains("id=\"nav-9\""));
     use crate::application::management::{load_balance_settings, save_balance_settings};
     use crate::domain::shared::batter_pitch_history::PitchAdaptationMode;

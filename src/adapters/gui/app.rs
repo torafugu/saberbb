@@ -8,30 +8,61 @@ use super::{
 };
 use crate::application::viewing::{self, Catalog};
 use crate::domain::shared::player::FieldingPosition;
+use crate::repositories::game_mode;
 use dioxus::prelude::*;
+use futures::StreamExt;
 
 const MANAGEMENT_VIEW: u8 = 6;
 const TACTICS_VIEW: u8 = 7;
 const LABORATORY_VIEW: u8 = 8;
 const GAME_PROGRESS_VIEW: u8 = 9;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum GameMode {
-    Administrator,
-    Manager,
+#[derive(Clone, Copy)]
+pub(super) struct GameMode {
+    pub team: Signal<Option<u16>>,
+    pub saving: Signal<bool>,
+    pub error: Signal<Option<String>>,
+    writer: Coroutine<Option<u16>>,
+}
+
+impl GameMode {
+    pub fn save(mut self, team: Option<u16>) {
+        if *self.saving.peek() {
+            return;
+        }
+        self.error.set(None);
+        self.saving.set(true);
+        self.writer.send(team);
+    }
 }
 
 #[component]
 pub fn App() -> Element {
     let language = use_signal(super::locale::Language::current);
     use_context_provider(|| language);
-    let mode = use_signal(|| GameMode::Administrator);
-    use_context_provider(|| mode);
+    let mut team = use_signal(|| None::<u16>);
+    let mut saving = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    // Keep writes alive if the user leaves the management screen.
+    let writer = use_coroutine(move |mut requests: UnboundedReceiver<Option<u16>>| async move {
+        while let Some(next) = requests.next().await {
+            match blocking(move || game_mode::save(next)).await {
+                Ok(()) => team.set(next),
+                Err(message) => error.set(Some(message)),
+            }
+            saving.set(false);
+        }
+    });
+    use_context_provider(|| GameMode { team, saving, error, writer });
     let mut refresh = use_signal(|| 0u32);
     super::management::provide_controller(refresh);
     let catalog = use_resource(move || {
         refresh();
-        blocking(viewing::catalog)
+        async move {
+            let (catalog, saved) = blocking(|| Ok((viewing::catalog()?, game_mode::load()?))).await?;
+            team.set(saved.filter(|id| catalog.teams.iter().any(|t| t.id == *id)));
+            Ok::<_, String>(catalog)
+        }
     });
     rsx! {
         style { {include_str!("style.css")} }
@@ -127,7 +158,8 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
         "実験室",
         "試合進行",
     ];
-    let mode = use_context::<Signal<GameMode>>();
+    let mode = use_context::<GameMode>();
+    let manager = mode.team.read().is_some();
     let navigation = [
         GAME_PROGRESS_VIEW,
         0,
@@ -142,8 +174,8 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
     ]
     .into_iter()
     .filter(|destination| match *destination {
-        GAME_PROGRESS_VIEW => mode() == GameMode::Manager,
-        LABORATORY_VIEW => mode() == GameMode::Administrator,
+        GAME_PROGRESS_VIEW => manager,
+        LABORATORY_VIEW => !manager,
         _ => true,
     });
     let statistics = rsx! {
@@ -161,6 +193,7 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
             nav {
                 for destination in navigation {
                     button { id: format!("nav-{destination}"), class: if view() == destination {"nav-item selected"} else {"nav-item"},
+                        disabled: (mode.saving)(),
                         onclick: move |_| { view.set(destination); selected_game.set(None); },
                         strong { {tr(headings[usize::from(destination)])} }
                     }
@@ -174,7 +207,7 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
                 }
                 if view() == MANAGEMENT_VIEW { super::locale::LanguageSwitch {disabled:busy} }
                 if !matches!(view(), TACTICS_VIEW | GAME_PROGRESS_VIEW) {
-                    button {id:format!("refresh"),class:"refresh",disabled:busy,onclick:move |_|onrefresh.call(()),{tr("↻ 再読み込み")}}
+                    button {id:format!("refresh"),class:"refresh",disabled:busy || (mode.saving)(),onclick:move |_|onrefresh.call(()),{tr("↻ 再読み込み")}}
                 }
             }
             if busy { button {class:"job-banner",onclick:move |_|view.set(MANAGEMENT_VIEW),{tr("管理処理を実行中…")}} }
@@ -240,7 +273,7 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
                 LABORATORY_VIEW => rsx! { super::matchup_lab::MatchupLab {
                     key: "lab-{refresh}", leagues: catalog.leagues.clone(), teams: catalog.teams.clone(), busy
                 } },
-                _ => rsx!{ super::management::Management { refresh } },
+                _ => rsx!{ super::management::Management { refresh, catalog:catalog.clone() } },
             }
         }
     }

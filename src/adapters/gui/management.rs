@@ -1,6 +1,6 @@
 use super::app::GameMode;
 use super::locale::{bilingual, tr};
-use crate::application::management;
+use crate::application::{management, viewing::Catalog};
 use dioxus::prelude::*;
 use futures::StreamExt;
 
@@ -13,12 +13,12 @@ impl Operation {
         match self { Self::Leagues => "leagues", Self::Schedule => "schedule", Self::Generate => "generate", Self::Process => "process" }
     }
     fn title(self) -> &'static str {
-        match self { Self::Leagues => "リーグ・チーム作成", Self::Schedule => "スケジュール作成", Self::Generate => "選手・監督作成", Self::Process => "試合進行" }
+        match self { Self::Leagues => "リーグ・チーム作成", Self::Schedule => "スケジュール作成", Self::Generate => "選手・監督作成", Self::Process => "シーズン進行" }
     }
     fn description(self) -> &'static str {
         match self {
             Self::Leagues => "リーグ名・チーム名と本拠地を抽選します。東京23区と大阪市は各2チームまで、その他の都市は各1チームまでです。",
-            Self::Schedule => "指定年数分のシーズン日程を追加します。「既存試合を削除」を選ぶと、既存の試合データを削除して現在年から作り直します。「試合進行」を選ぶと、作成した日程の試合を診断なしで進めます。",
+            Self::Schedule => "指定年数分のシーズン日程を追加します。「既存試合を削除」を選ぶと、既存の試合データを削除して現在年から作り直します。「シーズン進行」を選ぶと、作成した日程の試合を診断なしで進めます。",
             Self::Generate => "選手を作成してチームに分配し、監督がいないチームに監督を配置します。0人で監督のみ補充できます。",
             Self::Process => "選択したシーズンの未処理試合をすべて進めます。「診断付き」を選ぶと詳細な接触診断データを記録します。データ容量が増えます。",
         }
@@ -166,11 +166,11 @@ enum ManagementTab {
 }
 
 #[component]
-pub(super) fn Management(refresh: u32) -> Element {
+pub(super) fn Management(refresh: u32, catalog: Catalog) -> Element {
     let controller = use_context::<Controller>();
     let job = controller.state.read().clone();
     let mut tab = use_signal(|| ManagementTab::GameMode);
-    let mut mode = use_context::<Signal<GameMode>>();
+    let mode = use_context::<GameMode>();
     let balance_tab_id = "management-balance";
     let diagnostics = use_signal(|| false);
     let delete_players = use_signal(|| false);
@@ -227,6 +227,7 @@ pub(super) fn Management(refresh: u32) -> Element {
             for operation in Operation::ALL {
                 button {
                     id: format!("management-{}", operation.id()),
+                    disabled: (mode.saving)(),
                     class: if tab() == ManagementTab::Job(operation) { "active" } else { "" },
                     aria_pressed: tab() == ManagementTab::Job(operation),
                     onclick: move |_| {
@@ -240,6 +241,7 @@ pub(super) fn Management(refresh: u32) -> Element {
             }
             button {
                 id: balance_tab_id,
+                disabled: (mode.saving)(),
                 class: if tab() == ManagementTab::Balance { "active" } else { "" },
                 aria_pressed: tab() == ManagementTab::Balance,
                 onclick: move |_| {
@@ -252,20 +254,7 @@ pub(super) fn Management(refresh: u32) -> Element {
             }
         }
         if tab() == ManagementTab::GameMode {
-            section { class:"panel management-card",
-                h2 { {tr("ゲームモード")} }
-                for (choice, id, title) in [
-                    (GameMode::Administrator, "mode-administrator", "管理者モード"),
-                    (GameMode::Manager, "mode-manager", "監督モード"),
-                ] {
-                    label { class:"diagnostics-option",
-                        input { id, r#type:"radio", name:"game-mode", checked:mode() == choice,
-                            onchange: move |_| mode.set(choice)
-                        }
-                        {tr(title)}
-                    }
-                }
-            }
+            GameModeSettings { catalog, busy:job.busy }
         } else if tab() == ManagementTab::Job(Operation::Leagues) {
             LeagueSetup { busy:job.busy, refresh }
         } else if let ManagementTab::Job(operation) = tab() {
@@ -273,6 +262,63 @@ pub(super) fn Management(refresh: u32) -> Element {
                 seasons, seasons_error, season:process_season, busy:job.busy}
         } else {
             super::balance_settings::BalanceSettings {busy:job.busy}
+        }
+    }
+}
+
+#[component]
+fn GameModeSettings(catalog: Catalog, busy: bool) -> Element {
+    let mode = use_context::<GameMode>();
+    let mut choosing = use_signal(|| false);
+    let selected = (mode.team)();
+    let available = !catalog.teams.is_empty() && !catalog.leagues.is_empty();
+    let manager = available && (selected.is_some() || choosing());
+    let disabled = busy || (mode.saving)();
+    rsx! {
+        section { class:"panel management-card",
+            h2 { {tr("ゲームモード")} }
+            label { class:"diagnostics-option",
+                input { id:format!("mode-administrator"), r#type:"radio", name:"game-mode",
+                    checked:!manager, disabled,
+                    onchange:move |_| {
+                        choosing.set(false);
+                        if selected.is_some() { mode.save(None); }
+                    }
+                }
+                {tr("管理者モード")}
+            }
+            label { class:"diagnostics-option",
+                input { id:format!("mode-manager"), r#type:"radio", name:"game-mode",
+                    checked:manager, disabled:disabled || !available,
+                    onchange:move |_| choosing.set(available)
+                }
+                {tr("監督モード")}
+            }
+            if !available {
+                p { class:"muted", {tr("監督モードを使うには、先にリーグとチームを作成してください。")} }
+            } else if manager {
+                label { r#for:"managed-team", {tr("担当チーム")} }
+                select { id:format!("managed-team"), disabled,
+                    value:selected.map(|id| id.to_string()).unwrap_or_default(),
+                    onchange:move |event| {
+                        if let Ok(id) = event.value().parse::<u16>() {
+                            mode.save(Some(id));
+                        }
+                    },
+                    option { value:"", disabled:true, selected:selected.is_none(), {tr("チームを選択してください")} }
+                    for league in &catalog.leagues {
+                        optgroup { label:league.name.clone(),
+                            for team in catalog.teams.iter().filter(|team| team.league == league.id) {
+                                option { value:team.id.to_string(), selected:selected == Some(team.id), "{team.name}" }
+                            }
+                        }
+                    }
+                }
+            }
+            if (mode.saving)() { p { id:"mode-saving", role:"status", {tr("保存中…")} } }
+            if let Some(message) = (mode.error)() {
+                p { class:"validation", role:"alert", {tr("ゲームモードを保存できませんでした。")} " {message}" }
+            }
         }
     }
 }
@@ -317,7 +363,7 @@ fn OperationCard(operation: Operation, mut amount: Signal<String>, mut diagnosti
                 label {class:"diagnostics-option",r#for:format!("manage-{id}-process-games"),
                     input {id:format!("manage-{id}-process-games"),r#type:"checkbox",checked:process_games(),disabled:busy,
                         onchange:move |event| process_games.set(event.checked())}
-                    {tr("試合進行")}
+                    {tr("シーズン進行")}
                 }
             }
             if operation == Operation::Generate {
