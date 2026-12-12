@@ -8,6 +8,7 @@ from math import isfinite
 from pathlib import Path
 import sqlite3
 
+import babip_fielding
 from contact_ev_audit import contact_ev_report
 from diagnostic_db import db_from_env
 from pitch_control_audit import saved_pitch_outcome
@@ -19,7 +20,7 @@ PA_SQL = ','.join("'" + value + "'" for value in PA_RESULTS)
 
 
 def audit(path, season=None, limit=10, extra_base=False, *, batter_id=None, batter_line=None,
-          league_batting=False, hard_contact=False, pitcher_matchups=False, babip_contact_mix=False,
+          league_batting=False, hard_contact=False, pitcher_matchups=False, babip_contact_mix=False, fielding=False,
           batted_balls=False, contact_ev=None, outfield_hit_batter_id=None, outfield_air_batter_ids=(),
           two_strike=False, two_strike_batter_ids=(), home_run_pitch_window=False, power_batter_ids=()):
     """Never create, rebuild, or modify the supplied database or its caches."""
@@ -35,6 +36,8 @@ def audit(path, season=None, limit=10, extra_base=False, *, batter_id=None, batt
         conn.row_factory = sqlite3.Row
         conn.execute('PRAGMA query_only=ON')
         conn.execute('BEGIN')  # Keep all report sections on one consistent read snapshot.
+        if fielding and not league_batting:
+            raise ValueError('--babip-fielding requires --league-batting')
         if hard_contact and not league_batting:
             raise ValueError('--hard-contact requires --league-batting')
         if pitcher_matchups and not league_batting:
@@ -54,6 +57,10 @@ def audit(path, season=None, limit=10, extra_base=False, *, batter_id=None, batt
                 conn, season, limit, pitcher_matchups=pitcher_matchups,
                 babip_contact_mix=babip_contact_mix, power_batter_ids=power_batter_ids,
             )
+            if fielding:
+                report['babip_fielding'] = babip_fielding.report(
+                    conn, report['scope']['season'], COMPLETED_REGULAR_SQL, IN_PLAY_RESULTS,
+                    FAIR_TRAJECTORIES, EV_EDGES, report['league'])
             if two_strike or two_strike_batter_ids:
                 ids = two_strike_batter_ids or [line['player']['id'] for line in report['top_qualified']]
                 report['two_strike'] = two_strike_audit(conn, report['scope']['season'], ids)
@@ -1808,6 +1815,8 @@ def main():
                         help='With --league-batting, diagnose low-angle fielding and vertical contact at EV >=45 m/s')
     parser.add_argument('--pitcher-matchups', action='store_true',
                         help='With --league-batting, split batting by opposing pitcher cohort and report league pitching workload')
+    parser.add_argument('--babip-fielding', action='store_true',
+                        help='Break down league BABIP by trajectory, fielding and air reach')
     parser.add_argument('--babip-contact-mix', action='store_true',
                         help='With --league-batting, compare each qualified batter with others in the same EV/VLA bands')
     parser.add_argument('--power-batter-id', type=int, action='append', default=[],
@@ -1859,7 +1868,7 @@ def main():
                        batter_id=options.batter_id, batter_line=options.batter_line,
                        league_batting=options.league_batting, hard_contact=options.hard_contact,
                        pitcher_matchups=options.pitcher_matchups, babip_contact_mix=options.babip_contact_mix,
-                       batted_balls=options.batted_balls, contact_ev=options.contact_ev,
+                       fielding=options.babip_fielding, batted_balls=options.batted_balls, contact_ev=options.contact_ev,
                        outfield_hit_batter_id=options.outfield_hit_batter_id,
                        outfield_air_batter_ids=options.outfield_air_batter_id,
                        two_strike=options.two_strike, two_strike_batter_ids=options.two_strike_batter_id,
