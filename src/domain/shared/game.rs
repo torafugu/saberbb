@@ -103,6 +103,14 @@ pub struct GameHeader {
     pub game_type: GameType,
     pub away_points: u8,
     pub home_points: u8,
+    #[serde(default)]
+    pub stadium_name: Option<String>,
+    #[serde(default)]
+    pub winning_pitcher: Option<String>,
+    #[serde(default)]
+    pub saving_pitcher: Option<String>,
+    #[serde(default)]
+    pub losing_pitcher: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, Validate)]

@@ -255,3 +255,40 @@ td .table-cell-action { border: 0; background: transparent; }
     .spray figcaption { display: flex; gap: 16px; }
     .batter-side { gap: 3px; grid-template-columns: 1fr 5fr 1fr; }
 }
+
+/* Completed games by calendar week */
+.results-nav,.weekly-results { background:white; border:1px solid #dce5e2; border-radius:8px; }
+.results-nav { margin-bottom:16px; }
+.result-months,.result-weeks { display:flex; justify-content:center; align-items:center; flex-wrap:wrap; gap:6px; padding:10px; }
+.results-nav button { border:0; color:#116e60; font-size:15px; font-weight:600; }
+.result-months button[aria-pressed="true"] { background:#146b60; color:white; }
+.result-weeks { border-top:1px solid #e3ebe8; gap:18px; }
+.result-weeks strong { font-size:16px; }
+.result-weeks button:hover:not(:disabled) { text-decoration:underline; }
+.weekly-results { overflow:hidden; }
+.result-day { display:grid; grid-template-columns:clamp(132px,16%,180px) minmax(0,1fr); }
+.result-day:nth-child(even) { background:#f8faf9; }
+.result-day + .result-day,.result-match + .result-match { border-top:1px solid #dfe8e5; }
+.result-day h3 { display:grid; place-items:center; border-right:1px solid #dfe8e5; font-size:14px; font-weight:600; color:#405854; }
+.result-match { width:100%; display:grid; grid-template-columns:minmax(0,1fr) 80px minmax(0,1fr) minmax(0,1fr); align-items:start; gap:12px; background:transparent; border:0; border-radius:0; padding:16px; line-height:1.5; }
+.result-match:focus-visible { outline-offset:-3px; }
+.result-club { display:grid; gap:2px; text-align:right; }
+.result-score + .result-club { text-align:left; }
+.result-club strong { font-size:16px; color:#116e60; }
+.result-club small { color:#485b59; font-size:13px; }
+.result-score { font-size:17px; font-variant-numeric:tabular-nums; }
+.result-venue { align-self:center; color:#425754; }
+.result-off { color:#677974; text-align:center; margin:0; padding:18px; }
+@media(max-width:1050px) {
+  .result-match { grid-template-columns:1fr 68px 1fr; gap:8px; }
+  .result-venue { grid-column:1/-1; font-size:12px; }
+}
+@media(max-width:720px) {
+  .result-day { display:block; }
+  .result-day h3 { background:#eaf2ef; padding:9px; border:0; }
+  .result-match { padding:12px 8px; gap:5px; grid-template-columns:1fr 58px 1fr; }
+  .result-club strong,.result-score,.result-weeks strong { font-size:14px; }
+  .result-weeks strong { order:-1; width:100%; text-align:center; }
+  .result-weeks,.result-months { gap:4px; padding:8px; }
+  .results-nav button { padding:7px 10px; font-size:14px; }
+}
