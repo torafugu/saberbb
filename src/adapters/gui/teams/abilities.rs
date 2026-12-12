@@ -8,12 +8,25 @@ fn field(key: &str, value: impl ToString) -> (String, String) {
     (t!(key), value.to_string())
 }
 
-fn table(title: &str, fields: Vec<(String, String)>) -> TableData {
+fn two_columns(title: &str, mut fields: Vec<(String, String)>) -> TableData {
+    let mut right = fields.split_off(fields.len().div_ceil(2)).into_iter();
     let rows = fields
         .into_iter()
-        .map(|(label, value)| vec![label, value])
+        .map(|(label, value)| {
+            let (other_label, other_value) = right.next().unwrap_or_default();
+            vec![label, value, other_label, other_value]
+        })
         .collect();
-    TableData::new(title, &["パラメータ", "値"], rows)
+    TableData::new(title, &["パラメータ", "値", "パラメータ", "値"], rows)
+}
+
+fn horizontal(title: &str, fields: Vec<(String, String)>) -> TableData {
+    let (columns, values) = fields.into_iter().unzip();
+    TableData {
+        title: title.into(),
+        columns,
+        rows: vec![values],
+    }
 }
 
 // Use the same field identifier for the typed value, translation and DB scale.
@@ -27,7 +40,6 @@ pub(super) fn player_tables(player: &Player, grades: &AbilityGrades) -> Vec<Tabl
     let mut tables = Vec::new();
     if let Some(b) = &player.offense_skills.batter {
         let mut rows = vec![
-            field("batting_side", b.batting_side),
             field("batter_type", b.batter_type),
             field("zone_aptitude", b.zone_aptitude),
         ];
@@ -49,7 +61,7 @@ pub(super) fn player_tables(player: &Player, grades: &AbilityGrades) -> Vec<Tabl
                 grades.display("batter_info", "swing_timing", timing),
             ));
         }
-        tables.push(table("打撃能力", rows));
+        tables.push(two_columns("打撃能力", rows));
     }
     let defense = &player.defense_skills;
     if defense.position != Position::P {
@@ -69,7 +81,7 @@ pub(super) fn player_tables(player: &Player, grades: &AbilityGrades) -> Vec<Tabl
             tr("追加進塁傾向"),
             tr(extra_base_tendency_name(running.extra_base_tendency)),
         ));
-        tables.push(table("走塁能力", rows));
+        tables.push(horizontal("走塁能力", rows));
     }
     if let Some(p) = &defense.pitcher {
         let mut rows = vec![
@@ -94,20 +106,7 @@ pub(super) fn player_tables(player: &Player, grades: &AbilityGrades) -> Vec<Tabl
             consistency,
             set_position_stability
         ));
-        let half = rows.len().div_ceil(2);
-        let mut right = rows.split_off(half).into_iter();
-        let rows = rows
-            .into_iter()
-            .map(|(label, value)| {
-                let (other_label, other_value) = right.next().unwrap_or_default();
-                vec![label, value, other_label, other_value]
-            })
-            .collect();
-        tables.push(TableData::new(
-            "投球基本能力",
-            &["パラメータ", "値", "パラメータ", "値"],
-            rows,
-        ));
+        tables.push(two_columns("投球基本能力", rows));
         tables.push(repertoire(p, grades));
     }
 
@@ -136,12 +135,7 @@ pub(super) fn player_tables(player: &Player, grades: &AbilityGrades) -> Vec<Tabl
             fields.extend(ratings!(grades, "catcher_info", c, pitch_blocking));
         }
     }
-    let (columns, values) = fields.into_iter().unzip();
-    tables.push(TableData {
-        title: "守備能力".into(),
-        columns,
-        rows: vec![values],
-    });
+    tables.push(horizontal("守備能力", fields));
     tables
 }
 
