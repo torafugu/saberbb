@@ -1,3 +1,4 @@
+use super::app::GameMode;
 use super::locale::{bilingual, tr};
 use crate::application::management;
 use dioxus::prelude::*;
@@ -157,11 +158,19 @@ pub(super) fn provide_controller(mut refresh: Signal<u32>) {
     use_context_provider(|| Controller { state, worker });
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ManagementTab {
+    GameMode,
+    Job(Operation),
+    Balance,
+}
+
 #[component]
 pub(super) fn Management(refresh: u32) -> Element {
     let controller = use_context::<Controller>();
     let job = controller.state.read().clone();
-    let mut tab = use_signal(|| Some(Operation::Generate));
+    let mut tab = use_signal(|| ManagementTab::GameMode);
+    let mut mode = use_context::<Signal<GameMode>>();
     let balance_tab_id = "management-balance";
     let diagnostics = use_signal(|| false);
     let delete_players = use_signal(|| false);
@@ -181,7 +190,9 @@ pub(super) fn Management(refresh: u32) -> Element {
     };
     let display_operation = job.phase.or(job.operation);
     rsx! {
-        p {class:"muted", {tr("リーグ全体が対象です。各処理の完了後に試合結果・成績・選手一覧を自動更新します。")}}
+        if matches!(tab(), ManagementTab::Job(_)) {
+            p {class:"muted", {tr("リーグ全体が対象です。各処理の完了後に試合結果・成績・選手一覧を自動更新します。")}}
+        }
         if let Some(operation) = display_operation {
             section {class:if job.outcome.as_ref().is_some_and(|r|r.is_err()) {"error"} else {"panel job-status"},
                 role:if job.outcome.as_ref().is_some_and(|r|r.is_err()) {"alert"} else {"status"}, aria_live:"polite",
@@ -201,15 +212,27 @@ pub(super) fn Management(refresh: u32) -> Element {
             }
         }
         div {class:"tabs", role:"group", aria_label:tr("管理処理の種別"),
+            button {
+                id: format!("management-game-mode"),
+                class: if tab() == ManagementTab::GameMode { "active" } else { "" },
+                aria_pressed: tab() == ManagementTab::GameMode,
+                onclick: move |_| {
+                    if tab() != ManagementTab::GameMode {
+                        controller.clear_result();
+                        tab.set(ManagementTab::GameMode);
+                    }
+                },
+                {tr("ゲームモード")}
+            }
             for operation in Operation::ALL {
                 button {
                     id: format!("management-{}", operation.id()),
-                    class: if tab() == Some(operation) { "active" } else { "" },
-                    aria_pressed: tab() == Some(operation),
+                    class: if tab() == ManagementTab::Job(operation) { "active" } else { "" },
+                    aria_pressed: tab() == ManagementTab::Job(operation),
                     onclick: move |_| {
-                        if tab() != Some(operation) {
+                        if tab() != ManagementTab::Job(operation) {
                             controller.clear_result();
-                            tab.set(Some(operation));
+                            tab.set(ManagementTab::Job(operation));
                         }
                     },
                     {tr(operation.title())}
@@ -217,20 +240,35 @@ pub(super) fn Management(refresh: u32) -> Element {
             }
             button {
                 id: balance_tab_id,
-                class: if tab().is_none() { "active" } else { "" },
-                aria_pressed: tab().is_none(),
+                class: if tab() == ManagementTab::Balance { "active" } else { "" },
+                aria_pressed: tab() == ManagementTab::Balance,
                 onclick: move |_| {
-                    if tab().is_some() {
+                    if tab() != ManagementTab::Balance {
                         controller.clear_result();
-                        tab.set(None);
+                        tab.set(ManagementTab::Balance);
                     }
                 },
                 {tr("バランス設定")}
             }
         }
-        if tab() == Some(Operation::Leagues) {
+        if tab() == ManagementTab::GameMode {
+            section { class:"panel management-card",
+                h2 { {tr("ゲームモード")} }
+                for (choice, id, title) in [
+                    (GameMode::Administrator, "mode-administrator", "管理者モード"),
+                    (GameMode::Manager, "mode-manager", "監督モード"),
+                ] {
+                    label { class:"diagnostics-option",
+                        input { id, r#type:"radio", name:"game-mode", checked:mode() == choice,
+                            onchange: move |_| mode.set(choice)
+                        }
+                        {tr(title)}
+                    }
+                }
+            }
+        } else if tab() == ManagementTab::Job(Operation::Leagues) {
             LeagueSetup { busy:job.busy, refresh }
-        } else if let Some(operation) = tab() {
+        } else if let ManagementTab::Job(operation) = tab() {
             OperationCard {operation, amount:if operation == Operation::Generate { players } else { years },diagnostics,delete_players,delete_games,process_games,
                 seasons, seasons_error, season:process_season, busy:job.busy}
         } else {
