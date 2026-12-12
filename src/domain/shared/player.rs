@@ -37,6 +37,7 @@ pub enum Position {
     RF,
     DH,
     PH,
+    PR,
 }
 impl Position {
     pub const ALL: [Position; 10] = [
@@ -90,6 +91,7 @@ impl std::fmt::Display for Position {
             Position::RF => write!(f, "{}", t!("rf")),
             Position::DH => write!(f, "{}", t!("dh")),
             Position::PH => write!(f, "{}", t!("ph")),
+            Position::PR => write!(f, "{}", t!("pr")),
         }
     }
 }
@@ -110,6 +112,7 @@ impl<'a> std::fmt::Display for LongPositionFormatter<'a> {
             Position::RF => write!(f, "{}", t!("right_fielder")),
             Position::DH => write!(f, "{}", t!("dh")),
             Position::PH => write!(f, "{}", t!("ph")),
+            Position::PR => write!(f, "{}", t!("pr")),
         }
     }
 }
@@ -146,6 +149,7 @@ impl FieldingPosition {
             FieldingPosition::Position(Position::RF) => "RF",
             FieldingPosition::Position(Position::DH) => "DH",
             FieldingPosition::Position(Position::PH) => "PH",
+            FieldingPosition::Position(Position::PR) => "PR",
             FieldingPosition::Outfielder => "Outfielder",
         }
     }

@@ -150,6 +150,24 @@ fn score_game(
         lines.entry(player?).or_default();
     }
 
+    // A runner can be replaced between counts. Follow the batting slot, even
+    // when the next play (e.g. a homer) has no running snapshot of its own.
+    let mut changes = BTreeMap::<u32, Vec<(i64, i64)>>::new();
+    if super::fielding_scoring::has_column(conn, "player_game_entry", "batting_order")? {
+        let mut q = conn.prepare_cached(
+            "SELECT n.start_count_seq, o.player_id, n.player_id
+             FROM player_game_entry n JOIN player_game_entry o
+               ON o.game_id=n.game_id AND o.end_count_seq=n.start_count_seq-1
+               AND o.batting_order=n.batting_order
+             JOIN player_info a ON a.id=o.player_id
+             JOIN player_info b ON b.id=n.player_id AND b.team_id=a.team_id
+             WHERE n.game_id=?1 AND n.position='PR' AND n.start_count_seq>1 AND n.batting_order>0")?;
+        for row in q.query_map([game], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))? {
+            let (seq, old, new) = row?;
+            changes.entry(seq).or_default().push((old, new));
+        }
+    }
+
     // The old catch record can name the throw recipient. Resolve its interception
     // position against the defense; scored mistakes already identify the fielder.
     let error_credits = super::fielding_scoring::error_credits_sql(conn, "f.game_id=?1")?;
@@ -318,6 +336,12 @@ fn score_game(
             row.get::<_, bool>(17)?,
         );
         let seq = row.get::<_, u32>(23)?;
+        for (old, new) in changes.remove(&seq).unwrap_or_default() {
+            if let Some(base) = bases.iter_mut().find(|base| **base == Some(old)) {
+                *base = Some(new);
+                pitching.replace_runner(old, new);
+            }
+        }
         if let Some(runners) = tainted.get(&seq) {
             pitching.record_tainted(runners);
         }

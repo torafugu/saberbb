@@ -28,4 +28,4 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> anyhow::Result<T> + 
 #[cfg(feature = "gui-tests")]
 mod harness;
 #[cfg(feature = "gui-tests")]
-pub use harness::{snapshot_database, snapshot_management};
+pub use harness::{snapshot_database, snapshot_management, snapshot_live};

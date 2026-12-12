@@ -315,7 +315,7 @@ impl Lineup {
         replacement: &Player,
         role: Position,
     ) -> Result<u8, GameError> {
-        if !matches!(role, Position::DH | Position::PH)
+        if !matches!(role, Position::DH | Position::PH | Position::PR)
             && replacement.defense_skills.position != role
         {
             return Err(GameError::Lineup(format!(

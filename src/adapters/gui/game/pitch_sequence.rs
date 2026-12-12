@@ -11,6 +11,7 @@ pub(super) fn render(
     game: &GameDetail,
     cursor: &GameCursor,
     matchups: Option<Result<&super::viewing::ReplayMatchups, &String>>,
+    live: bool,
 ) -> Option<(Element, Element)> {
     let start = game
         .innings
@@ -101,7 +102,7 @@ pub(super) fn render(
     let matchup = rsx! {
         div {class:"replay-matchup",
             match matchups {
-                Some(Ok(stats)) => matchup_cards(game, cursor.count_seq, last, stats),
+                Some(Ok(stats)) => matchup_cards(game, cursor.count_seq, last, stats, live),
                 Some(Err(error)) => rsx! {p {class:"error","{error}"}},
                 None => rsx! {p {class:"muted",{tr("試合詳細を読み込み中…")}}},
             }
@@ -127,6 +128,7 @@ fn matchup_cards(
     seq: u16,
     batter: &PlayerGameBattingView,
     stats: &super::viewing::ReplayMatchups,
+    live: bool,
 ) -> Element {
     let current = stats.plays.get(&u32::from(seq));
     let pitcher = current
@@ -197,7 +199,7 @@ fn matchup_cards(
                     for (label, value) in [
                         (bilingual("投球数".into(),"Pitches".into()),pitches.to_string()),
                         (bilingual("打者数".into(),"BF".into()),faced.to_string()),
-                        (bilingual("防御率".into(),"ERA".into()),era)
+                        (if live { bilingual("試合前防御率".into(),"Pregame ERA".into()) } else { bilingual("防御率".into(),"ERA".into()) },era)
                     ] {div {dt {"{label}"} dd {"{value}"}}}
                 }
             }

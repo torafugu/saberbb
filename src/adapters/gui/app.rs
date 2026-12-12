@@ -79,6 +79,8 @@ pub fn App() -> Element {
 #[component]
 pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()>) -> Element {
     let mut view = use_signal(|| 0u8);
+    let live_active = use_signal(|| false);
+    let mut live_dirty = use_signal(|| false);
     let mut league = use_signal(|| 0u16);
     let mut team = use_signal(|| 0u16);
     // The Games screen keeps its own season/search/week state so those filters can
@@ -193,8 +195,16 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
             nav {
                 for destination in navigation {
                     button { id: format!("nav-{destination}"), class: if view() == destination {"nav-item selected"} else {"nav-item"},
-                        disabled: (mode.saving)(),
-                        onclick: move |_| { view.set(destination); selected_game.set(None); },
+                        disabled: (mode.saving)() || live_active() || (busy && destination == GAME_PROGRESS_VIEW),
+                        onclick: move |_| {
+                            if live_active() { return; }
+                            if live_dirty() {
+                                live_dirty.set(false);
+                                onrefresh.call(());
+                            }
+                            view.set(destination);
+                            selected_game.set(None);
+                        },
                         strong { {tr(headings[usize::from(destination)])} }
                     }
                 }
@@ -268,7 +278,11 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
                 } },
                 1..=4 => statistics,
                 5 => rsx! { Teams { key: "team-{team()}", team: team(), refresh, tab: team_tab, {statistics} } },
-                GAME_PROGRESS_VIEW => rsx! {},
+                GAME_PROGRESS_VIEW => rsx! {
+                    if let Some(id) = (mode.team)() {
+                        super::game::LiveGame { team:id, active:live_active, dirty:live_dirty }
+                    }
+                },
                 TACTICS_VIEW => rsx! { Tactics {} },
                 LABORATORY_VIEW => rsx! { super::matchup_lab::MatchupLab {
                     key: "lab-{refresh}", leagues: catalog.leagues.clone(), teams: catalog.teams.clone(), busy
