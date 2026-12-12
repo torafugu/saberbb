@@ -6,6 +6,7 @@ pub mod player_repository;
 mod player_bio;
 mod player_hands;
 pub mod schedule_repository;
+pub(crate) mod home_stadiums;
 pub mod sql_helper;
 pub mod statistics_repository;
 

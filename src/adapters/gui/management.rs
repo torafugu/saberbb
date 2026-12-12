@@ -393,14 +393,28 @@ fn LeagueSetup(busy: bool, refresh: u32) -> Element {
         }
         match current.read().as_ref() {
             Some(Ok(rows)) => rsx! {
-                table {
-                    thead { tr {th {{tr("リーグ")}} th {{tr("チーム")}} th {{tr("本拠地")}}} }
+                div { class: "table-scroll", table {
+                    thead { tr {
+                        for label in ["リーグ","チーム","本拠地","ホーム球場","球場種別","両翼 (m)","左中間 (m)","中堅 (m)","右中間 (m)","フェンス高 (m)"] {
+                            th {{tr(label)}}
+                        }
+                    }}
                     tbody {
-                        for (league, name, city) in rows {
-                            tr {td {"{league}"} td {"{name}"} td {{city.as_deref().unwrap_or("—")}}}
+                        for team in rows {
+                            tr {
+                                td {"{team.league}"} td {"{team.name}"} td {{team.city.as_deref().unwrap_or("—")}}
+                                td {"{team.stadium.name}"}
+                                td {{tr(if team.stadium.is_dome { "ドーム" } else { "屋外" })}}
+                                td {"{team.stadium.foul_pole_distance}"}
+                                for angle in [-22.5, 0.0, 22.5] {
+                                    td {{team.stadium.fence_distance_at_angle(angle)
+                                        .map(|d| format!("{d:.1}")).unwrap_or_else(|_| "—".into())}}
+                                }
+                                td {"{team.stadium.fence_height:.1}"}
+                            }
                         }
                     }
-                }
+                }}
             },
             Some(Err(error)) => rsx!{p {class:"error",role:"alert","{error}"}},
             None => rsx!{},

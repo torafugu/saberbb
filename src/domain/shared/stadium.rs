@@ -103,7 +103,8 @@ pub struct Stadium {
     pub name: String,
     pub foul_pole_distance: f64,
     pub center_fence_distance: f64,
-    // pub fair_zone: kurbo::BezPath,
+    #[serde(default)]
+    pub is_dome: bool,
     pub(crate) fence_line: kurbo::BezPath,
     pub(crate) fence_height: f64,
 }
@@ -123,7 +124,33 @@ impl Stadium {
             foul_pole_distance,
             center_fence_distance,
             fence_line,
+            is_dome: false,
             fence_height,
+        }
+    }
+
+    pub(crate) fn home_park(name: &str, index: usize) -> Self {
+        // Each block of three clubs includes one dome. The size and gap
+        // rotations are independent so adjacent clubs get different parks.
+        let is_dome = index % 3 == 0;
+        let suffix = if is_dome { "ドーム" } else { "球場" };
+        let (poles, center, height) = [
+            (100., 122., 4.0),
+            (96., 118., 2.5),
+            (101., 124., 3.0),
+            (98., 120., 4.5),
+            (99., 122., 2.0),
+            (100., 120., 3.5),
+        ][index % 6];
+        let (left, right) = [(0., 0.), (-6., 5.), (5., 5.), (5., -6.)][index % 4];
+        Self {
+            id: 0, // Assigned by SQLite.
+            name: format!("{name}{suffix}"),
+            is_dome,
+            foul_pole_distance: poles,
+            center_fence_distance: center,
+            fence_height: height,
+            fence_line: Self::fence_with_gaps(poles, center, left, right, true),
         }
     }
 
@@ -142,11 +169,27 @@ impl Stadium {
     }
 
     fn build_fence_line(foul_pole_distance: f64, center_fence_distance: f64) -> BezPath {
+        Self::fence_with_gaps(foul_pole_distance, center_fence_distance, 0.0, 0.0, false)
+    }
+
+    // Move the control points on each side independently while keeping center
+    // and both poles fixed. Legacy parks retain the original foul corner.
+    fn fence_with_gaps(
+        foul_pole_distance: f64,
+        center_fence_distance: f64,
+        left: f64,
+        right: f64,
+        anchor_poles: bool,
+    ) -> BezPath {
         let homerun_pole_x = foul_pole_distance / SQRT_2;
         let homerun_pole_y = foul_pole_distance / SQRT_2;
         let center_fence_x = 0.0;
         let center_fence_y = center_fence_distance;
-        let foul_fence_y = homerun_pole_y - foul_pole_distance * 0.065;
+        let foul_fence_y = if anchor_poles {
+            homerun_pole_y
+        } else {
+            homerun_pole_y - foul_pole_distance * 0.065
+        };
 
         let backnet_x = 0.14 * center_fence_distance;
         let backnet_y = -0.09 * center_fence_distance;
@@ -165,13 +208,13 @@ impl Stadium {
             Point::new(homerun_pole_x, foul_fence_y),
         );
         fence_line.curve_to(
-            Point::new(outfield_x1, outfield_y1),
-            Point::new(outfield_x2, outfield_y2),
+            Point::new(outfield_x1, outfield_y1 + right),
+            Point::new(outfield_x2, outfield_y2 + right),
             Point::new(center_fence_x, center_fence_y),
         );
         fence_line.curve_to(
-            Point::new(-outfield_x2, outfield_y2),
-            Point::new(-outfield_x1, outfield_y1),
+            Point::new(-outfield_x2, outfield_y2 + left),
+            Point::new(-outfield_x1, outfield_y1 + left),
             Point::new(-homerun_pole_x, foul_fence_y),
         );
         fence_line.curve_to(
@@ -261,7 +304,7 @@ impl Stadium {
     // TODO: Add more wind conditions.
     pub fn default_wind(&self) -> WindCondition {
         WindCondition {
-            speed_m_per_s: 2.0,
+            speed_m_per_s: if self.is_dome { 0.0 } else { 2.0 },
             dir_deg: 315.0,
         }
     }
@@ -789,6 +832,31 @@ mod tests {
         assert_eq!(after.len(), 9);
         for (old, new) in before.iter().zip(&after) {
             assert_eq!(old != new, old.contains(r#"data-position="SS""#));
+        }
+    }
+
+    #[test]
+    fn home_parks_have_continuous_fences_and_roof_specific_wind() {
+        for i in 0..12 {
+            let park = Stadium::home_park("Test", i);
+            assert_eq!(
+                park.default_wind().speed_m_per_s,
+                if park.is_dome { 0.0 } else { 2.0 }
+            );
+            for angle in -180..=180 {
+                let d = park.fence_distance_at_angle(angle as f64).unwrap();
+                assert!(d.is_finite() && d > 0.0);
+            }
+            for angle in [-45., 45.] {
+                assert_f64_approx_eq(
+                    park.fence_distance_at_angle(angle).unwrap(),
+                    park.foul_pole_distance,
+                );
+            }
+            assert_f64_approx_eq(
+                park.fence_distance_at_angle(0.).unwrap(),
+                park.center_fence_distance,
+            );
         }
     }
 

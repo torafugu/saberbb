@@ -832,8 +832,8 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     for table in ["player_info", "manager", "team_manager", "game", "player_game_batting"] {
         anyhow::ensure!(count(table)? == 0, "league setup left rows in {table}");
     }
-    for (_, name, city) in crate::application::management::league_teams()? {
-        anyhow::ensure!(h.html().contains(&name) && city.is_some(), "missing team or home city");
+    for team in crate::application::management::league_teams()? {
+        anyhow::ensure!(h.html().contains(&team.name) && team.city.is_some() && h.html().contains(&team.stadium.name), "missing team or home city");
     }
     h.save(output, "management-leagues")?;
     println!("GUI management checks passed: validation, languages, error recovery, manager-only and player generation, delete players, scheduling, delete games, schedule processing, processing, diagnostics, duplicate suppression, navigation survival, automatic refresh and statistics.");

@@ -23,6 +23,10 @@ impl FromRow for Stadium {
             fence_height,
         );
 
+        // Read-only replays may predate the roof column.
+        if row.as_ref().column_index("is_dome").is_ok() {
+            stadium.is_dome = row.get("is_dome")?;
+        }
         let fence_line_json: Option<String> = row.get("fence_line").map_err(AppError::Database)?;
         if let Some(fence_line_json) = fence_line_json {
             stadium.fence_line = serde_json::from_str(&fence_line_json).map_err(|e| {

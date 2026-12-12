@@ -1,5 +1,4 @@
 use super::shared::game::{GameSchedule, GameType};
-use super::shared::stadium::Stadium;
 use crate::repositories::schedule_repository::ScheduleRepository;
 use crate::t;
 use anyhow::{Context, Result, ensure};
@@ -28,6 +27,7 @@ impl<R: ScheduleRepository> ScheduleService<R> {
             .load_all_leagues()
             .context(t!("error", "function" => "load_all_leagues"))?;
 
+        let parks = self.repo.home_stadiums()?;
         for league in leagues {
             ensure!(
                 league.teams.len() >= 2,
@@ -89,7 +89,12 @@ impl<R: ScheduleRepository> ScheduleService<R> {
                             planned_date: game_date,
                             home_team: home.clone(),
                             away_team: away.clone(),
-                            stadium: Stadium::default(),
+                            stadium: parks
+                                .get(&home.id)
+                                .with_context(|| {
+                                    format!("Missing home stadium for team {}", home.id)
+                                })?
+                                .clone(),
                             game_type: GameType::Regular,
                             max_inning,
                             base_four_seam_speed,
@@ -155,6 +160,7 @@ mod tests {
             let games = &service.repo.saved_batches[0];
             let mut played = std::collections::HashSet::new();
             for g in games {
+                assert_eq!(g.stadium.id, g.home_team.id);
                 for id in [g.home_team.id, g.away_team.id] {
                     assert!(played.insert((g.planned_date, id)));
                 }

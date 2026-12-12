@@ -76,7 +76,15 @@ fn has_home_city(conn: &Connection) -> Result<bool> {
     )?)
 }
 
-pub fn league_teams() -> Result<Vec<(String, String, Option<String>)>> {
+pub struct LeagueTeam {
+    pub league: String,
+    pub name: String,
+    pub city: Option<String>,
+    pub stadium: crate::domain::shared::stadium::Stadium,
+}
+
+pub fn league_teams() -> Result<Vec<LeagueTeam>> {
+    use crate::repositories::db::FromRow;
     let db = DbClient::new()?;
     let conn = db.get_conn()?;
     let city = if has_home_city(&conn)? {
@@ -85,11 +93,21 @@ pub fn league_teams() -> Result<Vec<(String, String, Option<String>)>> {
         "NULL"
     };
     let mut stmt = conn.prepare(&format!(
-        "SELECT l.name,t.name,{city} FROM team t JOIN league l ON l.id=t.league_id ORDER BY l.id,t.id"
+        "SELECT l.name AS league_name,t.name AS team_name,{city} AS city,s.*
+         FROM team t JOIN league l ON l.id=t.league_id
+         JOIN stadium s ON s.home_team_id=t.id ORDER BY l.id,t.id"
     ))?;
-    Ok(stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-        .collect::<rusqlite::Result<_>>()?)
+    let mut rows = stmt.query([])?;
+    let mut teams = Vec::new();
+    while let Some(row) = rows.next()? {
+        teams.push(LeagueTeam {
+            league: row.get("league_name")?,
+            name: row.get("team_name")?,
+            city: row.get("city")?,
+            stadium: crate::domain::shared::stadium::Stadium::from_row(row)?,
+        });
+    }
+    Ok(teams)
 }
 
 pub fn create_leagues(counts: &[u8]) -> Result<()> {
@@ -118,6 +136,7 @@ fn replace(conn: &mut Connection, counts: &[u8], rng: &mut impl rand::Rng) -> Re
     reset_game_data(&tx, chrono::Local::now().year())?;
     crate::repositories::player_injuries::clear(&tx)?;
     clear_personnel(&tx)?;
+    tx.execute("DELETE FROM stadium WHERE home_team_id IS NOT NULL", [])?;
     tx.execute("DELETE FROM team", [])?;
     tx.execute("DELETE FROM league", [])?;
     let mut team_id = 0;
@@ -147,6 +166,7 @@ fn replace(conn: &mut Connection, counts: &[u8], rng: &mut impl rand::Rng) -> Re
             )?;
         }
     }
+    crate::repositories::home_stadiums::assign(&tx)?;
     tx.commit()?;
     Ok(())
 }
@@ -158,6 +178,8 @@ mod tests {
 
     fn fixture() -> Connection {
         let conn = super::super::tests::populated_game_database();
+        conn.execute_batch(include_str!("../../../migrations/ddl/stadium_table.sql"))
+            .unwrap();
         for table in super::super::PERSONNEL_DATA_TABLES {
             if table != "player_info" {
                 conn.execute_batch(&format!(
