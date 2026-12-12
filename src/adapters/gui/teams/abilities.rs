@@ -4,11 +4,15 @@ use crate::application::viewing::AbilityGrades;
 use crate::domain::shared::player::{CatcherCallingStyle, PitcherInfo};
 use crate::t;
 
-fn field(key: &str, value: impl ToString) -> Vec<String> {
-    vec![t!(key), value.to_string()]
+fn field(key: &str, value: impl ToString) -> (String, String) {
+    (t!(key), value.to_string())
 }
 
-fn table(title: &str, rows: Vec<Vec<String>>) -> TableData {
+fn table(title: &str, fields: Vec<(String, String)>) -> TableData {
+    let rows = fields
+        .into_iter()
+        .map(|(label, value)| vec![label, value])
+        .collect();
     TableData::new(title, &["パラメータ", "値"], rows)
 }
 
@@ -61,10 +65,10 @@ pub(super) fn player_tables(player: &Player, grades: &AbilityGrades) -> Vec<Tabl
             lead_distance,
             start_reaction
         ));
-        rows.push(vec![
+        rows.push((
             tr("追加進塁傾向"),
             tr(extra_base_tendency_name(running.extra_base_tendency)),
-        ]);
+        ));
         tables.push(table("走塁能力", rows));
     }
     if let Some(p) = &defense.pitcher {
@@ -90,33 +94,26 @@ pub(super) fn player_tables(player: &Player, grades: &AbilityGrades) -> Vec<Tabl
             consistency,
             set_position_stability
         ));
-        tables.push(table("投球基本能力", rows));
+        let half = rows.len().div_ceil(2);
+        let mut right = rows.split_off(half).into_iter();
+        let rows = rows
+            .into_iter()
+            .map(|(label, value)| {
+                let (other_label, other_value) = right.next().unwrap_or_default();
+                vec![label, value, other_label, other_value]
+            })
+            .collect();
+        tables.push(TableData::new(
+            "投球基本能力",
+            &["パラメータ", "値", "パラメータ", "値"],
+            rows,
+        ));
         tables.push(repertoire(p, grades));
     }
 
-    let mut rows = vec![field("position", defense.position.long())];
-    if let Some(c) = &defense.catcher {
-        let style = match c.calling_style {
-            CatcherCallingStyle::Balanced => "バランス型",
-            CatcherCallingStyle::Aggressive => "積極型",
-            CatcherCallingStyle::Cautious => "慎重型",
-            CatcherCallingStyle::Adaptive => "状況対応型",
-        };
-        rows.push(field("calling_style", tr(style)));
-        rows.extend(ratings!(grades, "catcher_info", c, pitch_blocking));
-    }
-    for f in [
-        defense.pitcher.as_ref().map(|p| &p.fielder_info),
-        defense.catcher.as_ref().map(|c| &c.fielder_info),
-        defense.middle_infielder.as_ref(),
-        defense.corner_infielder.as_ref(),
-        defense.outfielder.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        rows.push(field("fielder_type", f.fielder_type));
-        rows.extend(ratings!(
+    let mut fields = vec![field("position", defense.position.long())];
+    if let Ok(f) = player.fielder() {
+        fields.extend(ratings!(
             grades,
             "fielder_info",
             f,
@@ -127,10 +124,24 @@ pub(super) fn player_tables(player: &Player, grades: &AbilityGrades) -> Vec<Tabl
             catching,
             reach_height
         ));
-        // PlayerFactory assigns a fixed reach range, not a normal sample.
-        rows.push(field("reach_range", f.reach_range));
+        fields.push(field("reach_range", format!("{:.2}", f.reach_range)));
+        if let Some(c) = &defense.catcher {
+            let style = match c.calling_style {
+                CatcherCallingStyle::Balanced => "バランス型",
+                CatcherCallingStyle::Aggressive => "積極型",
+                CatcherCallingStyle::Cautious => "慎重型",
+                CatcherCallingStyle::Adaptive => "状況対応型",
+            };
+            fields.push(field("calling_style", tr(style)));
+            fields.extend(ratings!(grades, "catcher_info", c, pitch_blocking));
+        }
     }
-    tables.push(table("守備能力", rows));
+    let (columns, values) = fields.into_iter().unzip();
+    tables.push(TableData {
+        title: "守備能力".into(),
+        columns,
+        rows: vec![values],
+    });
     tables
 }
 
