@@ -199,7 +199,7 @@ pub fn with_outfield_alignment_audit<T>(
 
 type Launch = (BattedBall, PlayerGameBattingMetrics);
 
-fn replay_outfield(
+pub(super) fn replay_outfield(
     state: &GameState,
     pitcher_id: i64,
     batter_id: i64,

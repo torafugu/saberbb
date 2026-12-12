@@ -67,6 +67,8 @@ mod count_intent_comparison;
 mod lift_line_drive_transitions;
 #[path = "support/outfield_depth_sweep.rs"]
 mod outfield_depth_sweep;
+#[path = "support/candidate_filters.rs"]
+mod candidate_filters;
 #[path = "support/outfield_alignment.rs"]
 mod outfield_alignment;
 #[path = "support/infield_position.rs"]
@@ -134,7 +136,7 @@ mod vertical_contact_replay;
         "pitch_timing_noise_floor_comparison", "batted_ball_hit_conversion_batter_ids",
         "outfield_depth_comparison", "outfield_alignment_audit", "outfield_depth_policy_comparison",
         "infield_position_audit", "infield_position_comparison", "single_profile_batter_ids",
-        "scheduled_batting_balance_batter", "joint_batting_ability_batters"
+        "scheduled_batting_balance_batter", "joint_batting_ability_batters", "candidate_filter_comparison"
     ])
     .conflicts_with_all([
         "paired_bat_control", "paired_attack_angle", "paired_batting_eye_timing",
@@ -154,6 +156,9 @@ mod vertical_contact_replay;
         "infield_opportunity_diagnostics", "outfield_advance_diagnostics", "no_bounce_catch_diagnostics"
     ])))]
 struct Args {
+    /// Replay candidate direction and distance filters on the same scheduled batted balls.
+    #[arg(long)]
+    candidate_filter_comparison: bool,
     #[arg(long)]
     season: u16,
     /// Compare right-field force plays and a 15 mm LineDrive offset using saved game settings.
@@ -1334,10 +1339,9 @@ fn schedules(
     } else {
         &args.paired_batter_abilities
     };
-    let mut query=conn.prepare("SELECT g.id,g.season,g.round_seq,g.seq,g.planned_date,g.away_team_id,g.home_team_id,
+    let mut query=conn.prepare("SELECT g.id AS game_id,g.season,g.round_seq,g.seq,g.planned_date,g.away_team_id,g.home_team_id AS game_home_team_id,
         a.name AS away_team_name,h.name AS home_team_name,g.game_type,
-        st.id AS stadium_id,st.name AS stadium_name,st.foul_pole_distance AS stadium_foul_pole_distance,
-        st.center_fence_distance AS stadium_center_fence_distance,st.fence_height AS stadium_fence_height,
+        g.stadium_id AS stadium_id,st.*,
         COALESCE(l.max_inning,12) AS max_inning,COALESCE(l.base_four_seam_speed,40.833) AS base_four_seam_speed
         FROM game g JOIN team a ON a.id=g.away_team_id JOIN team h ON h.id=g.home_team_id
         JOIN stadium st ON st.id=g.stadium_id JOIN league l ON l.id=a.league_id
@@ -1363,6 +1367,7 @@ fn schedules(
             || args.paired_bat_control_live
             || args.paired_batting_eye_timing
             || args.pitch_timing_noise_floor_comparison
+            || args.candidate_filter_comparison
             || args.outfield_depth_comparison
             || args.outfield_alignment_audit
             || args.outfield_depth_policy_comparison
@@ -1564,6 +1569,9 @@ fn run(args: Args) -> Result<()> {
     let games = schedules(&conn, &repo, &args)?;
     let input_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&games)?));
     I18nManager::init("en-US");
+    if args.candidate_filter_comparison {
+        return candidate_filters::run(&args, &games, &repo, &input_hash);
+    }
     if !args.joint_batting_ability_batters.is_empty() {
         let report = joint_batting_ability::run(&args, &games, &conn, &repo, &input_hash)?;
         println!("{}", serde_json::to_string_pretty(&report)?);

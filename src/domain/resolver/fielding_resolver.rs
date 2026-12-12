@@ -933,6 +933,40 @@ pub(crate) fn with_scheduled_outfield_air_direction<T>(run: impl FnOnce() -> T) 
     with_outfield_air_direction_expansion(extra_deg, run)
 }
 
+/// Only used on forked copies of the same swing. Keep the scheduled search intact.
+#[derive(Clone, Copy)]
+pub(crate) enum CandidateTrial {
+    Direction,
+    Distance,
+    Both,
+}
+
+thread_local! {
+    static CANDIDATE_TRIAL: std::cell::Cell<Option<CandidateTrial>> =
+        const { std::cell::Cell::new(None) };
+}
+
+impl CandidateTrial {
+    pub(crate) fn run<T>(self, run: impl FnOnce() -> T) -> T {
+        struct Restore(Option<CandidateTrial>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                CANDIDATE_TRIAL.set(self.0);
+            }
+        }
+        let _restore = Restore(CANDIDATE_TRIAL.replace(Some(self)));
+        run()
+    }
+
+    fn admits(self, direction: bool, distance: bool) -> bool {
+        match self {
+            Self::Direction => distance && !direction,
+            Self::Distance => direction && !distance,
+            Self::Both => !direction || !distance,
+        }
+    }
+}
+
 // Evaluate fielders on the trajectory lane from front to back (revised over-the-head version)
 pub fn process_fielding<'a>(
     rng: &mut dyn RandomProvider,
@@ -991,6 +1025,26 @@ pub fn process_fielding<'a>(
                 && candidate.distance_eligible
                 && (extra_deg.is_infinite() || is_ball_in_fielder_lane(fielder, ball.angle(), extra_deg))
                 && candidate.air_probe.is_some_and(|probe| probe.risk_ok_samples > 0)
+                && let Some(interception) = evaluate_airborne_interception(rng, ball, fielder)
+            {
+                interceptions.push(interception);
+            }
+        }
+    }
+
+    // Add only previously untested candidates. A probe qualifies a search,
+    // never an automatic catch. Preserve all ordinary and supplemental draws.
+    if let Some(trial) = CANDIDATE_TRIAL.get()
+        && matches!(ball.outbound_result, OutboundResult::InField | OutboundResult::GroundRuleDouble)
+        && !candidate_diagnostics.iter().any(|c| c.search.is_some_and(|s| s.risk_ok_samples > 0))
+        && !interceptions.iter().any(|i| i.catch_type == super::fielding_physics::CatchType::DirectFly)
+    {
+        for (fielder, c) in fielders.iter().zip(&candidate_diagnostics) {
+            let scheduled = extra_deg > 0.0 && fielder.position.is_outfielder()
+                && !c.lane_eligible && c.distance_eligible
+                && (extra_deg.is_infinite() || is_ball_in_fielder_lane(fielder, ball.angle(), extra_deg));
+            if !scheduled && trial.admits(c.lane_eligible, c.distance_eligible)
+                && c.air_probe.is_some_and(|probe| probe.risk_ok_samples > 0)
                 && let Some(interception) = evaluate_airborne_interception(rng, ball, fielder)
             {
                 interceptions.push(interception);
@@ -1630,6 +1684,24 @@ mod tests {
             process_fielding(&mut *fixed_rng(), &fielders, &fly).unwrap()
         });
         assert_eq!(trial.result().catch_type, CatchType::FinalPickup);
+        for trial in [CandidateTrial::Distance, CandidateTrial::Both] {
+            let result = trial.run(|| process_fielding(&mut *fixed_rng(), &fielders, &fly).unwrap());
+            assert_eq!(result.result().catch_type, CatchType::DirectFly);
+        }
+        assert!(CANDIDATE_TRIAL.get().is_none());
+    }
+
+    #[test]
+    fn candidate_trials_relax_only_the_requested_filters() {
+        use CandidateTrial::*;
+        for (lane, distance, expected) in [
+            (true, true, [false, false, false]),
+            (false, true, [true, false, true]),
+            (true, false, [false, true, true]),
+            (false, false, [false, false, true]),
+        ] {
+            assert_eq!([Direction, Distance, Both].map(|t| t.admits(lane, distance)), expected);
+        }
     }
 
     #[test]
