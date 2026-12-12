@@ -137,7 +137,7 @@ mod tests {
         }
         conn.execute_batch(
             "CREATE TABLE player_game_batting (game_id, count_seq, result, catcher_passed_ball);
-             INSERT INTO team VALUES (1,1,'Away'),(2,2,'Home');
+             INSERT INTO team (id,league_id,name) VALUES (1,1,'Away'),(2,2,'Home');
              INSERT INTO game (id,season,planned_date,actual_date,away_team_id,home_team_id,game_type)
              VALUES (1,2026,'2026-04-01','2026-04-01',1,2,'Regular'),
                     (2,2027,'2027-04-01','2027-04-01',1,2,'Regular'),

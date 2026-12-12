@@ -58,6 +58,13 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
     let fielding_season = use_signal(|| stats_default_season);
     let mut fielding_position = use_signal(|| None::<FieldingPosition>);
     let team_tab = use_signal(|| TeamTab::Schedule);
+    // League setup can reuse IDs for unrelated teams or remove them entirely.
+    use_effect(use_reactive((&catalog.leagues, &catalog.teams), move |_| {
+        league.set(0);
+        team.set(0);
+        selected_game.set(None);
+        games_page.set(0);
+    }));
     let stats_view = match (view(), team(), team_tab()) {
         (5, 1.., TeamTab::Batting) => 2,
         (5, 1.., TeamTab::Pitching) => 3,
