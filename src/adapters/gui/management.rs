@@ -7,7 +7,7 @@ use futures::StreamExt;
 enum Operation { Leagues, Schedule, Generate, Process }
 
 impl Operation {
-    const ALL: [Self; 4] = [Self::Generate, Self::Leagues, Self::Schedule, Self::Process];
+    const ALL: [Self; 4] = [Self::Leagues, Self::Generate, Self::Schedule, Self::Process];
     fn id(self) -> &'static str {
         match self { Self::Leagues => "leagues", Self::Schedule => "schedule", Self::Generate => "generate", Self::Process => "process" }
     }
@@ -316,7 +316,7 @@ mod tests {
     use super::*;
     #[test]
     fn tabs_follow_management_workflow_order() {
-        assert_eq!(Operation::ALL.map(Operation::id), ["generate", "leagues", "schedule", "process"]);
+        assert_eq!(Operation::ALL.map(Operation::id), ["leagues", "generate", "schedule", "process"]);
     }
     #[test]
     fn counts_match_operation_limits_and_reject_fractional_or_invalid_values() {
