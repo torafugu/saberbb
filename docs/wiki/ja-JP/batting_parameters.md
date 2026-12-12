@@ -10,7 +10,7 @@
 
 | パラメータ | 型 | DB保存先 | 説明 |
 | --- | --- | --- | --- |
-| `batting_side` | `RL` | `batter_info.batting_side` | 打席側。値は `Right`（右打ち）、`Left`（左打ち）。 |
+| `batting_side` | `RL` | `player_info.batting_side` | 打席側。値は `Right`（右打ち）、`Left`（左打ち）。 |
 | `batter_type` | `BatterType` | `batter_info.batter_type` | `sample_plate_approach()` が使用する打席アプローチのタイプ。 |
 | `zone_aptitude` | `ZoneAptitude` | `batter_info.zone_aptitude` | `zone_modifier()` が使用する得意・苦手ゾーンのプロファイル。 |
 | `hot_zone_scale` | `f64` | `batter_info.hot_zone_scale` | ゾーン適性モディファイアの強さの倍率。 |

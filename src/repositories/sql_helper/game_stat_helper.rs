@@ -749,6 +749,8 @@ impl FromRow for PlayerGameEntryView {
             first_name: row.get("first_name")?,
             last_name: row.get("last_name")?,
             bio: Some(super::player_helper::read_bio(row, "")?),
+            throw_side: row.get("throw_side")?,
+            batting_side: row.get("batting_side")?,
             uniform_number: row.get("uniform_number")?,
             base_recovery: PlayerInfo::DEFAULT_BASE_RECOVERY,
         };
@@ -867,6 +869,8 @@ impl FromRow for PlayerGamePitchingDecisionView {
             first_name: row.get("pitcher_first_name")?,
             last_name: row.get("pitcher_last_name")?,
             bio: Some(super::player_helper::read_bio(row, "pitcher_")?),
+            throw_side: row.get("pitcher_throw_side")?,
+            batting_side: row.get("pitcher_batting_side")?,
             uniform_number: row.get("pitcher_uniform_number")?,
             base_recovery: PlayerInfo::DEFAULT_BASE_RECOVERY,
         };
@@ -891,6 +895,8 @@ impl FromRow for PlayerGameBattingView {
             first_name: row.get("batter_first_name")?,
             last_name: row.get("batter_last_name")?,
             bio: Some(super::player_helper::read_bio(row, "batter_")?),
+            throw_side: row.get("batter_throw_side")?,
+            batting_side: row.get("batter_batting_side")?,
             uniform_number: row.get("batter_uniform_number")?,
             base_recovery: PlayerInfo::DEFAULT_BASE_RECOVERY,
         };
@@ -949,6 +955,8 @@ impl FromRow for PlayerGameHomeRunView {
             first_name: row.get("batter_first_name")?,
             last_name: row.get("batter_last_name")?,
             bio: Some(super::player_helper::read_bio(row, "batter_")?),
+            throw_side: row.get("batter_throw_side")?,
+            batting_side: row.get("batter_batting_side")?,
             uniform_number: row.get("batter_uniform_number")?,
             base_recovery: PlayerInfo::DEFAULT_BASE_RECOVERY,
         };
@@ -977,6 +985,8 @@ impl FromRow for PlayerGameRunningView {
                     first_name: row.get("runner_1st_first_name")?,
                     last_name: row.get("runner_1st_last_name")?,
                     bio: Some(super::player_helper::read_bio(row, "runner_1st_")?),
+                    throw_side: row.get("runner_1st_throw_side")?,
+                    batting_side: row.get("runner_1st_batting_side")?,
                     uniform_number: row.get("runner_1st_uniform_number")?,
                     base_recovery: PlayerInfo::DEFAULT_BASE_RECOVERY,
                 })
@@ -991,6 +1001,8 @@ impl FromRow for PlayerGameRunningView {
                     first_name: row.get("runner_2nd_first_name")?,
                     last_name: row.get("runner_2nd_last_name")?,
                     bio: Some(super::player_helper::read_bio(row, "runner_2nd_")?),
+                    throw_side: row.get("runner_2nd_throw_side")?,
+                    batting_side: row.get("runner_2nd_batting_side")?,
                     uniform_number: row.get("runner_2nd_uniform_number")?,
                     base_recovery: PlayerInfo::DEFAULT_BASE_RECOVERY,
                 })
@@ -1005,6 +1017,8 @@ impl FromRow for PlayerGameRunningView {
                     first_name: row.get("runner_3rd_first_name")?,
                     last_name: row.get("runner_3rd_last_name")?,
                     bio: Some(super::player_helper::read_bio(row, "runner_3rd_")?),
+                    throw_side: row.get("runner_3rd_throw_side")?,
+                    batting_side: row.get("runner_3rd_batting_side")?,
                     uniform_number: row.get("runner_3rd_uniform_number")?,
                     base_recovery: PlayerInfo::DEFAULT_BASE_RECOVERY,
                 })
@@ -1019,6 +1033,8 @@ impl FromRow for PlayerGameRunningView {
                     first_name: row.get("target_runner_first_name")?,
                     last_name: row.get("target_runner_last_name")?,
                     bio: Some(super::player_helper::read_bio(row, "target_runner_")?),
+                    throw_side: row.get("target_runner_throw_side")?,
+                    batting_side: row.get("target_runner_batting_side")?,
                     uniform_number: row.get("target_runner_uniform_number")?,
                     base_recovery: PlayerInfo::DEFAULT_BASE_RECOVERY,
                 })

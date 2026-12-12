@@ -99,29 +99,22 @@ fn roster_header(staff: bool) -> Element {
     }
 }
 
-fn side_label(side: Option<RL>) -> String {
+fn side_label(side: RL) -> String {
     match side {
-        Some(RL::Right) => tr("右"),
-        Some(RL::Left) => tr("左"),
-        None => "—".into(),
+        RL::Right => tr("右"),
+        RL::Left => tr("左"),
     }
 }
 
-fn profile_cells(info: &PlayerInfo, player: Option<&Player>, date: NaiveDate) -> Element {
+fn profile_cells(info: &PlayerInfo, date: NaiveDate) -> Element {
     let bio = info.bio.as_ref();
-    let bats = player
-        .and_then(|p| p.offense_skills.batter.as_ref())
-        .map(|b| b.batting_side);
-    let throws = player
-        .and_then(|p| p.defense_skills.pitcher.as_ref())
-        .map(|p| p.throw_side);
     rsx! {
         td { "{info.uniform_number}" }
         td { {info.age_on(date).map_or_else(|| "—".into(), |age| age.to_string())} }
         td { {bio.map_or_else(|| "—".into(), |b| format!("{} cm", b.height_cm))} }
         td { {bio.map_or_else(|| "—".into(), |b| format!("{} kg", b.weight_kg))} }
-        td { {side_label(bats)} }
-        td { {side_label(throws)} }
+        td { {side_label(info.batting_side)} }
+        td { {side_label(info.throw_side)} }
     }
 }
 
@@ -225,7 +218,7 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
                                 {roster_header(true)}
                                 tbody {tr {
                                     td {strong {"{m.name}"}}
-                                    {profile_cells(profile, None, status.date)}
+                                    {profile_cells(profile, status.date)}
                                     td {}
                                 }}
                             }}
@@ -250,7 +243,7 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
                         {roster_header(false)}
                         tbody {for p in players.iter().filter(|p|tab().includes(p.defense_skills.position)) {
                             tr {td {button {id:format!("roster-{}",p.info.id),class:"roster-button",onclick:{let id=p.info.id;move |_|selected.set(Some(id))},"{p.info.full_name()}"}}
-                                {profile_cells(&p.info, Some(p), status.date)}
+                                {profile_cells(&p.info, status.date)}
                                 td { {form_arrow(p, status)} }
                                 td {
                                     for injury in status.injuries.iter().filter(|i| i.player_id == p.info.id) {
@@ -349,7 +342,7 @@ fn roster_renders_profiles_four_arrows_and_staff_columns() {
         use_context_provider(|| Signal::new(Language::Japanese));
         let date = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
         let mut p = player(1, Position::P, None);
-        p.defense_skills.pitcher.as_mut().unwrap().throw_side = RL::Left;
+        p.info.throw_side = RL::Left;
         let injury = PlayerInjury {
             player_id: 1,
             region: InjuryRegion::Elbow,
@@ -361,7 +354,7 @@ fn roster_renders_profiles_four_arrows_and_staff_columns() {
             table {
                 {roster_header(false)}
                 tbody { tr {
-                    {profile_cells(&p.info, Some(&p), date)}
+                    {profile_cells(&p.info, date)}
                     td { for cycle in [Hot, AfterHot, Cold, AfterCold] { {cycle_arrow(cycle)} } }
                     td { {injury_text(&injury)} }
                 } }
@@ -373,7 +366,7 @@ fn roster_renders_profiles_four_arrows_and_staff_columns() {
     dom.rebuild_in_place();
     let html = dioxus_ssr::render(&dom);
     let (players, staff) = html.split_once("</table>").unwrap();
-    assert!(players.contains("<td>—</td><td>左</td>"));
+    assert!(players.contains("<td>右</td><td>左</td>"));
     assert!(players.contains("肘（中等症）回復予定 2026-04-08"));
     for label in ["調子", "怪我"] {
         assert!(players.contains(label) && !staff.contains(label));

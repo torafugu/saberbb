@@ -4,6 +4,7 @@ mod fielding_statistics;
 pub mod game_repository;
 pub mod player_repository;
 mod player_bio;
+mod player_hands;
 pub mod schedule_repository;
 pub mod sql_helper;
 pub mod statistics_repository;

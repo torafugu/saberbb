@@ -164,8 +164,8 @@ mod tests {
             ALTER TABLE game ADD COLUMN season INTEGER DEFAULT 2026;
             ALTER TABLE game ADD COLUMN seq INTEGER DEFAULT 1;
             ALTER TABLE game ADD COLUMN game_type TEXT DEFAULT 'Regular';
-            CREATE TABLE pitcher_info(player_id INTEGER, throw_side TEXT);
-            INSERT INTO pitcher_info VALUES(10,'Left');
+            ALTER TABLE player_info ADD COLUMN throw_side TEXT;
+            INSERT INTO player_info VALUES(10,2,'Left');
             INSERT INTO player_game_entry VALUES(1,1,'DH',1,2),(2,1,'DH',1,1),(1,10,'P',1,2);
             UPDATE count SET out=seq-1 WHERE game_id=1;
         ").unwrap();

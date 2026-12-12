@@ -34,7 +34,7 @@ The current `Player` model is nested:
 
 | Parameter | Type | Stored in DB | Description |
 | --- | --- | --- | --- |
-| `batting_side` | `RL` | `batter_info.batting_side` | Batting side. Values: `Right`, `Left`. |
+| `batting_side` | `RL` | `player_info.batting_side` | Batting side. Values: `Right`, `Left`. |
 | `batter_type` | `BatterType` | `batter_info.batter_type` | Plate-approach archetype used by `default_plate_approach()`. |
 | `zone_aptitude` | `ZoneAptitude` | `batter_info.zone_aptitude` | Hot/cold-zone profile used by `zone_modifier()`. |
 | `hot_zone_scale` | `f64` | `batter_info.hot_zone_scale` | Strength multiplier for the zone-aptitude modifier. |
@@ -89,7 +89,7 @@ Most `FielderInfo` numeric values are generated from `normal_param` under `playe
 | --- | --- | --- | --- |
 | `height` | `f64` | `pitcher_info.height` | Pitcher height. |
 | `extension` | `f64` | `pitcher_info.extension` | Pitch extension. Release-point calculation clamps it between `1.2` and `2.3`. |
-| `throw_side` | `RL` | `pitcher_info.throw_side` | Pitcher throwing side. Values: `Right`, `Left`. |
+| `throw_side` | `RL` | `player_info.throw_side` | Throwing side. Values: `Right`, `Left`. |
 | `arm_slot` | `ArmSlot` | `pitcher_info.arm_slot` | Delivery arm slot. |
 | `pitcher_style` | `PitcherStyle` | `pitcher_info.pitcher_style` | Pitcher archetype used to choose pitch types. |
 | `pitcher_character` | `PitcherCharacter` | `pitcher_info.pitcher_character` | Pitcher tendencies: `Aggressive`, `Cautious`, `Flexible`, or `Balanced`. Generated from configurable weights (equal in sample data). |

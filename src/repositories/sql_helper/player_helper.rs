@@ -163,6 +163,8 @@ impl FromRow for PlayerInfo {
         );
         player.uniform_number = row.get("uniform_number")?;
         player.bio = Some(read_bio(row, "")?);
+        player.throw_side = row.get("throw_side")?;
+        player.batting_side = row.get("batting_side")?;
 
         if let Ok(index) = row.as_ref().column_index("base_recovery") {
             player.base_recovery = row.get(index)?;

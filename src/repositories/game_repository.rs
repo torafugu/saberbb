@@ -905,7 +905,7 @@ impl GamePlayerReader for SqlGameRepository {
     fn load_batter_info(&self, player_id: i64) -> Result<BatterInfo, AppError> {
         info!("load_batter_info() started for {}", player_id);
 
-        let query = "SELECT * FROM batter_info WHERE player_id = ?1";
+        let query = "SELECT p.batting_side, b.* FROM batter_info b JOIN player_info p ON p.id=b.player_id WHERE b.player_id = ?1";
         self.db_client
             .query_row::<BatterInfo>(query, params![player_id])
     }
@@ -938,7 +938,7 @@ impl GamePlayerReader for SqlGameRepository {
     #[tracing::instrument(skip(self), fields(player_id = %player_id), err)]
     fn load_pitcher_info(&self, player_id: i64) -> Result<PitcherInfo, AppError> {
         info!("load_pitcher_info() started");
-        let query = "SELECT * FROM pitcher_info WHERE player_id = ?1";
+        let query = "SELECT p.throw_side, b.* FROM pitcher_info b JOIN player_info p ON p.id=b.player_id WHERE b.player_id = ?1";
         let mut pitcher_info = self
             .db_client
             .query_row::<PitcherInfo>(query, params![player_id])?;
@@ -1007,6 +1007,7 @@ impl GamePlayByPlayReader for SqlGameRepository {
                 pi.first_name AS first_name,
                 pi.last_name AS last_name,
                 pi.birth_date AS birth_date, pi.height_cm AS height_cm, pi.weight_kg AS weight_kg, pi.birthplace AS birthplace,
+                pi.throw_side AS throw_side, pi.batting_side AS batting_side,
                 pi.uniform_number AS uniform_number
             FROM player_game_entry pge 
             LEFT JOIN 
@@ -1022,15 +1023,15 @@ impl GamePlayByPlayReader for SqlGameRepository {
         game_id: u32,
     ) -> Result<Vec<PlayerGameBattingView>, AppError> {
         info!("load_batting_result_histories() started");
-        let query = "SELECT pgb.*, skills.batting_side, fielding.time_to_field,
+        let query = "SELECT pgb.*, bi.batting_side, fielding.time_to_field,
                 bi.first_name AS batter_first_name,
                 bi.last_name AS batter_last_name,
                 bi.birth_date AS batter_birth_date, bi.height_cm AS batter_height_cm, bi.weight_kg AS batter_weight_kg, bi.birthplace AS batter_birthplace,
+                bi.throw_side AS batter_throw_side, bi.batting_side AS batter_batting_side,
                 bi.uniform_number AS batter_uniform_number
             FROM player_game_batting pgb
             LEFT JOIN 
                 player_info bi ON pgb.batter_id = bi.id
-            LEFT JOIN batter_info skills ON skills.player_id = pgb.batter_id
             LEFT JOIN player_game_fielding fielding ON fielding.game_id = pgb.game_id
                 AND fielding.count_seq = pgb.count_seq AND fielding.seq = 1
             WHERE pgb.game_id = ?1";
@@ -1050,6 +1051,7 @@ impl GamePlayByPlayReader for SqlGameRepository {
                 bi.first_name AS batter_first_name,
                 bi.last_name AS batter_last_name,
                 bi.birth_date AS batter_birth_date, bi.height_cm AS batter_height_cm, bi.weight_kg AS batter_weight_kg, bi.birthplace AS batter_birthplace,
+                bi.throw_side AS batter_throw_side, bi.batting_side AS batter_batting_side,
                 bi.uniform_number AS batter_uniform_number,
                 (
                     SELECT COUNT(*)
@@ -1134,6 +1136,7 @@ impl GamePlayByPlayReader for SqlGameRepository {
                 pi.first_name AS pitcher_first_name,
                 pi.last_name AS pitcher_last_name,
                 pi.birth_date AS pitcher_birth_date, pi.height_cm AS pitcher_height_cm, pi.weight_kg AS pitcher_weight_kg, pi.birthplace AS pitcher_birthplace,
+                pi.throw_side AS pitcher_throw_side, pi.batting_side AS pitcher_batting_side,
                 pi.uniform_number AS pitcher_uniform_number,
                 pgpd.decision
             FROM player_game_pitching_decision pgpd
@@ -1180,21 +1183,25 @@ impl GamePlayByPlayReader for SqlGameRepository {
                 tr.first_name AS target_runner_first_name,
                 tr.last_name AS target_runner_last_name,
                 tr.birth_date AS target_runner_birth_date, tr.height_cm AS target_runner_height_cm, tr.weight_kg AS target_runner_weight_kg, tr.birthplace AS target_runner_birthplace,
+                tr.throw_side AS target_runner_throw_side, tr.batting_side AS target_runner_batting_side,
                 tr.uniform_number AS target_runner_uniform_number,
                 pgr.runner_1st_id,
                 r1.first_name AS runner_1st_first_name,
                 r1.last_name AS runner_1st_last_name,
                 r1.birth_date AS runner_1st_birth_date, r1.height_cm AS runner_1st_height_cm, r1.weight_kg AS runner_1st_weight_kg, r1.birthplace AS runner_1st_birthplace,
+                r1.throw_side AS runner_1st_throw_side, r1.batting_side AS runner_1st_batting_side,
                 r1.uniform_number AS runner_1st_uniform_number,
                 pgr.runner_2nd_id,
                 r2.first_name AS runner_2nd_first_name,
                 r2.last_name AS runner_2nd_last_name,
                 r2.birth_date AS runner_2nd_birth_date, r2.height_cm AS runner_2nd_height_cm, r2.weight_kg AS runner_2nd_weight_kg, r2.birthplace AS runner_2nd_birthplace,
+                r2.throw_side AS runner_2nd_throw_side, r2.batting_side AS runner_2nd_batting_side,
                 r2.uniform_number AS runner_2nd_uniform_number,
                 pgr.runner_3rd_id,
                 r3.first_name AS runner_3rd_first_name,
                 r3.last_name AS runner_3rd_last_name,
                 r3.birth_date AS runner_3rd_birth_date, r3.height_cm AS runner_3rd_height_cm, r3.weight_kg AS runner_3rd_weight_kg, r3.birthplace AS runner_3rd_birthplace,
+                r3.throw_side AS runner_3rd_throw_side, r3.batting_side AS runner_3rd_batting_side,
                 r3.uniform_number AS runner_3rd_uniform_number
             FROM player_game_running pgr
             LEFT JOIN player_info tr ON pgr.target_runner_id = tr.id
@@ -1636,10 +1643,10 @@ mod tests {
             if position == Position::P {
                 conn.execute(
                     "INSERT INTO pitcher_info (
-                        player_id, height, extension, throw_side, arm_slot, pitcher_style, pitcher_character, velocity, spin_rate, control, stamina,
+                        player_id, height, extension, arm_slot, pitcher_style, pitcher_character, velocity, spin_rate, control, stamina,
                         injury_proneness, clutch, hpp, platoon_splitting,
                         delivery_motion_time, consistency
-                    ) VALUES (?1, 1.85, 1.8, 'Right', 'ThreeQuarter', 'BalancedPitcher', 'Cautious', 145.0, 2200.0, 0.7, 90.0, 0.1, 0.6, 0.5, 0.2, 1.4, 0.03)",
+                    ) VALUES (?1, 1.85, 1.8, 'ThreeQuarter', 'BalancedPitcher', 'Cautious', 145.0, 2200.0, 0.7, 90.0, 0.1, 0.6, 0.5, 0.2, 1.4, 0.03)",
                     params![id],
                 )
                 .unwrap();
@@ -1655,9 +1662,9 @@ mod tests {
             } else {
                 conn.execute(
                     "INSERT INTO batter_info (
-                        player_id, batting_side, batter_type, zone_aptitude, hot_zone_scale, batting_eye, swing_speed, swing_power,
+                        player_id, batter_type, zone_aptitude, hot_zone_scale, batting_eye, swing_speed, swing_power,
                         attack_angle, bat_control, consistency
-                    ) VALUES (?1, 'Right', 'ClassicAnalyst', 'Balanced', 0.1, 0.5, 30.0, 1.0, 28.0, 0.8, 0.03)",
+                    ) VALUES (?1, 'ClassicAnalyst', 'Balanced', 0.1, 0.5, 30.0, 1.0, 28.0, 0.8, 0.03)",
                     params![id],
                 )
                 .unwrap();
@@ -3222,7 +3229,18 @@ mod tests {
         seed_players(&repo);
         seed_player_skills(&repo);
 
+        conn(&repo).execute_batch("UPDATE player_info SET throw_side='Left', batting_side='Left' WHERE team_id=2").unwrap();
         let players = repo.load_team_players(2).unwrap();
+        use crate::domain::shared::player::RL;
+        for p in &players {
+            assert_eq!((p.info.throw_side, p.info.batting_side), (RL::Left, RL::Left));
+            if let Some(pitcher) = &p.defense_skills.pitcher {
+                assert_eq!(pitcher.throw_side, p.info.throw_side);
+            }
+            if let Some(batter) = &p.offense_skills.batter {
+                assert_eq!(batter.batting_side, p.info.batting_side);
+            }
+        }
 
         assert_eq!(players.len(), 9);
         assert_eq!(players[0].info.id, 10);

@@ -1,7 +1,7 @@
 //! Reconstruct batted-ball spin and inspect the first defensive play in a saved season.
 use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, params};
 use saberbb::domain::{
     resolver::{
         batting_resolver::{
@@ -22,7 +22,6 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     io::{self, Write},
-    time::Duration,
 };
 
 const EV_TOLERANCE_MS: f64 = 1.0;
@@ -268,7 +267,7 @@ fn read_plays(conn: &Connection, args: &Args, team_id: i64) -> Result<(Vec<i64>,
          LEFT JOIN player_game_running r
            ON r.game_id=b.game_id AND r.count_seq=b.count_seq AND r.seq=1 AND r.event='GrounderPlay'
          LEFT JOIN running_skills s ON s.player_id=b.batter_id
-         LEFT JOIN batter_info i ON i.player_id=b.batter_id
+         LEFT JOIN player_info i ON i.id=b.batter_id
          WHERE g.season=?1 AND b.batter_id IN (SELECT value FROM json_each(?2))
            AND b.launch_speed>0 AND b.outbound_result<>'Foul' AND COALESCE(b.decision_swung,1)<>0
            AND b.result IN ('Single','Double','Triple','HomeRun','Out',
@@ -453,8 +452,7 @@ fn main() -> Result<()> {
     let args = Args::parse();
     let path = std::env::var("SABERBB_DB").context("SABERBB_DB is not set")?;
     ensure!(!path.trim().is_empty(), "SABERBB_DB is blank");
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    conn.busy_timeout(Duration::from_secs(30))?;
+    let conn = saberbb::repositories::db::SqlDb::read_only(std::path::Path::new(&path))?.get_conn()?;
     conn.execute_batch("PRAGMA query_only=ON;BEGIN;")?;
     let report = audit(&conn, &args)?;
     let mut output = io::BufWriter::new(io::stdout().lock());
@@ -517,9 +515,9 @@ mod tests {
                 (1,1,'A','B','2006-01-01',181,87,'東京都',1),(2,1,'C','D','2006-02-02',180,86,'大阪府',2),(3,2,'E','F','2006-03-03',179,85,'北海道',3);
             INSERT INTO running_skills VALUES(1,8,0,0);
             INSERT INTO batter_info (
-                player_id, batting_side, batter_type, zone_aptitude, hot_zone_scale,
+                player_id, batter_type, zone_aptitude, hot_zone_scale,
                 batting_eye, swing_speed, swing_power, attack_angle, bat_control, consistency
-            ) VALUES(1,'Right','ContactHitter','{}',1,1,35,1,10,1,1);").unwrap();
+            ) VALUES(1,'ContactHitter','{}',1,1,35,1,10,1,1);").unwrap();
         let selected = save_contact(&conn, 1, 1, 35.0, 0.0, "Double");
         let peer = save_contact(&conn, 2, 2, 35.0, 180.0, "Single");
         assert_ne!(selected.outbound_result, peer.outbound_result);

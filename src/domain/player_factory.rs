@@ -1,7 +1,7 @@
 use super::player_service::PlayerService;
 use super::shared::player::{
     CatcherInfo, FielderInfo, FielderType, OffenseSkills, PitchSkill, PitchType, PitcherInfo,
-    PitcherStyle, Player, Position, RunningSkills,
+    PitcherStyle, Player, Position, RL, RunningSkills,
 };
 use super::shared::prob::{
     BatterInfoProbs, CatcherInfoProbs, FielderInfoProbs, PitchSkillProbs, PitcherInfoProbs,
@@ -109,7 +109,7 @@ impl<R: PlayerRepository> PlayerFactory<R> {
                     defense_skills.corner_infielder = Some(fielder_info)
                 }
                 FielderType::Pitcher => {
-                    defense_skills.pitcher = Some(self.assign_pitcher_info(&fielder_info)?)
+                    defense_skills.pitcher = Some(self.assign_pitcher_info(&fielder_info, player_info.throw_side)?)
                 }
                 FielderType::Catcher => {
                     defense_skills.catcher = Some(self.assign_catcher_info(&fielder_info)?)
@@ -121,7 +121,7 @@ impl<R: PlayerRepository> PlayerFactory<R> {
             // TODO: Consider pitcher has second position
             None
         } else {
-            Some(self.assign_batter_info()?)
+            Some(self.batter_with_side(player_info.batting_side)?)
         };
 
         let offense_skills = OffenseSkills {
@@ -157,6 +157,8 @@ impl<R: PlayerRepository> PlayerFactory<R> {
         // TODO: Consider correlation　of throw and batting side
         let age = self.rng.gamma(self.player_info_probs.age).round() as u8;
         let mut info = PlayerInfo::new_min(0, name.first, name.last);
+        info.throw_side = *choose_item_weighted(self.rng.as_mut(), &self.pitcher_info_probs.throw_side)?;
+        info.batting_side = *choose_item_weighted(self.rng.as_mut(), &self.batter_info_probs.batting_side)?;
         info.uniform_number = self.rng.gen_range(0, 100) as u8;
         info.base_recovery = self.rng.gen_range(90, 111) as f64 / 100.0;
         info.bio = Some(crate::domain::shared::player_bio::PlayerBio::generate(
@@ -168,6 +170,10 @@ impl<R: PlayerRepository> PlayerFactory<R> {
     pub fn assign_batter_info(&mut self) -> Result<BatterInfo, AppError> {
         let batting_side =
             choose_item_weighted(self.rng.as_mut(), &self.batter_info_probs.batting_side)?.clone();
+        self.batter_with_side(batting_side)
+    }
+
+    fn batter_with_side(&mut self, batting_side: RL) -> Result<BatterInfo, AppError> {
         let batter_type =
             choose_item_weighted(self.rng.as_mut(), &self.batter_info_probs.batter_type)?.clone();
         let zone_aptitude =
@@ -289,9 +295,7 @@ impl<R: PlayerRepository> PlayerFactory<R> {
         })
     }
 
-    fn assign_pitcher_info(&mut self, fielder_info: &FielderInfo) -> Result<PitcherInfo> {
-        let throw_side =
-            choose_item_weighted(self.rng.as_mut(), &self.pitcher_info_probs.throw_side)?.clone();
+    fn assign_pitcher_info(&mut self, fielder_info: &FielderInfo, throw_side: RL) -> Result<PitcherInfo> {
         let arm_slot =
             choose_item_weighted(self.rng.as_mut(), &self.pitcher_info_probs.arm_slot)?.clone();
         let pitcher_style =

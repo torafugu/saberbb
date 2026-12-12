@@ -230,6 +230,10 @@ pub struct PlayerInfo {
     pub last_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bio: Option<super::player_bio::PlayerBio>,
+    #[serde(default)]
+    pub throw_side: RL,
+    #[serde(default)]
+    pub batting_side: RL,
     pub uniform_number: u8,
     /// Innate recovery, with 1.0 representing the league baseline.
     #[serde(default = "PlayerInfo::standard_base_recovery", skip_serializing_if = "PlayerInfo::has_standard_base_recovery")]
@@ -267,6 +271,8 @@ impl PlayerInfo {
                 chrono::Local::now().date_naive(),
                 &mut crate::domain::random_provider::RealRng::new(),
             )),
+            throw_side: RL::Right,
+            batting_side: RL::Right,
             uniform_number: uniform_number,
             base_recovery: Self::DEFAULT_BASE_RECOVERY,
         }
@@ -278,6 +284,8 @@ impl PlayerInfo {
             first_name: first_name,
             last_name: last_name,
             bio: None,
+            throw_side: RL::Right,
+            batting_side: RL::Right,
             uniform_number: 0,
             base_recovery: Self::DEFAULT_BASE_RECOVERY,
         }

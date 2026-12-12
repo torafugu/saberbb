@@ -12,7 +12,7 @@
 | --- | --- | --- | --- |
 | `height` | `f64` | `pitcher_info.height` | 投手の身長。リリース高の算出に使用されます。 |
 | `extension` | `f64` | `pitcher_info.extension` | 投球のリーチ（前傾によるリリース位置の前進距離）。リリースポイント計算では `PITCH_EXTENSION_MIN = 1.2` と `PITCH_EXTENSION_MAX = 2.3` の間にクランプされます。 |
-| `throw_side` | `RL` | `pitcher_info.throw_side` | 投球側。値は `Right`（右投げ）、`Left`（左投げ）。 |
+| `throw_side` | `RL` | `player_info.throw_side` | 投球側。値は `Right`（右投げ）、`Left`（左投げ）。 |
 | `arm_slot` | `ArmSlot` | `pitcher_info.arm_slot` | 投球フォームのアームスロット。リリースポイントと基本スピン角の算出に使用されます。 |
 | `pitcher_style` | `PitcherStyle` | `pitcher_info.pitcher_style` | 球種の選択に使用される投手タイプ。 |
 | `pitcher_character` | `PitcherCharacter` | `pitcher_info.pitcher_character` | 投手の傾向。`Aggressive`、`Cautious`、`Flexible`、`Balanced`。設定された重みから生成（サンプルでは均等）。 |

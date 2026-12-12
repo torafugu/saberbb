@@ -34,7 +34,7 @@
 
 | パラメータ | 型 | DB保存先 | 説明 |
 | --- | --- | --- | --- |
-| `batting_side` | `RL` | `batter_info.batting_side` | 打席側。値は `Right`（右打ち）、`Left`（左打ち）。 |
+| `batting_side` | `RL` | `player_info.batting_side` | 打席側。値は `Right`（右打ち）、`Left`（左打ち）。 |
 | `batter_type` | `BatterType` | `batter_info.batter_type` | `default_plate_approach()` が使用する打席アプローチのタイプ。 |
 | `zone_aptitude` | `ZoneAptitude` | `batter_info.zone_aptitude` | `zone_modifier()` が使用する得意・苦手ゾーンのプロファイル。 |
 | `hot_zone_scale` | `f64` | `batter_info.hot_zone_scale` | ゾーン適性モディファイアの強さの倍率。 |
@@ -89,7 +89,7 @@
 | --- | --- | --- | --- |
 | `height` | `f64` | `pitcher_info.height` | 投手の身長。 |
 | `extension` | `f64` | `pitcher_info.extension` | 投球のリーチ。リリースポイント計算では `1.2` と `2.3` の間にクランプされます。 |
-| `throw_side` | `RL` | `pitcher_info.throw_side` | 投手の投球側。値は `Right`（右投げ）、`Left`（左投げ）。 |
+| `throw_side` | `RL` | `player_info.throw_side` | 投げ手。値は `Right`（右投げ）、`Left`（左投げ）。 |
 | `arm_slot` | `ArmSlot` | `pitcher_info.arm_slot` | 投球フォームのアームスロット。 |
 | `pitcher_style` | `PitcherStyle` | `pitcher_info.pitcher_style` | 球種の選択に使用される投手タイプ。 |
 | `pitcher_character` | `PitcherCharacter` | `pitcher_info.pitcher_character` | 投手の傾向。`Aggressive`、`Cautious`、`Flexible`、`Balanced`。設定された重みから生成（サンプルでは均等）。 |

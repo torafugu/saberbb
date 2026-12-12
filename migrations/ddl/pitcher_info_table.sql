@@ -4,7 +4,6 @@ CREATE TABLE pitcher_info(
     player_id INTEGER PRIMARY KEY,
     height REAL NOT NULL,
     extension REAL NOT NULL,
-    throw_side TEXT NOT NULL,
     arm_slot TEXT NOT NULL,
     pitcher_style TEXT NOT NULL,
     pitcher_character TEXT NOT NULL,

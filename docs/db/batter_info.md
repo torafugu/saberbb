@@ -8,7 +8,6 @@
 ```sql
 CREATE TABLE batter_info (
     player_id INTEGER PRIMARY KEY,
-    batting_side TEXT NOT NULL,
     batter_type TEXT NOT NULL,
     zone_aptitude TEXT NOT NULL,
     hot_zone_scale REAL NOT NULL,
@@ -28,7 +27,6 @@ CREATE TABLE batter_info (
 | Name           | Type    | Default | Nullable | Children | Parents | Comment |
 | -------------- | ------- | ------- | -------- | -------- | ------- | ------- |
 | player_id      | INTEGER |         | true     |          |         |         |
-| batting_side   | TEXT    |         | false    |          |         |         |
 | batter_type    | TEXT    |         | false    |          |         |         |
 | zone_aptitude  | TEXT    |         | false    |          |         |         |
 | hot_zone_scale | REAL    |         | false    |          |         |         |
