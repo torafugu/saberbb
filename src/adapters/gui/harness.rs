@@ -306,10 +306,10 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     anyhow::ensure!(h.html().contains("id=\"team-filter\"") && h.html().contains("id=\"table-search\""),"other statistics must retain their controls");
     h.click("nav-5").await?;
     anyhow::ensure!(!h.html().contains("同じローカルDBから表示") && !h.html().contains("Using the same local database"),"teams screen must omit the local-database note");
-    anyhow::ensure!(h.html().contains("schedule-month"), "team screen must open on the schedule");
+    anyhow::ensure!(h.html().contains("schedule-season"), "team screen must open on the schedule");
     h.click("team-tab-head-to-head").await?;
     let blank = h.html();
-    anyhow::ensure!(!blank.contains("schedule-month") && !blank.contains("<table") && !blank.contains("table-search"), "head-to-head tab must be blank");
+    anyhow::ensure!(!blank.contains("schedule-season") && !blank.contains("<table") && !blank.contains("table-search"), "head-to-head tab must be blank");
     for (tab, kind) in [("team-tab-batting", 2), ("team-tab-pitching", 3)] {
         h.click(tab).await?;
         let expected = viewing::statistics_with_filter(kind, 0, team, &catalog, false, 0)?;
@@ -396,8 +396,9 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     h.click("position-tab-staff").await?;
     anyhow::ensure!(h.html().contains("class=\"manager\"") && !h.html().contains("class=\"roster-button\""), "staff tab must show only staff");
     h.click("team-tab-schedule").await?;
-    h.input("schedule-month","change","2026-04").await?;
-    anyhow::ensure!(h.html().contains("game-card"),"team schedule missing");h.save(output,"schedule")?;
+    let month = h.ids.keys().filter(|key| key.starts_with("schedule-month-")).max().cloned().unwrap();
+    h.click(&month).await?;
+    anyhow::ensure!(h.html().contains("calendar-game"),"team schedule missing");h.save(output,"schedule")?;
     h.click("refresh").await?;
     anyhow::ensure!(!h.html().contains("読み込みできませんでした"),"refresh failed");
     // Name rows must be reformatted as well as translating chrome and headings.

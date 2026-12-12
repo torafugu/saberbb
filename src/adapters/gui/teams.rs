@@ -1,4 +1,6 @@
 mod abilities;
+mod calendar;
+use calendar::TeamSchedule;
 mod season;
 use abilities::player_tables;
 use super::locale::{bilingual, tr};
@@ -13,7 +15,7 @@ use crate::domain::shared::{
     player::{Player, PlayerInfo, Position, RL},
     player_form::{FormCycle, form_cycle_on},
 };
-use chrono::{Datelike, Local, Months, NaiveDate};
+use chrono::NaiveDate;
 use dioxus::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,6 +29,8 @@ pub(super) enum TeamTab {
 
 #[component]
 pub(super) fn Teams(team: u16, refresh: u32, mut tab: Signal<TeamTab>, children: Element) -> Element {
+    let season = use_signal(|| None::<u16>);
+    let month = use_signal(|| None::<u32>);
     let mut game = use_signal(|| None::<u32>);
     if team == 0 {
         return rsx! { p { class: "empty", {tr("上のフィルターからチームを選択してください。")} } };
@@ -53,7 +57,7 @@ pub(super) fn Teams(team: u16, refresh: u32, mut tab: Signal<TeamTab>, children:
             }
         }
         match tab() {
-            TeamTab::Schedule => rsx! { TeamSchedule { key: "schedule-{team}-{refresh}", team, refresh, onopen: move |id| game.set(Some(id)) } },
+            TeamTab::Schedule => rsx! { TeamSchedule { key: "schedule-{team}-{refresh}", team, season, month, onopen: move |id| game.set(Some(id)) } },
             TeamTab::HeadToHead => rsx! {},
             TeamTab::Roster => rsx! { TeamRoster { team, refresh } },
             TeamTab::Batting | TeamTab::Pitching => children,
@@ -388,47 +392,6 @@ fn catcher_fielding_keeps_calling_and_blocking_and_formats_reach() {
     assert_eq!(defense.rows[0][7], "1.20");
     assert_eq!(defense.columns[8], crate::t!("calling_style"));
     assert_eq!(defense.columns[9], crate::t!("pitch_blocking"));
-}
-
-#[component]
-fn TeamSchedule(team:u16,refresh:u32,onopen:EventHandler<u32>)->Element {
-    let mut month=use_signal(||format!("{}-{:02}",Local::now().year(),Local::now().month()));
-    let data=use_resource(move || {
-        let month=month();
-        async move { blocking(move || {
-            let from=NaiveDate::parse_from_str(&format!("{month}-01"),"%Y-%m-%d")?;
-            let to=from.checked_add_months(Months::new(1)).ok_or_else(||anyhow::anyhow!("invalid month"))?.pred_opt().unwrap();
-            viewing::schedule(team,from,to)
-        }).await }
-    });
-    // The parent key includes refresh; a manual refresh remounts this resource.
-    let _=refresh;
-    rsx!{
-        div {class:"toolbar",label {{tr("月")} input {id:format!("schedule-month"),r#type:"month",value:month,onchange:move |e|month.set(e.value())}}}
-        match data.read().as_ref() {
-            None=>rsx!{p {class:"loading",{tr("日程を読み込み中…")}}},Some(Err(e))=>rsx!{ErrorPanel {message:e.clone()}},
-            Some(Ok(games))=>rsx!{
-                if games.is_empty(){p {class:"empty",{tr("この月の日程はありません。")}}}
-                div {class:"game-list",for g in games {
-                    button {class:if g.weather == Some(crate::domain::shared::game::Weather::Rain) { "game-card rainout" } else { "game-card" },disabled:g.actual_date.is_none(),onclick:{let id=g.id;move |_|onopen.call(id)},
-                        time {"{g.planned_date}"} strong {"{g.away_team.name}"}
-                        span {class:"score",
-                            if g.weather == Some(crate::domain::shared::game::Weather::Rain) { {tr("雨天中止")} }
-                            else if let (Some(away), Some(home)) = (g.away_points, g.home_points) { "{away} : {home}" }
-                            else { "— : —" }
-                        }
-                        strong {class:"home","{g.home_team.name}"}
-                        span {class:"tag",
-                            if let Some(weather) = g.weather.filter(|_| g.actual_date.is_some()) { {super::locale::weather_label(weather)} }
-                            else if g.actual_date.is_some() { {tr("結果を見る")} }
-                            else if let Some(date) = g.makeup_date { {tr("振替")} " " {date.format("%-m/%-d").to_string()} }
-                            else if g.weather.is_none() { {tr("未実施")} }
-                        }
-                    }
-                }}
-            },
-        }
-    }
 }
 
 #[cfg(all(test, feature = "gui-tests"))]

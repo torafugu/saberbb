@@ -296,3 +296,34 @@ td .table-cell-action { border: 0; background: transparent; }
 .result-match.rainout { text-align:center; color:#50636b; align-items:center; }
 .game-card.rainout:disabled { opacity:1; }
 .rainout .result-score,.game-card.rainout .score { font-size:14px; color:#356788; }
+
+/* Team schedule */
+.team-calendar { background:white; border:1px solid #dce5e2; border-radius:8px; overflow:hidden; }
+.calendar-nav,.calendar-nav label { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:8px; }
+.calendar-nav { padding:12px; }
+.calendar-nav label { font-weight:600; margin-right:10px; }
+.calendar-nav button { border:0; color:#116e60; font-size:15px; padding:9px 12px; }
+.calendar-nav button.selected { background:#146b60; color:white; font-weight:700; }
+.calendar-scroll { overflow-x:auto; }
+.calendar-grid { table-layout:fixed; min-width:770px; white-space:normal; }
+.calendar-grid th,.calendar-grid td { text-align:center; border:1px solid #dce5e2; }
+.calendar-grid th { padding:10px; background:#f4f7f6; color:#384b47; }
+.calendar-grid th:nth-child(6) { color:#1e62ad; }
+.calendar-grid th:last-child { color:#bf4444; }
+.calendar-grid td { padding:0; vertical-align:top; background:white; }
+.calendar-grid td.outside { background:#f8faf9; }
+.calendar-grid time { display:block; padding:6px 9px 0; text-align:left; font-size:14px; font-weight:700; }
+.calendar-game,.calendar-off { display:flex; flex-direction:column; align-items:stretch; min-height:198px; text-align:center; }
+.calendar-off { justify-content:center; color:#778581; padding-bottom:20px; }
+.calendar-game { width:100%; padding:5px 7px 8px; gap:3px; border:0; border-radius:0; overflow-wrap:anywhere; line-height:1.4; }
+.calendar-game:disabled { opacity:1; }
+.calendar-game:focus-visible { outline-offset:-3px; }
+.calendar-game + .calendar-game { border-top:1px dashed #ccd9d5; }
+.calendar-game strong,.calendar-status { color:#116e60; }
+.calendar-game:enabled:hover .calendar-status { text-decoration:underline; }
+.calendar-game:disabled .calendar-status,.calendar-game small { color:#586c68; }
+.calendar-score { font-size:15px; }
+.calendar-game small { font-size:12px; margin-bottom:5px; text-wrap:balance; }
+.calendar-game strong { min-height:2.8em; display:grid; align-items:center; text-wrap:balance; }
+.calendar-decisions { margin-top:auto; text-align:left; min-height:42px; padding:5px 3px 0; border-top:1px solid #e6edeb; }
+.calendar-decisions span { display:block; }
