@@ -101,7 +101,7 @@ impl PlayOutcome {
 pub(super) struct ThrowMisplay {
     leg: ThrowLeg,
     kind: FieldError,
-    previous_thrower: Option<FieldingCredit>,
+    previous_throwers: [Option<FieldingCredit>; 2],
     preparation_margin_sec: Option<f64>,
     pub delay_sec: f64,
 }
@@ -125,7 +125,7 @@ impl ThrowMisplay {
         rng: &mut dyn RandomProvider,
     ) -> Result<Option<f64>, Self> {
         let preparation_margin_sec = preparation_margin_sec.filter(|margin| margin.is_finite());
-        let mut previous_thrower = None;
+        let mut previous_throwers = [None; 2];
         let mut clean_draw = None;
         for leg in legs {
             let distance = leg.distance_m.clamp(0.0, 100.0);
@@ -140,7 +140,7 @@ impl ThrowMisplay {
                 let receiving = 0.001 + 0.06 * (1.0 - leg.receiver_catching.clamp(0.0, 1.0));
                 let draw = (draw - throwing) / (1.0 - throwing);
                 if draw >= receiving {
-                    previous_thrower = Some(leg.thrower);
+                    previous_throwers = [previous_throwers[1], Some(leg.thrower)];
                     clean_draw = Some((draw - receiving) / (1.0 - receiving));
                     continue;
                 }
@@ -153,7 +153,7 @@ impl ThrowMisplay {
                 leg,
                 kind,
                 delay_sec,
-                previous_thrower,
+                previous_throwers,
                 preparation_margin_sec,
             });
         }
@@ -187,7 +187,7 @@ impl ThrowMisplay {
             credit_missed_putout(
                 &mut error,
                 charged_to,
-                self.previous_thrower.into_iter().chain([self.leg.thrower]),
+                self.previous_throwers.into_iter().flatten().chain([self.leg.thrower]),
                 after_first_out && ordinary.batting_result == BattingResult::DoublePlay,
             );
         }
@@ -840,7 +840,7 @@ mod tests {
                 thrower_prep_sec: 0.60,
             },
             kind: FieldError::Throwing,
-            previous_thrower: None,
+            previous_throwers: [None; 2],
             preparation_margin_sec: None,
             delay_sec: 2.0,
         };
@@ -889,7 +889,7 @@ mod tests {
         );
 
         let retry = DefenseMisplay::sample(
-            [Some(miss.leg), None],
+            [Some(miss.leg), None, None],
             Ruling::Out,
             PlayType::ForcePlay,
             miss.leg.receiver,
@@ -922,7 +922,7 @@ mod tests {
         };
         let tag = |ruling| {
             DefenseMisplay::sample(
-                [None, None],
+                [None; 3],
                 ruling,
                 PlayType::TouchPlay,
                 fielder,
