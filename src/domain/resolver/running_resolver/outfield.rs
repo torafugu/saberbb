@@ -107,6 +107,25 @@ impl OutfieldRunningPlan {
         })
     }
 
+    /// Keep every lead runner's committed path, including home arrival on a time play.
+    /// With empty bases the initial resolver does not build a multi-runner plan.
+    pub(crate) fn continue_to_third(
+        existing: Option<Self>,
+        batter: ActiveRunner,
+        arrival: f64,
+        outs_before: u8,
+    ) -> Self {
+        let mut plan = existing.unwrap_or(Self { advances: [None; 4], outs_before });
+        plan.advances[0] = Some(Advance {
+            runner: batter,
+            destination: 2,
+            arrival,
+            moving: true,
+            forced: false,
+        });
+        plan
+    }
+
     fn target(&self, base: Base) -> Option<Advance> {
         self.advances
             .iter()
@@ -210,6 +229,27 @@ mod tests {
             cutoff_fielder_id: None,
             cutoff_fielder_position: None,
             defense_time,
+        }
+    }
+
+    #[test]
+    fn extra_attempt_preserves_a_lead_run_only_before_the_third_out() {
+        let batter = active_runner(1);
+        let runners = RunnersOnBase {
+            batter_runner: Some(batter),
+            runner_3rd: Some(active_runner(2)),
+            ..Default::default()
+        };
+        let initial = OutfieldRunningPlan::new(
+            &runners, RL::Right, 2, ExtraBaseTendency::Balanced, 9.0, [9.0; 4],
+        ).unwrap();
+        let home = initial.target(Base::Home).unwrap().arrival;
+        let committed = OutfieldRunningPlan::continue_to_third(Some(initial), batter, 11.0, 2);
+        for (time, runs) in [(home - 0.1, 0), (home + 0.1, 1)] {
+            let result = committed.resolve(&throw_to(Base::Third, time, PlayType::TouchPlay));
+            assert_eq!(result.ruling, Ruling::Out);
+            assert_eq!(result.batting_result, BattingResult::Double);
+            assert_eq!(result.runs_scored, runs);
         }
     }
 

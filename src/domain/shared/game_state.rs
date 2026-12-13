@@ -1378,7 +1378,8 @@ impl GameState {
         let recovery_position = (catch_diagnostics.selection_path
             == FieldingSelectionPath::Covering)
             .then_some(ctx.fielded_ball.catch_position);
-        if ctx.fielded_ball.fielded_by.is_outfielder() && ctx.runners.base_mask() != 0 {
+        let outfield = ctx.fielded_ball.fielded_by.is_outfielder();
+        let (defense, advance, throws, plan) = if outfield && ctx.runners.base_mask() != 0 {
             let origin = recovery_position
                 .or(pickup_position)
                 .unwrap_or(ctx.fielded_ball.ball.final_position);
@@ -1391,16 +1392,25 @@ impl GameState {
                 extra_base_policy,
             )?;
             let advance = running.resolve(&defense);
-            return Ok((defense, advance, throws, Some(running)));
+            (defense, advance, throws, Some(running))
+        } else {
+            let (defense, throws) =
+                evaluate_defense_play_from(ctx, rng, pickup_position, recovery_position)?;
+            let advance = Self::advance_batted_ball(ctx, ctx.runners, &defense, batting_side)?;
+            (defense, advance, throws, None)
+        };
+        if outfield && !ctx.fielded_ball.is_fly_catch
+            && let Some(attempt) = crate::domain::resolver::secondary_advance::try_third(
+                ctx, &defense, &advance, throws, batting_side, extra_base_policy,
+            )?
+        {
+            let running = OutfieldRunningPlan::continue_to_third(
+                plan, attempt.batter, attempt.arrival, outs_before,
+            );
+            let result = running.resolve(&attempt.defense);
+            return Ok((attempt.defense, result, attempt.throws, Some(running)));
         }
-        let (defense_play_result, throws) =
-            evaluate_defense_play_from(ctx, rng, pickup_position, recovery_position)?;
-        info!("Defense Play Result: {:#?}", defense_play_result);
-
-        let runner_advance_result =
-            Self::advance_batted_ball(ctx, ctx.runners, &defense_play_result, batting_side)?;
-        info!("Runner Advance Result: {:#?}", runner_advance_result);
-        Ok((defense_play_result, runner_advance_result, throws, None))
+        Ok((defense, advance, throws, plan))
     }
 
     fn advance_batted_ball(
@@ -1536,7 +1546,7 @@ impl GameState {
             self.replay_fielders.set(leg.thrower.position, leg.from);
             self.replay_fielders.set(leg.receiver.position, leg.to);
             let misplay = DefenseMisplay::sample(
-                [Some(leg), None],
+                [Some(leg), None, None],
                 ordinary.ruling,
                 ordinary.play_type,
                 leg.receiver,
@@ -2678,6 +2688,7 @@ impl GameState {
                     &Base::First.polar_position(),
                 )),
                 None,
+                None,
             ];
             defense_play_result = defense;
             ordinary_first = advance;
@@ -2728,6 +2739,13 @@ impl GameState {
                 )?;
             }
         }
+        // A three-leg return has two different infield relays. The normal
+        // fielding row has room for only the last one.
+        let extra_relay = throws[1].filter(|_| {
+            throws[2].is_some()
+                && first_misplay.and_then(DefenseMisplay::failed_thrower)
+                    != throws[0].map(|leg| leg.thrower)
+        });
         if self.track_position_player_workload
             && defense_play_result.play_type != PlayType::CatchPlay
         {
@@ -2737,6 +2755,9 @@ impl GameState {
             }
             if let Some(cutoff) = defense_play_result.cutoff_fielder_id {
                 work.entry(cutoff).or_default().fielding += 0.012;
+            }
+            if let Some(leg) = extra_relay {
+                work.entry(leg.thrower.fielder_id).or_default().fielding += 0.012;
             }
         }
         super::outfield_advance_audit::record(
@@ -2780,6 +2801,21 @@ impl GameState {
             &defense_play_result,
             catch_diagnostics,
         );
+        if let Some(leg) = extra_relay {
+            self.game_result.player_fieldings.push(super::game_stats::PlayerGameFielding {
+                count_seq: self.count_seq,
+                seq: 3,
+                catch_diagnostics: None,
+                catch_fielder_id: leg.thrower.fielder_id,
+                catch_fielder_position: leg.thrower.position,
+                cutoff_fielder_id: None,
+                cutoff_fielder_position: None,
+                final_fielder_id: Some(leg.receiver.fielder_id),
+                final_fielder_position: Some(leg.receiver.position),
+                time_to_field: defense_play_result.time_to_field,
+                play_type: PlayType::CutOffPlay,
+            });
+        }
         let can_attempt_double_play = ctx.fielded_ball.fielded_by.is_infielder()
             && self.inning_state.can_double_play()
             && first_misplay.is_none();

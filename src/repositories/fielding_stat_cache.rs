@@ -68,6 +68,13 @@ WITH selected_games AS MATERIALIZED (
     UNION ALL
     SELECT game_id, count_seq, cutoff, 'A'
     FROM out_legs WHERE cutoff IS NOT NULL AND cutoff IS NOT putout AND cutoff IS NOT thrower
+    UNION ALL
+    -- A second relay on the same out is an assist, never a second putout.
+    SELECT f.game_id, f.count_seq, f.catch_fielder_position, 'A'
+    FROM selected_games g
+    JOIN player_game_fielding f ON f.game_id = g.id AND f.seq = 3 AND f.play_type = 'CutOffPlay'
+    JOIN player_game_running r ON r.game_id = f.game_id AND r.count_seq = f.count_seq
+        AND r.event = 'GrounderPlay' AND r.ruling = 'Out'
 ), double_plays AS (
     SELECT game_id, count_seq FROM out_legs GROUP BY game_id, count_seq HAVING COUNT(*) = 2
 ), credits AS (

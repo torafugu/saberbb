@@ -7,4 +7,5 @@ pub mod fielding_resolver;
 pub mod fielding_timing;
 pub mod pitching_resolver;
 pub mod running_resolver;
+pub(crate) mod secondary_advance;
 pub mod throw_target_rules;

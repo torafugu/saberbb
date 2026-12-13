@@ -138,6 +138,7 @@ fn infield_base_defense_play(
             .threw
             .then(|| ThrowLeg::new(ctx.try_catch_fielder, final_player, origin, &target)),
         None,
+        None,
     ];
     Ok((defense_play_result, plan))
 }
@@ -458,17 +459,19 @@ fn outfield_hit_tagup_defense_play(
         [
             Some(ThrowLeg::new(ctx.try_catch_fielder, relay, origin, &cutoff)),
             Some(ThrowLeg::new(relay, final_player, &cutoff, &target)),
+            None,
         ]
     } else {
         [
             Some(ThrowLeg::new(ctx.try_catch_fielder, final_player, origin, &target)),
+            None,
             None,
         ]
     };
     Ok((defense_play_result, plan))
 }
 
-pub(crate) type ThrowPlan = [Option<ThrowLeg>; 2];
+pub(crate) type ThrowPlan = [Option<ThrowLeg>; 3];
 
 #[derive(Clone, Copy)]
 pub(crate) struct ThrowLeg {

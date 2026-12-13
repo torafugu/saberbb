@@ -330,5 +330,28 @@ mod tests {
             rows(2026, 2, 2, Some(FieldingPosition::Position(Position::SS))),
             [row("Short", [1, 2, 2, 0, 1, 0])]
         );
+
+        // CF -> SS -> SB -> third. Only the out, not the safe play, earns assists.
+        conn.execute_batch(
+            "UPDATE player_game_batting SET result='Double' WHERE game_id=1 AND count_seq=4;
+             DELETE FROM player_game_fielding WHERE game_id=1 AND count_seq=5;
+             UPDATE player_game_running SET throw_target_base='Third',play_type='TouchPlay'
+                WHERE game_id=1 AND count_seq=5;
+             INSERT INTO player_game_fielding
+                (game_id,count_seq,seq,catch_fielder_id,catch_fielder_position,
+                 cutoff_fielder_position,final_fielder_position,time_to_field,play_type)
+             VALUES (1,4,1,15,'CF','SB','TB',5,'TouchPlay'),
+                    (1,4,3,12,'SS',NULL,'SB',5,'CutOffPlay'),
+                    (1,5,1,15,'CF','SB','TB',5,'TouchPlay'),
+                    (1,5,3,12,'SS',NULL,'SB',5,'CutOffPlay');
+             INSERT INTO player_game_running
+                (game_id,count_seq,seq,defense_time,runner_time,throw_target_base,event,play_type,ruling,runs_scored)
+             VALUES (1,4,1,10,11,'Third','GrounderPlay','TouchPlay','Out',0);",
+        ).unwrap();
+        crate::repositories::fielding_stat_cache::rebuild(&conn).unwrap();
+        assert_eq!(
+            rows(2026, 2, 2, Some(FieldingPosition::Position(Position::SS))),
+            [row("Short", [1, 2, 3, 0, 1, 0])]
+        );
     }
 }
