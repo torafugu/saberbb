@@ -747,7 +747,7 @@ fn play_game(
         info!("new inning started");
         state.advance_half_inning()?;
         let home_defending = state.inning_tb == TB::Top;
-        let manual_defense = live.as_ref().is_some_and(|(c, schedule)| {
+        let mut manual_defense = live.as_ref().is_some_and(|(c, schedule)| {
             c.team_id() == if home_defending { schedule.home_team.id } else { schedule.away_team.id }
         });
         if !manual_defense && let Some(players) = &mut position_players {
@@ -799,6 +799,12 @@ fn play_game(
             }
             if let Some((control, schedule)) = &mut live {
                 control.before_count(&mut state, schedule)?;
+                if control.delegated() {
+                    // Keep the displayed matchup for this count. All subsequent
+                    // decisions use the scheduled engine with the same RNG and loads.
+                    live = None;
+                    manual_defense = false;
+                }
             }
             let seq = state.count_seq;
             if execution_fatigue && let Some(staffs) = &staffs {
@@ -2024,6 +2030,43 @@ mod tests {
         let saved = &service.repo.saved_results;
         assert_eq!(saved.iter().map(|g| g.id).collect::<Vec<_>>(), [1, 3]);
         assert_eq!(control.0 as usize, saved[0].innings.iter().map(|i| i.counts.len()).sum::<usize>());
+        Ok(())
+    }
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn delegation_resumes_scheduled_management_without_restarting_the_game() -> Result<()> {
+        struct Handoff(u16);
+        impl CountControl for Handoff {
+            fn team_id(&self) -> u16 { 2 }
+            fn delegated(&self) -> bool { self.0 == 3 }
+            fn before_count(&mut self, state: &mut GameState, _: &GameSchedule) -> Result<()> {
+                self.0 += 1;
+                assert_eq!(state.count_seq, self.0);
+                assert!(self.0 <= 3, "live callback after handoff");
+                Ok(())
+            }
+        }
+        let mut game = schedule(1);
+        game.stadium.is_dome = true;
+        game.home_team.players.extend([player(111), player(121), player(131)]);
+        for p in &mut game.home_team.players {
+            if let Some(pitcher) = &mut p.defense_skills.pitcher {
+                pitcher.stamina = -1.0;
+            }
+        }
+        let mut scheduled = GameService { repo: RecordingRepo::new(vec![game.clone()]) };
+        scheduled.process_game_round()?;
+        let mut service = GameService { repo: RecordingRepo::new(vec![game, schedule(2)]) };
+        let mut control = Handoff(0);
+        service.process_live_round(1, &mut control)?;
+        assert_eq!(control.0, 3);
+        assert_eq!(service.repo.save_calls, 1);
+        assert_eq!(service.repo.update_calls, 0);
+        let result = &service.repo.saved_results[0];
+        assert!(result.player_entries.iter()
+            .filter(|e| e.position == Position::P && e.player_id >= 101).count() >= 2);
+        assert_eq!(serde_json::to_value(result)?, serde_json::to_value(&scheduled.repo.saved_results[0])?);
         Ok(())
     }
 
