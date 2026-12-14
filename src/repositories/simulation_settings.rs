@@ -95,6 +95,9 @@ mod tests {
         assert_eq!(settings.swing_timing_execution_compression_scale, None);
         assert_eq!(settings.batting_eye_timing_compression_scale, None);
         assert_eq!(settings.bat_transfer_scale, 0.98);
+        assert_eq!(settings.outfield_turn_max_sec, 0.6);
+        let mut settings = settings;
+        settings.outfield_turn_max_sec = 0.0;
         assert!(!settings.catcher_blocking);
         assert!(settings.batting_timing_or_correction);
         save(&conn, &settings).unwrap();

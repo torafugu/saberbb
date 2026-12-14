@@ -139,7 +139,7 @@ mod vertical_contact_replay;
         "outfield_depth_comparison", "outfield_alignment_audit", "outfield_depth_policy_comparison",
         "infield_position_audit", "infield_position_comparison", "single_profile_batter_ids",
         "scheduled_batting_balance_batter", "joint_batting_ability_batters", "candidate_filter_comparison",
-        "outfield_season_comparison", "outfield_season_grid", "outfield_turn_sweep"
+        "outfield_season_comparison", "outfield_season_grid", "outfield_turn_sweep", "double_diagnostics"
     ])
     .conflicts_with_all([
         "paired_bat_control", "paired_attack_angle", "paired_batting_eye_timing",
@@ -177,6 +177,12 @@ struct Args {
         "catcher_fatigue_recovery_comparison", "catcher_lineup_fatigue_comparison"
     ])]
     outfield_turn_sweep: bool,
+    /// Audit initial double decisions and the competing return to second in scheduled games.
+    #[arg(long, conflicts_with_all = [
+        "player_form_batters", "paired_batter_abilities", "position_player_fatigue_batters",
+        "catcher_fatigue_recovery_comparison", "catcher_lineup_fatigue_comparison"
+    ])]
+    double_diagnostics: bool,
     /// Replay candidate direction and distance filters on the same scheduled batted balls.
     #[arg(long)]
     candidate_filter_comparison: bool,
@@ -1349,7 +1355,10 @@ impl FieldingCounts {
 
 impl Args {
     fn matched_outfield_games(&self) -> bool {
-        self.outfield_season_comparison || self.outfield_season_grid || self.outfield_turn_sweep
+        self.outfield_season_comparison
+            || self.outfield_season_grid
+            || self.outfield_turn_sweep
+            || self.double_diagnostics
     }
 }
 

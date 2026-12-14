@@ -1,9 +1,7 @@
 //! Factorial comparison on completed fixtures. Each arm reuses scheduled game logic.
 use super::*;
 use saberbb::domain::{
-    resolver::{
-        fielding_resolver::PlayType, outfield_turn::with_peak, running_resolver::RunningEvent,
-    },
+    resolver::{fielding_resolver::PlayType, running_resolver::RunningEvent},
     shared::game_state::{SCHEDULED_OUTFIELD_PREP_REDUCTION_SEC, without_outfield_prep_reduction},
 };
 
@@ -125,7 +123,7 @@ fn running_out(event: RunningEvent, play: PlayType) -> bool {
 pub(super) fn run(
     games: &[GameSchedule],
     repo: &SqlGameRepository,
-    scheduled: &ScheduledGameSimulation,
+    settings: &saberbb::config::SimulationConfig,
     seed: u64,
     budget: u32,
     turn_sweep: bool,
@@ -138,19 +136,21 @@ pub(super) fn run(
     let simulate_arm = |(arm, peak_ms): (Arm, u16)| -> Result<Value> {
         let mut sample = Sample::default();
         let mut sf = 0;
-        let peak = f64::from(peak_ms) / 1000.;
+        let mut config = settings.clone();
+        if turn_sweep {
+            config.outfield_turn_max_sec = f64::from(peak_ms) / 1000.;
+        }
+        let peak = config.outfield_turn_max_sec;
+        let scheduled = ScheduledGameSimulation::new(config)?;
         let mut runs = 0u64;
         let mut outs = 0u64;
         for game in games {
             sample.simulate(|| {
                 let rng = Box::new(RealRng::from_seed(derived_seed(seed, game.id)));
                 let play = || scheduled.simulate(repo, game.clone(), rng, Some(budget), false);
-                let result = if peak_ms == 0 {
-                    arm.apply(play)
-                } else {
-                    with_peak(peak, play)
-                }
-                .with_context(|| format!("seed {seed}, game {}, {arm:?}, peak {peak}", game.id))?;
+                let result = arm.apply(play).with_context(|| {
+                    format!("seed {seed}, game {}, {arm:?}, peak {peak}", game.id)
+                })?;
                 sf += sacrifice_flies(&result);
                 if turn_sweep {
                     runs += u64::from(result.away_total_point) + u64::from(result.home_total_point);
@@ -168,9 +168,9 @@ pub(super) fn run(
             sample.counts.triple
         );
         let mut row = summary(arm, &sample, sf);
+        row["max_turn_sec"] = json!(peak);
         if turn_sweep {
-            row["current"] = json!(peak_ms == 0);
-            row["max_turn_sec"] = json!(peak);
+            row["current"] = json!(peak == settings.outfield_turn_max_sec);
             row["runs"] = json!(runs);
             row["baserunning_outs"] = json!(outs);
             if let Some(pursuit) = row["pursuit"].as_object_mut() {
@@ -259,7 +259,10 @@ mod tests {
         }
         assert!(running_out(RunningEvent::GrounderPlay, PlayType::TouchPlay));
         assert!(running_out(RunningEvent::Retouch, PlayType::RetouchPlay));
-        assert!(!running_out(RunningEvent::GrounderPlay, PlayType::ForcePlay));
+        assert!(!running_out(
+            RunningEvent::GrounderPlay,
+            PlayType::ForcePlay
+        ));
         assert!(!running_out(RunningEvent::BaseSteal, PlayType::TouchPlay));
     }
 

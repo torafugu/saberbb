@@ -544,6 +544,7 @@ impl GameState {
             outs_before,
             diagnostics,
             self.offense_extra_base_policy(),
+            None,
         )?;
         let result =
             Self::right_field_first_outcome(&ctx, batting_side, diagnostics, &result, outs_before)?

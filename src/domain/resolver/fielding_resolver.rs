@@ -294,11 +294,12 @@ pub(crate) fn plan_outfield_hit(
     batting_side: RL,
     outs_before: u8,
     policy: ExtraBaseTendency,
+    audit_count: Option<u16>,
 ) -> Result<(DefensePlayResult, ThrowPlan, OutfieldRunningPlan), GameError> {
     // All candidate clocks and the committed throw start at the same recovery.
     let origin = ctx.fielded_ball.catch_position;
     let normal_target = judge_outfield_hit_throw_target(ctx, rng);
-    let (normal, _) = outfield_hit_tagup_defense_play(ctx, &normal_target, &origin)?;
+    let (normal, normal_throws) = outfield_hit_tagup_defense_play(ctx, &normal_target, &origin)?;
     let right = ctx.try_catch_fielder.position == Position::RF;
     let cutoff = Some(if right { Position::SB } else { Position::SS });
     let targets = DESTINATIONS.map(|base| {
@@ -344,6 +345,15 @@ pub(crate) fn plan_outfield_hit(
         .unwrap();
     target.play_type = running.play_type(base);
     let (defense, throws) = outfield_hit_tagup_defense_play(ctx, &target, &origin)?;
+    crate::domain::shared::double_audit::record(
+        audit_count,
+        ctx,
+        batting_side,
+        &normal,
+        clocks[1],
+        normal_throws,
+        &defense,
+    );
     Ok((defense, throws, running))
 }
 
@@ -2471,6 +2481,7 @@ mod tests {
                         RL::Right,
                         0,
                         ExtraBaseTendency::Balanced,
+                        None,
                     )
                     .unwrap();
                     (play, throws)

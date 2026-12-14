@@ -345,6 +345,11 @@ cargo run --locked --release --example offense_season_check -- --season 2026 --s
 
 ## 外野手の反転時間を試合全体で比較する
 
+通常のシーズン進行と監督モードの試合進行には最大 **0.6秒** を適用する。
+「管理 → バランス設定 → 試合進行 → 外野手の最大反転時間」で0〜1.2秒を指定して保存できる。
+0秒で無効になり、デフォルトに戻すと0.6秒になる。設定はDBの `simulation_settings` に
+`outfield_turn_max_sec` として保存する。項目のない既存DBも0.6秒で読み込み、過去の記録は変更しない。
+
 `SABERBB_DB` に対象DBを指定し、完了したレギュラーシーズンの試合を再計算する。
 
 ```sh
@@ -377,7 +382,8 @@ flowchart TD
     F --> G[走塁と送球を解決して試合を続行]
 ```
 
-`reports[].turn_sweep[]` の `max_turn_sec` が $P$、`current: true` が通常進行と同じ0秒。
+`reports[].turn_sweep[]` の `max_turn_sec` が $P$、`current: true` がDBの設定値と一致する条件。
+設定値が5条件のいずれにも該当しなければ全行が false になる。
 打率・BABIPの定義は上記の12条件比較と共通。`runs` は両軍の総得点、
 `baserunning_outs` は打球処理時のタッチアウト、タッチアップと帰塁のアウトを合計する。
 フォースアウト、盗塁死、牽制死は除く。`pursuit.live` は失策処理・公式記録確定前の仮二塁打での判断を表す。
@@ -385,3 +391,39 @@ flowchart TD
 
 各条件で試合ごとの開始シードと保存済みの試合前履歴をそろえる。結果が変われば後続打席も変わるため、
 三塁打の増分すべてが同じ打球での二塁打からの変化とは限らない。再計算結果は翌試合の履歴に引き継がない。
+
+## 二塁打の進塁判断を調べる
+
+```sh
+cargo run --locked --release --example offense_season_check -- --season 2026 --seeds 7 --double-diagnostics > doubles_2026.json
+```
+
+完了した公式戦を同じ試合前履歴・開始シードで再計算する。各シードの `reports[].double_diagnostics[]`
+には最大反転時間0秒とDB設定値の順に結果が入る。設定値が0秒なら1条件だけ出力する。
+`official_doubles` は再計算後の公式二塁打数、`audited_doubles` はそのうち外野手の拾球時に判断を記録できた件数。
+自動的に二塁を与えるプレーなど、外野で進塁判断を通らない結果は差分に残す。
+`unmatched_decisions` は打撃記録と対応しなかった判断数。失策の記録判定用に再現したプレーは数えない。
+
+判定時点の基本送球先への守備完了時刻を $T_d$、二塁へ返球した場合を $T_2$、
+打者走者の二塁到達時刻を $R_2$ とする。すべて打球発生からの経過秒数で測る。
+
+$$
+M_d = T_d - R_2, \qquad M_2 = T_2 - R_2
+$$
+
+$M_d > 0$ なら打者は二塁以上を狙う。先行走者がいると基本送球先が三塁や本塁になる場合があり、
+その後に守備側が実際に送球を選択する塁とも異なる場合がある。
+`gained_second_only_on_other_clock` は $M_d > 0$ かつ $M_2 \le 0$ の件数。
+二塁への返球が間に合う見込みでも、別の塁への返球時間で進塁を決めたケースを示す。
+
+`planned_base_to_result` は当初の目標塁と最終打撃結果の対応。
+`by_result_and_decision_route` は最終打撃結果と判断時の直送・中継別に集計し、各群に先頭5件まで例を付ける。
+
+| 集計項目 | 内容 |
+|---|---|
+| mean_distance_m / mean_field_sec | 本塁から捕球地点までの距離と打球発生から処理完了までの平均秒数 |
+| mean_return_sec / mean_turn_sec | 処理完了から守備完了までの時間（準備、飛行、中継、カバー待ち、タッチを含む）と第一送の追加準備時間 |
+| mean_runner_second_sec | 打者走者の二塁到達予測時間 |
+| mean_decision_margin_sec / mean_second_margin_sec | 判断に使った余裕と二塁返球を仮定した余裕 |
+| margins / targets | 判断の余裕時間帯別の件数と基本送球先別の件数 |
+| samples | 試合ID、打者ID、投球番号、捕球距離・角度、基本送球先、初回の選択先、各時間など |

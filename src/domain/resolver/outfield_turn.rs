@@ -1,4 +1,4 @@
-//! Scoped first-throw preparation experiment for recovered outfield hits.
+//! Scoped first-throw preparation for recovered outfield hits.
 use crate::domain::{shared::game_state::ActiveFielder, util::PolarPosition};
 use std::cell::Cell;
 

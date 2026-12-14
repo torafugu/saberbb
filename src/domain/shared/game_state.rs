@@ -1364,6 +1364,7 @@ impl GameState {
         outs_before: u8,
         catch_diagnostics: FieldingCatchDiagnostics,
         extra_base_policy: ExtraBaseTendency,
+        audit_count: Option<u16>,
     ) -> Result<
         (
             DefensePlayResult,
@@ -1394,6 +1395,7 @@ impl GameState {
                 batting_side,
                 outs_before,
                 extra_base_policy,
+                audit_count,
             )?;
             let advance = running.resolve(&defense);
             (defense, advance, throws, Some(running))
@@ -1401,6 +1403,17 @@ impl GameState {
             let (defense, throws) =
                 evaluate_defense_play_from(ctx, rng, pickup_position, recovery_position)?;
             let advance = Self::advance_batted_ball(ctx, ctx.runners, &defense, batting_side)?;
+            if outfield {
+                super::double_audit::record(
+                    audit_count,
+                    ctx,
+                    batting_side,
+                    &defense,
+                    defense.defense_time,
+                    throws,
+                    &defense,
+                );
+            }
             (defense, advance, throws, None)
         };
         if outfield && !ctx.fielded_ball.is_fly_catch
@@ -2680,6 +2693,7 @@ impl GameState {
                 outs_before,
                 catch_diagnostics,
                 extra_base_policy,
+                Some(self.count_seq),
             )?;
         let right_field_first =
             self.try_right_field_first(&ctx, batting_side, catch_diagnostics, &ordinary_first)?;

@@ -1,6 +1,8 @@
 //! Same completed fixtures for every arm. Never write a simulated game back to its history.
 use super::*;
 
+#[path = "outfield_season/doubles.rs"]
+mod doubles;
 #[path = "outfield_season/grid.rs"]
 mod grid;
 use saberbb::domain::{
@@ -108,18 +110,34 @@ pub(super) fn compare(
     for &seed in &args.seeds {
         let mut config = settings.clone();
         config.scheduled_game_seed = Some(seed);
-        let scheduled = ScheduledGameSimulation::new(config)?;
+
         if args.outfield_season_grid || args.outfield_turn_sweep {
             reports.push(grid::run(
                 games,
                 repo,
-                &scheduled,
+                &config,
                 seed,
                 args.max_pitches,
                 args.outfield_turn_sweep,
             )?);
             continue;
         }
+        if args.double_diagnostics {
+            let mut trials = Vec::new();
+            for peak in [0., config.outfield_turn_max_sec] {
+                config.outfield_turn_max_sec = peak;
+                let simulation = ScheduledGameSimulation::new(config.clone())?;
+                let mut row = doubles::run(games, repo, &simulation, seed, args.max_pitches)?;
+                row["max_turn_sec"] = json!(peak);
+                trials.push(row);
+                if settings.outfield_turn_max_sec == 0. {
+                    break;
+                }
+            }
+            reports.push(json!({"seed":seed,"double_diagnostics":trials}));
+            continue;
+        }
+        let scheduled = ScheduledGameSimulation::new(config)?;
         let mut independent = Sample::default();
         let mut depth = Sample::default();
         let mut prep = Sample::default();
@@ -160,7 +178,7 @@ pub(super) fn compare(
     }
     Ok(json!({"season":args.season,"inputs_sha256":input_hash,
         "schedule":schedule,
-        "recorded":saved,"configured_seed":settings.scheduled_game_seed,"reports":reports,
+        "recorded":saved,"configured_turn_max_sec":settings.outfield_turn_max_sec,"configured_seed":settings.scheduled_game_seed,"reports":reports,
         "method":"Each arm uses the same completed regular game IDs, current rosters and per-game seeds. Scheduled uses current settings and saved pregame history. Simulated outcomes do not feed into later games. Recorded counts are from batting rows, not a replay."}))
 }
 
