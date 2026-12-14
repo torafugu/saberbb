@@ -1,5 +1,5 @@
 use super::*;
-use crate::application::management::live::{self, Advance, Command, Finish, Frame};
+use crate::application::management::live::{self, Command, Finish, Frame, Mode};
 use crate::domain::game_service::live::personnel::{OptionForSlot, Role};
 use crate::domain::shared::player::Position;
 use std::{sync::mpsc, time::Duration};
@@ -55,9 +55,11 @@ pub(in crate::adapters::gui) fn LiveGame(
         if waiting() {
             return;
         }
-        manual.set(mode == Advance::OnePitch);
+        manual.set(mode == Mode::Manual);
         if active() {
-            if paused {
+            if mode == Mode::Manual && !paused {
+                send(Command::Pause);
+            } else if mode == Mode::Auto && paused {
                 send(Command::Advance(mode));
             }
             return;
@@ -114,19 +116,17 @@ pub(in crate::adapters::gui) fn LiveGame(
                     current.set(None);
                     finished.set(None);
                     error.set(None);
+                    manual.set(false);
                     upcoming.restart();
                 }, {tr("試合予定を確認")}}
             } else {
                 button {id:format!("live-play"),class:if !manual() {"primary"},aria_pressed:!manual(),
-                    disabled:waiting() || (active() && !paused),onclick:move |_|auto(Advance::Auto),{tr("自動進行")}}
+                    disabled:waiting() || (active() && !paused),onclick:move |_|auto(Mode::Auto),{tr("自動進行")}}
                 button {id:format!("live-manual"),class:if manual() {"primary"},aria_pressed:manual(),
-                    disabled:waiting() || manual(),onclick:move |_| {
-                        manual.set(true);
-                        if active() && !paused {send(Command::Pause);}
-                    },{tr("手動進行")}}
+                    disabled:waiting() || manual(),onclick:move |_|start(Mode::Manual),{tr("手動進行")}}
                 if manual() {
                     button {id:format!("live-step"),disabled:waiting() || (active() && !paused),
-                        onclick:move |_|start(Advance::OnePitch),{tr("進む")}}
+                        onclick:move |_|send(Command::Advance(Mode::Manual)),{tr("進む")}}
                 } else {
                     button {id:format!("live-pause"),disabled:waiting() || !active() || paused,onclick:move |_|send(Command::Pause),{tr("停止")}}
                 }
@@ -157,7 +157,7 @@ pub(in crate::adapters::gui) fn LiveGame(
                 }
             }
             div { id:format!("live-count"), "data-pitches":"{pitch_count}", "data-count":f.game.innings.iter().map(|i|i.counts.len()).sum::<usize>().to_string(),
-                if f.paused {
+                if f.paused && pitch_count > 0 {
                     Review { key:"{pitch_count}", current, reviewing }
                 } else {
                     {replay_body(SharedGame(f.game.clone()),viewing::final_game_cursor((*f.game).clone()),None,Some(Ok(&f.stats)),Some(f))}
@@ -199,7 +199,7 @@ fn substitutions(
                 .innings
                 .last()
                 .and_then(|i| i.counts.last())
-                .map_or(0, |count| count.seq + 1)
+                .map_or(1, |count| count.seq + 1)
     });
     let pitcher = active
         .clone()
@@ -219,7 +219,9 @@ fn substitutions(
             if let (Some(p), Some(b)) = (pitcher, batter) {
                 span {class:"live-matchup", {format!("{}  {} vs {}",tr("次の対戦"),p.player.full_name(),b.player.full_name())}}
             }
-            if f.choices.is_empty() {
+            if f.game.innings.is_empty() {
+                span {{bilingual("初球前".into(), "Before first pitch".into())}}
+            } else if f.choices.is_empty() {
                 span {{tr("交代できる選手がいません。")}}
             } else {
                 select {id:format!("live-out"),aria_label:tr("交代する選手"),disabled:waiting,

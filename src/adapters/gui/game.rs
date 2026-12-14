@@ -138,8 +138,11 @@ fn replay_body(
     matchups: Option<Result<&viewing::ReplayMatchups, &String>>,
     live: Option<&crate::application::management::live::Frame>,
 ) -> Element {
-    if !c.has_counts(){return rsx!{p {class:"empty",{tr("この試合の一球記録はありません。")}}};}
-    let count=c.current_count();
+    let count = c.has_counts().then(|| c.current_count());
+    if count.is_none() && live.is_none() {
+        return rsx! {p {class:"empty",{tr("この試合の一球記録はありません。")}}};
+    }
+    let (balls, strikes, outs) = count.map(|c| (c.ball, c.strike, c.out)).unwrap_or_default();
     let mut positions:Vec<_>=game.0.innings.iter().flat_map(|i|i.counts.iter().map(move |c|(i.seq,i.tb,c.seq))).collect();
     positions.sort_by_key(|(_,_,seq)|*seq);
     let mut inning_starts = std::collections::BTreeMap::new();
@@ -189,9 +192,11 @@ fn replay_body(
     let active = edge.map_or_else(|| batting.map(|b| b.batter.id), |frame| frame.batter);
     let runners = base_runners.map(|runner| runner.is_some());
     let inning = crate::I18nManager::global().inning(c.inning_seq, c.inning_tb);
-    let (sequence, matchup) = pitch_sequence::render(
-        &game.0, &c, matchups, live.is_some_and(|f| f.next.0!=0),
-    ).unzip();
+    let (sequence, matchup) = if let Some(frame) = live.filter(|_| count.is_none()) {
+        pitch_sequence::opening(frame)
+    } else {
+        pitch_sequence::render(&game.0, &c, matchups, live.is_some_and(|f| f.next.0 != 0))
+    }.unzip();
     rsx!{
         if let Some(mut cursor) = cursor {
         div {class:"replay-controls",
@@ -229,7 +234,7 @@ fn replay_body(
             section {class:"replay-summary",
                 div {class:"replay-count",
                     strong {"{inning}"}
-                    for (label, color, value) in [("BALL", "ball", count.ball), ("STRIKE", "strike", count.strike), ("OUT", "out", count.out)] {
+                    for (label, color, value) in [("BALL", "ball", balls), ("STRIKE", "strike", strikes), ("OUT", "out", outs)] {
                         span {class:"replay-count-group {color}", role:"img", aria_label:"{label} {value}",
                             span {"{label}"}
                             for _ in 0..value {
@@ -238,7 +243,7 @@ fn replay_body(
                         }
                     }
                 }
-                if count.hit_and_run {
+                if count.is_some_and(|c| c.hit_and_run) {
                     p {class:"muted", {tr("ヒットエンドラン")}}
                 }
                 if let Some(p)=pitching {
@@ -263,7 +268,7 @@ fn replay_body(
                         if let Some(frame)=live {
                             {presentation::overlay(frame, &c, runners, current == max)}
                         }
-                        ReplayField {game: game.clone(), runners, positions: count.fielding_positions.unwrap_or_default(),
+                        ReplayField {game: game.clone(), runners, positions: count.and_then(|c| c.fielding_positions).unwrap_or_default(),
                             ball_path: batting.map(|b| b.ball.replay_path(b.time_to_field)).unwrap_or_default()}
                         if let Some(hit) = batting.filter(|hit| hit.ball.launch_speed > 0.0) {
                             div { class: "replay-hit-metrics",
