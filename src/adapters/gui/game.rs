@@ -189,6 +189,7 @@ fn replay_body(
         ids.map(|id|id.and_then(|id|game.0.player_entries.iter().find(|e| e.player.id==id).map(|e| &e.player)))
     } else { base_runners };
     let lineup_seq = c.count_seq + u16::from(edge.is_some());
+    let lineup_stats = live.map(|frame| (frame, c.count_seq));
     let active = edge.map_or_else(|| batting.map(|b| b.batter.id), |frame| frame.batter);
     let runners = base_runners.map(|runner| runner.is_some());
     let inning = crate::I18nManager::global().inning(c.inning_seq, c.inning_tb);
@@ -309,8 +310,8 @@ fn replay_body(
                 }
                 {matchup}
             }
-            {lineup::render(&game.0.away_team, &game.0.player_entries, lineup_seq, active, false, live.is_some())}
-            {lineup::render(&game.0.home_team, &game.0.player_entries, lineup_seq, active, true, live.is_some())}
+            {lineup::render(&game.0.away_team, &game.0.player_entries, lineup_seq, active, false, lineup_stats)}
+            {lineup::render(&game.0.home_team, &game.0.player_entries, lineup_seq, active, true, lineup_stats)}
         } }
     }
 }

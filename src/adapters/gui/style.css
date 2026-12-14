@@ -137,8 +137,17 @@ td .table-cell-action { border: 0; background: transparent; }
 .replay-lineup h3 { padding: 8px; overflow-wrap: anywhere; }
 .replay-lineup h3 small { display: block; color: #60736e; }
 .replay-grid td, .replay-grid th { padding: 5px 4px; text-align: left; }
-.replay-lineup td:last-child, .replay-history td:last-child { white-space: normal; overflow-wrap: anywhere; }
+.replay-lineup td:nth-child(3), .replay-history td:last-child { white-space: normal; overflow-wrap: anywhere; }
+.replay-lineup .lineup-hand { width: 1%; text-align: center; }
+.replay-lineup .lineup-avg { width: 1%; min-width: 46px; text-align: right; padding-right: 7px; white-space: nowrap; }
+#live-count .replay-lineup :is(td,th):nth-child(-n+2) { width: 1%; text-align: center; }
 .replay-lineup .at-bat { background: #def1e9; font-weight: 700; }
+@container (width > 760px) and (width <= 960px) {
+  #live-count .replay-grid {
+    grid-template-columns: minmax(0,1.1fr) minmax(0,1.4fr);
+    grid-template-areas: "summary runners" "sequence field" "away home";
+  }
+}
 @container (max-width: 760px) {
   .replay-grid {
     grid-template-columns: minmax(0,1.1fr) minmax(0,1.4fr);
@@ -152,6 +161,13 @@ td .table-cell-action { border: 0; background: transparent; }
   }
   .replay-grid:has(> .replay-base-runners) {
     grid-template-areas: "summary summary" "sequence sequence" "runners runners" "field field" "away home";
+  }
+}
+
+@container (max-width: 440px) {
+  #live-count .replay-grid { grid-template-areas: "summary summary" "sequence sequence" "field field" "away away" "home home"; }
+  #live-count .replay-grid:has(> .replay-base-runners) {
+    grid-template-areas: "summary summary" "runners runners" "sequence sequence" "field field" "away away" "home home";
   }
 }
 

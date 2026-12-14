@@ -944,6 +944,8 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
         let lineup = opening.split_once(&format!("replay-lineup lineup-{side}")).unwrap().1.split("</table>").next().unwrap();
         let buttons = lineup.split("id=\"live-player-").skip(1).collect::<Vec<_>>();
         anyhow::ensure!(buttons.len() >= 9, "missing {side} lineup links");
+        anyhow::ensure!(lineup.matches("<td class=\"lineup-hand\">").count() == buttons.len());
+        anyhow::ensure!(lineup.matches("<td class=\"lineup-avg\">—</td>").count() == buttons.len());
         let button = if side == "away" { buttons[0] } else { buttons[buttons.len()-1] };
         let (key, rest) = button.split_once('"').unwrap();
         let name = rest.split_once('>').unwrap().1.split("</button>").next().unwrap();
@@ -1075,12 +1077,29 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
     for (pos,id) in &replacements {
         anyhow::ensure!(last.game.player_entries.iter().any(|e|e.player.id==*id && e.position==*pos));
     }
+    for (&id, figures) in &last.stats.batters {
+        anyhow::ensure!(last.season_average(id, 0).is_none(), "future at-bats leaked into opening lineup");
+        anyhow::ensure!(last.season_average(id, u16::MAX) == figures.season_average, "incorrect final AVG for {id}");
+    }
     println!("Saved live substitutions: {replacements:?}");
     anyhow::ensure!(live::next_game(team)?.map(|next| next.id) == next_id, "skipped a managed fixture");
     if let Some(next) = next_id {
         db.get_conn()?.execute("UPDATE game SET weather='Sunny' WHERE id=?1", [next])?;
         h.click("live-next").await?;
         h.click("live-manual").await?;
+        h.save(output,"live-next-opening")?;
+        let next_opening = h.html();
+        for entry in &last.game.player_entries {
+            let id = entry.player.id;
+            let link = format!("id=\"live-player-{}-{id}\"", entry.team_id);
+            if let Some((_, row)) = next_opening.split_once(&link) {
+                let row = row.split("</tr>").next().unwrap();
+                let avg = last.season_average(id, u16::MAX).map(viewing::decimal_rate).unwrap_or_else(|| "—".into());
+                anyhow::ensure!(row.contains(&format!("<td class=\"lineup-avg\">{avg}</td>")), "missing prior AVG for {id}");
+                let hand = h.dom.in_scope(ScopeId::ROOT, || super::teams::side_label(entry.player.batting_side));
+                anyhow::ensure!(row.contains(&format!("<td class=\"lineup-hand\">{hand}</td>")), "wrong batting side for {id}");
+            }
+        }
         h.click("live-step").await?;
         anyhow::ensure!(h.html().contains("data-pitches=\"1\""));
         h.click("live-delegate").await?;
