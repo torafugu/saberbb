@@ -1,6 +1,7 @@
 //! Fixed-route sensitivity on provisional doubles, before errors and official scoring.
 use super::*;
-use crate::domain::util::{PolarPosition, calculate_polar_distance};
+use crate::domain::resolver::outfield_turn::{cosine, delay, speed, vector};
+use crate::domain::util::calculate_polar_distance;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -42,15 +43,6 @@ fn bucket(
     );
 }
 
-fn vector(a: PolarPosition, b: PolarPosition) -> (f64, f64) {
-    (b.x - a.x, b.y - a.y)
-}
-
-fn cosine((x, y): (f64, f64), (u, v): (f64, f64)) -> Option<f64> {
-    let (a, b) = (x.hypot(y), u.hypot(v));
-    (a >= 0.1 && b >= 0.1).then(|| ((x * u + y * v) / (a * b)).clamp(-1., 1.))
-}
-
 fn direction(c: Option<f64>) -> &'static str {
     match c {
         None => "stationary",
@@ -58,12 +50,6 @@ fn direction(c: Option<f64>) -> &'static str {
         Some(x) if x < -0.5 => "back",
         _ => "lateral",
     }
-}
-
-// No live velocity state. Use mean travel speed, and let pre-catch slack
-// absorb the hypothetical cost of braking/reorienting the body.
-fn delay(peak: f64, speed: f64, turn: Option<f64>, wait: f64) -> f64 {
-    (peak * (speed / 8.).clamp(0., 1.) * (1. - turn.unwrap_or(1.)) / 2. - wait.max(0.)).max(0.)
 }
 
 impl Audit {
@@ -86,8 +72,7 @@ impl Audit {
         let end = ctx.fielded_ball.catch_position;
         let movement = vector(start, end);
         let time = original.time_to_field;
-        let speed = (movement.0.hypot(movement.1) / (time - f.info.prep_time).max(0.001))
-            .min(f.info.running_speed);
+        let speed = speed(f, movement, time);
         bucket(
             &mut self.control_sec,
             time,
@@ -211,6 +196,7 @@ fn replay(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::util::PolarPosition;
 
     #[test]
     fn direction_uses_local_home_axis_even_across_angle_wrap() {

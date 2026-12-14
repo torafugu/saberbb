@@ -84,10 +84,11 @@ impl FieldingFormation {
         } else {
             Position::SS
         };
-        Self::with_cutoff(players, handler, origin, pickup, destination, touch, cutoff)
+        Self::with_cutoff(players, handler, origin, pickup, destination, touch, cutoff, 0., 0.)
     }
 
     /// Preserve the middle infielder selected by the live throw rule.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn with_cutoff(
         players: &[ActiveFielder; 9],
         handler: Position,
@@ -96,6 +97,8 @@ impl FieldingFormation {
         destination: Base,
         touch: bool,
         cutoff_position: Position,
+        direct_delay: f64,
+        relay_delay: f64,
     ) -> Option<Self> {
         use FieldingRole::*;
         use Position::*;
@@ -185,8 +188,8 @@ impl FieldingFormation {
         let cutoff_ready = ready(Cutoff)?;
         let cover_ready = ready(CoverBase(destination))?;
         let tag = if touch { TOUCH_PENALTY_TIME } else { 0. };
-        let direct_ball = pickup + clock.direct_throw_time(thrower, &origin, &bag);
-        let first_throw_arrival = pickup + clock.direct_throw_time(thrower, &origin, &cut);
+        let direct_ball = pickup + clock.direct_throw_time(thrower, &origin, &bag) + direct_delay;
+        let first_throw_arrival = pickup + clock.direct_throw_time(thrower, &origin, &cut) + relay_delay;
         let second_leg = clock.direct_throw_time(cutoff, &cut, &bag);
         let ideal_relay = first_throw_arrival + second_leg;
         let relay_ball = first_throw_arrival.max(cutoff_ready) + second_leg;

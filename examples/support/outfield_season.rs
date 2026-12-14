@@ -109,8 +109,15 @@ pub(super) fn compare(
         let mut config = settings.clone();
         config.scheduled_game_seed = Some(seed);
         let scheduled = ScheduledGameSimulation::new(config)?;
-        if args.outfield_season_grid {
-            reports.push(grid::run(games, repo, &scheduled, seed, args.max_pitches)?);
+        if args.outfield_season_grid || args.outfield_turn_sweep {
+            reports.push(grid::run(
+                games,
+                repo,
+                &scheduled,
+                seed,
+                args.max_pitches,
+                args.outfield_turn_sweep,
+            )?);
             continue;
         }
         let mut independent = Sample::default();

@@ -5,6 +5,7 @@ pub mod fielding_formation;
 pub mod fielding_physics;
 pub mod fielding_resolver;
 pub mod fielding_timing;
+pub mod outfield_turn;
 pub mod pitching_resolver;
 pub mod running_resolver;
 pub(crate) mod secondary_advance;
