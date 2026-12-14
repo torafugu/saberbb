@@ -1,4 +1,6 @@
+use super::super::teams::side_label;
 use super::{bilingual, tr};
+use crate::application::{management::live::Frame, viewing::decimal_rate};
 use crate::domain::shared::{game_stats::PlayerGameEntryView, team::Team};
 use dioxus::prelude::*;
 
@@ -8,7 +10,7 @@ pub(super) fn render(
     count_seq: u16,
     batter: Option<i64>,
     home: bool,
-    live: bool,
+    live: Option<(&Frame, u16)>,
 ) -> Element {
     let mut active: Vec<_> = entries
         .iter()
@@ -30,13 +32,23 @@ pub(super) fn render(
                 thead {tr {
                     th {scope:"col",{bilingual("順".into(),"No.".into())}}
                     th {scope:"col",{bilingual("守".into(),"Pos.".into())}}
-                    th {scope:"col",{tr("選手")}}
+                    if live.is_some() {
+                        th {scope:"col",{tr("選手名")}}
+                        th {scope:"col",class:"lineup-hand",title:bilingual("打席".into(),"Batting side".into()),{bilingual("打".into(),"B".into())}}
+                        th {scope:"col",class:"lineup-avg",{tr("打率")}}
+                    } else {
+                        th {scope:"col",{tr("選手")}}
+                    }
                 }}
                 tbody {for entry in active {
                     tr {key:"{entry.player.id}", class:if Some(entry.player.id)==batter {"at-bat"} else {""},
                         td {if entry.batting_order>0 {"{entry.batting_order}"} else {"—"}}
                         td {"{entry.position}"}
-                        td {{player_name(entry, live)}}
+                        td {{player_name(entry, live.is_some())}}
+                        if let Some((frame, through)) = live {
+                            td {class:"lineup-hand",{side_label(entry.player.batting_side)}}
+                            td {class:"lineup-avg",{frame.season_average(entry.player.id, through).map(decimal_rate).unwrap_or_else(|| "—".into())}}
+                        }
                     }
                 }}
             }

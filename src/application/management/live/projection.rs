@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 
 pub(super) struct Pregame {
     pub(super) bases: BTreeMap<u16, [Option<i64>; 3]>,
-    batting: BTreeMap<i64, (u32, u32)>,
+    pub(super) batting: Arc<BTreeMap<i64, (u32, u32)>>,
     era: BTreeMap<i64, f64>,
 }
 
@@ -37,7 +37,7 @@ impl Pregame {
             .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(Self {
-            batting,
+            batting: Arc::new(batting),
             era,
             bases: Default::default(),
         })
@@ -66,7 +66,7 @@ impl Pregame {
             .collect();
         let info = |id: &i64| players.get(id).map(|(_, p)| (*p).clone());
         let mut stats = ReplayMatchups::default();
-        let mut lines = self.batting.clone();
+        let mut lines = self.batting.as_ref().clone();
         let mut entries = Vec::new();
         for e in &g.player_entries {
             let &(team_id, p) = players
@@ -274,6 +274,7 @@ impl Pregame {
             [r.runner_1st, r.runner_2nd, r.runner_3rd].map(|v| v.map(|runner| runner.id))
         });
         Ok(Frame {
+            pregame_batting: self.batting.clone(),
             bases: self.bases.clone(),
             game: Arc::new(game),
             stats,

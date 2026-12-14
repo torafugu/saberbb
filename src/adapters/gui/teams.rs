@@ -105,7 +105,7 @@ fn roster_header(staff: bool) -> Element {
     }
 }
 
-fn side_label(side: RL) -> String {
+pub(super) fn side_label(side: RL) -> String {
     match side {
         RL::Right => tr("右"),
         RL::Left => tr("左"),
