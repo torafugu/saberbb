@@ -1,3 +1,4 @@
+pub(crate) mod registration;
 pub mod db;
 pub(crate) mod weather;
 mod fielding_scoring;

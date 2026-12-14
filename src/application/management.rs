@@ -66,6 +66,9 @@ pub fn delete_games() -> Result<()> {
 }
 
 fn reset_game_data(conn: &rusqlite::Connection, year: i32) -> Result<()> {
+    if conn.table_exists(None, "team_registration")? {
+        conn.execute("UPDATE team_registration SET eligible_on=NULL", [])?;
+    }
     for table in GAME_DATA_TABLES {
         conn.execute(&format!("DELETE FROM {table}"), [])
             .with_context(|| format!("failed to delete {table} rows"))?;
@@ -105,6 +108,9 @@ pub fn delete_players_and_managers() -> Result<()> {
 }
 
 fn clear_personnel(tx: &rusqlite::Connection) -> Result<()> {
+    if tx.table_exists(None, "team_registration")? {
+        tx.execute("DELETE FROM team_registration", [])?;
+    }
     // Catcher attributes are optional in databases created before catcher profiles.
     if tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='catcher_info' AND type='table')", [], |r| r.get::<_,bool>(0))? {
         tx.execute("DELETE FROM catcher_info", [])?;
@@ -423,4 +429,11 @@ mod tests {
         conn.execute_batch("INSERT INTO game VALUES(2,2025,1,NULL);").unwrap();
         assert!(prepare_next_round(&mut conn).is_err());
     }
+}
+
+#[cfg(feature = "gui")]
+pub(crate) fn change_registration(team: u16, id: i64, promote: bool) -> Result<()> {
+    let players = super::viewing::players(team)?;
+    let mut conn = crate::repositories::db::SqlDb::new()?.get_conn()?;
+    crate::repositories::registration::moves::change(&mut conn, team, &players, id, promote)
 }

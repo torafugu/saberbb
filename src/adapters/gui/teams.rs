@@ -61,7 +61,7 @@ pub(super) fn Teams(team: u16, refresh: u32, mut tab: Signal<TeamTab>, children:
         match tab() {
             TeamTab::Schedule => rsx! { TeamSchedule { key: "schedule-{team}-{refresh}", team, season, month, onopen: move |id| game.set(Some(id)) } },
             TeamTab::HeadToHead => rsx! {},
-            TeamTab::Roster => rsx! { TeamRoster { team, refresh } },
+            TeamTab::Roster => rsx! { TeamRoster { key: "roster-{team}", team, refresh } },
             TeamTab::Batting | TeamTab::Pitching => children,
         }
     }
@@ -99,6 +99,8 @@ fn roster_header(staff: bool) -> Element {
             if !staff {
                 th { style: "text-align:center", {tr("調子")} }
                 th { {tr("怪我")} }
+                th { {tr("守備位置")} }
+                th { {tr("登録")} }
             }
             th { {tr("備考")} }
         } }
@@ -184,11 +186,34 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
         (RosterTab::Outfielders, "outfielders", "外野手"),
         (RosterTab::Staff, "staff", "監督・コーチ"),
     ];
-    let roster = use_resource(use_reactive((&team, &refresh), |(team, _refresh)| async move {
-        blocking(move || Ok((viewing::players(team)?, viewing::manager_profile(team)?, viewing::roster_status(team)?))).await
+    let mode = use_context::<super::app::GameMode>();
+    let controller = use_context::<super::management::Controller>();
+    let managed = (mode.team)() == Some(team);
+    let mut saving = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut revision = use_signal(|| 0u32);
+    let disabled = saving() || (mode.saving)() || controller.state.read().busy;
+    let limit = crate::domain::registration::LIMIT;
+    let roster = use_resource(use_reactive((&team, &refresh, &revision()), |(team, _, _)| async move {
+        blocking(move || {
+            let players = viewing::players(team)?;
+            let board = viewing::registration(team, &players)?;
+            Ok((players, viewing::manager_profile(team)?, viewing::roster_status(team)?, board))
+        }).await
     }));
+    let mut transfer = move |id: i64, promote: bool| {
+        if disabled || saving() { return; }
+        saving.set(true);
+        error.set(None);
+        spawn(async move {
+            let result = blocking(move || crate::application::management::change_registration(team, id, promote)).await;
+            error.set(result.err());
+            revision += 1;
+            saving.set(false);
+        });
+    };
     if let Some(id) = selected()
-        && let Some(Ok((players, _, status))) = roster.read().as_ref()
+        && let Some(Ok((players, _, status, _))) = roster.read().as_ref()
         && let Some(player) = players.iter().find(|p| p.info.id == id)
     {
         return player_view(player, status, refresh, detail, Some(selected));
@@ -213,7 +238,7 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
         match roster.read().as_ref() {
             None=>rsx!{p {class:"loading",{tr("選手を読み込み中…")}}},
             Some(Err(e))=>rsx!{ErrorPanel {message:e.clone()}},
-            Some(Ok((players,manager,status)))=>rsx!{
+            Some(Ok((players,manager,status,board)))=>rsx!{
                 p {class:"muted", {tr("基準日")} " {status.date}"}
                 if tab() == RosterTab::Staff {
                     div {class:"manager",
@@ -230,6 +255,24 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
                         else {{tr("監督未配置（管理画面の選手・監督作成で補充できます）")}}
                     }
                 } else {
+                    p {
+                        {tr("登録日")} " {board.date}　"
+                        strong { {tr("一軍")} " {board.active.len()} / {limit}" }
+                        "　" {tr("二軍")} " " {(players.len() - board.active.len()).to_string()}
+                        if managed && board.active.len() >= limit {
+                            span { class:"muted", "　" {tr("一軍の登録枠が満員です")} }
+                        }
+                    }
+                    if managed && !board.missing.is_empty() {
+                        p { role:"alert",
+                            {tr("試合に必要な選手を一軍に登録してください")}
+                            for position in &board.missing { "　" {position.long().to_string()} }
+                        }
+                    }
+                    if saving() || roster.pending() {
+                        span {class:"loading", {tr("選手を読み込み中…")}}
+                    }
+                    if let Some(message) = error() { ErrorPanel {message} }
                     section {class:"panel", div {class:"table-scroll",table {
                         {roster_header(false)}
                         tbody {for p in players.iter().filter(|p|tab().includes(p.defense_skills.position)) {
@@ -241,7 +284,33 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
                                         div { {injury_text(injury.severity)} }
                                     }
                                 }
-                                td {}
+                                td { {p.defense_skills.position.to_string()} }
+                                td { {tr(if board.active.contains(&p.info.id) { "一軍" } else { "二軍" })} }
+                                td {
+                                    if managed {
+                                        {
+                                            let id = p.info.id;
+                                            let promote = !board.active.contains(&id);
+                                            let until = board.locked.get(&id);
+                                            let protected = !promote && board.protected.contains(&id);
+                                            rsx! {
+                                                button {
+                                                    id: format!("roster-move-{id}"),
+                                                    class: "roster-move",
+                                                    disabled: disabled || protected || (promote && (until.is_some() || board.active.len() >= limit)),
+                                                    onclick: move |_| transfer(id, promote),
+                                                    {tr(if promote { "一軍へ" } else { "二軍へ" })}
+                                                }
+                                                if protected {
+                                                    small { class:"muted", " " {tr("交代要員なし")} }
+                                                }
+                                                if let Some(date) = until {
+                                                    small { class:"muted", " " {tr("再登録可能日")} " {date}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }}
                     }}}

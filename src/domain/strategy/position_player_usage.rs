@@ -183,7 +183,7 @@ pub(crate) fn position_player_fatigue(
 }
 
 /// Midgame replacements use the existing fatigue and ability thresholds.
-fn replacement_score(player: &Player, position: Position, fatigue: f64) -> f64 {
+pub(crate) fn replacement_score(player: &Player, position: Position, fatigue: f64) -> f64 {
     let defensive_weight = if position == Position::C { 0.55 } else { 0.40 };
     score(player, position, defensive_weight, fatigue)
 }
