@@ -577,6 +577,22 @@ mod tests {
 
 pub(crate) use crate::repositories::stat_cache::ReplayMatchups;
 
+impl ReplayMatchups {
+    /// Use the same cumulative scoring as the matchup card, including when
+    /// reviewing an earlier pitch. Substitutes may have no plays in this game.
+    pub(crate) fn season_average(&self, game: &GameDetail, player: i64, through: u16) -> Option<f64> {
+        let (ab, hits) = game
+            .player_battings
+            .iter()
+            .filter(|b| b.batter.id == player && b.count_seq <= through)
+            .max_by_key(|b| b.count_seq)
+            .and_then(|b| self.plays.get(&u32::from(b.count_seq)))
+            .map(|p| (p.season_at_bats, p.season_hits))
+            .or_else(|| self.pregame_batting.get(&player).copied())?;
+        (ab > 0).then(|| f64::from(hits) / f64::from(ab))
+    }
+}
+
 pub(crate) fn replay_matchups(game: u32) -> Result<ReplayMatchups> {
     use crate::repositories::{db::DbClient, stat_cache};
     let db = DbClient::new()?;

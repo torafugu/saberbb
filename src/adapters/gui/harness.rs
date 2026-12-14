@@ -1078,8 +1078,8 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
         anyhow::ensure!(last.game.player_entries.iter().any(|e|e.player.id==*id && e.position==*pos));
     }
     for (&id, figures) in &last.stats.batters {
-        anyhow::ensure!(last.season_average(id, 0).is_none(), "future at-bats leaked into opening lineup");
-        anyhow::ensure!(last.season_average(id, u16::MAX) == figures.season_average, "incorrect final AVG for {id}");
+        anyhow::ensure!(last.stats.season_average(&last.game, id, 0).is_none(), "future at-bats leaked into opening lineup");
+        anyhow::ensure!(last.stats.season_average(&last.game, id, u16::MAX) == figures.season_average, "incorrect final AVG for {id}");
     }
     println!("Saved live substitutions: {replacements:?}");
     anyhow::ensure!(live::next_game(team)?.map(|next| next.id) == next_id, "skipped a managed fixture");
@@ -1094,7 +1094,7 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
             let link = format!("id=\"live-player-{}-{id}\"", entry.team_id);
             if let Some((_, row)) = next_opening.split_once(&link) {
                 let row = row.split("</tr>").next().unwrap();
-                let avg = last.season_average(id, u16::MAX).map(viewing::decimal_rate).unwrap_or_else(|| "—".into());
+                let avg = last.stats.season_average(&last.game, id, u16::MAX).map(viewing::decimal_rate).unwrap_or_else(|| "—".into());
                 anyhow::ensure!(row.contains(&format!("<td class=\"lineup-avg\">{avg}</td>")), "missing prior AVG for {id}");
                 let hand = h.dom.in_scope(ScopeId::ROOT, || super::teams::side_label(entry.player.batting_side));
                 anyhow::ensure!(row.contains(&format!("<td class=\"lineup-hand\">{hand}</td>")), "wrong batting side for {id}");
@@ -1102,6 +1102,7 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
         }
         h.click("live-step").await?;
         anyhow::ensure!(h.html().contains("data-pitches=\"1\""));
+        let first_html = h.html();
         h.click("live-delegate").await?;
         let final_html = h.html();
         h.save(output,"live-delegated")?;
@@ -1109,6 +1110,34 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
         let pitches = saved.player_pitchings.len();
         anyhow::ensure!(pitches > 1 && final_html.contains(&format!("data-pitches=\"{pitches}\"")));
         anyhow::ensure!(final_html.contains("id=\"live-next\"") && !final_html.contains("id=\"live-delegate\""));
+        // Compare the saved replay against both live screens, including a rewind.
+        fn panel(id: u32) -> Element {
+            super::teams::window::provide_player_window();
+            rsx! {super::game::GamePanel {id, refresh:0, onclose:move |_| {}}}
+        }
+        fn lineup_rows(html: &str) -> Vec<&str> {
+            html.split("id=\"live-player-").skip(1)
+                .filter_map(|row| row.split_once("</tr>").map(|(cells, _)| cells))
+                .collect()
+        }
+        let dom = VirtualDom::new_with_props(panel, next).with_root_context(windows.clone());
+        let mut replay = Harness {dom, ids: HashMap::new()};
+        let edits = replay.dom.rebuild_to_vec();
+        replay.apply(edits);
+        replay.settle().await;
+        replay.click("game-tab-1").await?;
+        replay.save(output,"replay-first")?;
+        anyhow::ensure!(lineup_rows(&first_html).len() >= 18);
+        anyhow::ensure!(lineup_rows(&replay.html()) == lineup_rows(&first_html), "first pitch lineup differs from live");
+        let end = saved.innings.iter().map(|i| i.counts.len()).sum::<usize>() - 1;
+        replay.input("replay-slider","input",&end.to_string()).await?;
+        replay.save(output,"replay-final")?;
+        anyhow::ensure!(lineup_rows(&replay.html()) == lineup_rows(&final_html), "final lineup differs from live");
+        replay.input("replay-slider","input","0").await?;
+        anyhow::ensure!(lineup_rows(&replay.html()) == lineup_rows(&first_html), "rewind retained later stats");
+        let name = lineup_rows(&first_html)[0].split('"').next().unwrap();
+        replay.click(&format!("live-player-{name}")).await?;
+        anyhow::ensure!(windows.0.borrow_mut().take().is_some(), "replay profile did not open");
         anyhow::ensure!(live::next_game(team)?.is_none_or(|f| f.id != next));
     }
     println!("Live game checks passed for game {game}");

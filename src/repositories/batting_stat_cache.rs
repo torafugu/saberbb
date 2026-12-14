@@ -650,6 +650,7 @@ pub(crate) struct FinalBattingFigures {
 /// Cumulative batting and pitching figures after each recorded play.
 #[derive(Default)]
 pub(crate) struct ReplayMatchups {
+    pub pregame_batting: std::sync::Arc<BTreeMap<i64, (u32, u32)>>,
     pub batters: BTreeMap<i64, FinalBattingFigures>,
     pub throws: BTreeMap<i64, RL>,
     pub plays: BTreeMap<u32, ReplayFigures>,
@@ -700,5 +701,5 @@ pub(crate) fn load_replay_matchups(conn: &Connection, game: u32) -> Result<Repla
             home_runs: line.homerun,
         })
     }).collect();
-    Ok(ReplayMatchups { throws, plays, batters })
+    Ok(ReplayMatchups { throws, plays, batters, pregame_batting: prior.into() })
 }
