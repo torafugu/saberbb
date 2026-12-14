@@ -4,6 +4,10 @@ use anyhow::Result;
 
 pub(crate) trait CountControl {
     fn team_id(&self) -> u16;
+    /// Release this game to the scheduled engine once live lineup changes are settled.
+    fn delegated(&self) -> bool {
+        false
+    }
     fn before_count(&mut self, state: &mut GameState, game: &GameSchedule) -> Result<()>;
 }
 
@@ -60,6 +64,10 @@ pub(crate) mod personnel {
     }
 
     impl Bench {
+        pub fn has_pending_covers(&self) -> bool {
+            !self.covers.is_empty()
+        }
+
         pub fn prepare_defense(
             &mut self,
             state: &mut GameState,

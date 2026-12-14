@@ -927,7 +927,7 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
     h.save(output,"live-opening")?;
     let opening = h.html();
     for marker in [
-        "data-count=\"0\"", "data-pitches=\"0\"", "id=\"live-step\"", "id=\"live-exit\"",
+        "id=\"live-delegate\"", "data-count=\"0\"", "data-pitches=\"0\"", "id=\"live-step\"", "id=\"live-exit\"",
         "class=\"replay-field-diagram\"", "class=\"pitch-zone\"", "class=\"replay-history\"",
         "class=\"replay-lineup lineup-away\"", "class=\"replay-lineup lineup-home\"",
         "class=\"live-matchup\"", "class=\"matchup-pitching\"", "class=\"matchup-average\"",
@@ -999,6 +999,7 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
     h.settle().await;
     h.click("live-pause").await?;
     h.save(output,"live-paused")?;
+    anyhow::ensure!(h.html().contains("id=\"live-delegate\""));
     anyhow::ensure!(h.html().contains("data-count=\"2\""));
     anyhow::ensure!(h.html().contains("id=\"replay-prev\"") && h.html().contains(">9</") && h.html().contains("—"));
     h.click("replay-prev").await?;
@@ -1039,7 +1040,9 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
     tx.send(Command::Pause)?;
     let worker = tokio::task::spawn_blocking(move || live::play(fixture,Mode::Auto,rx,updates,Duration::from_millis(5)));
     let mut replacements = HashMap::new();
+    let mut delegated = false;
     while let Some(frame) = frames.recv().await {
+        anyhow::ensure!(!delegated, "intermediate update after delegation");
         if !frame.paused { continue; }
         anyhow::ensure!(frame.notice.is_none(), "substitution failed: {:?}",frame.notice);
         let mut requests = Vec::new();
@@ -1059,9 +1062,12 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
         if let Some((pos,out,id))=requests.first().copied() {
             replacements.insert(pos,id);
             tx.send(Command::Replace(out,id))?;
+        } else if replacements.len() >= 4 {
+            delegated = true;
+            tx.send(Command::Delegate)?;
         } else {
             tx.send(Command::Advance(Mode::Auto))?;
-            if replacements.len()<4 {tx.send(Command::Pause)?;}
+            tx.send(Command::Pause)?;
         }
     }
     let Finish::Played(last) = worker.await?? else {anyhow::bail!("game not saved")};
@@ -1071,6 +1077,21 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
     }
     println!("Saved live substitutions: {replacements:?}");
     anyhow::ensure!(live::next_game(team)?.map(|next| next.id) == next_id, "skipped a managed fixture");
+    if let Some(next) = next_id {
+        db.get_conn()?.execute("UPDATE game SET weather='Sunny' WHERE id=?1", [next])?;
+        h.click("live-next").await?;
+        h.click("live-manual").await?;
+        h.click("live-step").await?;
+        anyhow::ensure!(h.html().contains("data-pitches=\"1\""));
+        h.click("live-delegate").await?;
+        let final_html = h.html();
+        h.save(output,"live-delegated")?;
+        let saved = viewing::game(next)?;
+        let pitches = saved.player_pitchings.len();
+        anyhow::ensure!(pitches > 1 && final_html.contains(&format!("data-pitches=\"{pitches}\"")));
+        anyhow::ensure!(final_html.contains("id=\"live-next\"") && !final_html.contains("id=\"live-delegate\""));
+        anyhow::ensure!(live::next_game(team)?.is_none_or(|f| f.id != next));
+    }
     println!("Live game checks passed for game {game}");
     Ok(())
 }

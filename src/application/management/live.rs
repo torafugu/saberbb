@@ -81,6 +81,7 @@ pub enum Command {
     Pause,
     Advance(Mode),
     Replace(i64, i64),
+    Delegate,
     Discard,
 }
 
@@ -111,6 +112,7 @@ struct Session {
     initial_mode: Mode,
     started: bool,
     step_from: Option<usize>,
+    delegating: bool,
     discarded: bool,
     interval: Duration,
 }
@@ -118,6 +120,11 @@ struct Session {
 impl CountControl for Session {
     fn team_id(&self) -> u16 {
         self.team
+    }
+    fn delegated(&self) -> bool {
+        // A manual PH/PR may have a reserved defender. Keep that reservation
+        // until the next change of sides so the AI cannot use the player twice.
+        self.delegating && !self.bench.has_pending_covers()
     }
     fn before_count(&mut self, state: &mut GameState, game: &GameSchedule) -> Result<()> {
         let home = self.team == game.home_team.id;
@@ -127,6 +134,9 @@ impl CountControl for Session {
             &game.away_team
         };
         self.bench.prepare_defense(state, team, home)?;
+        if self.delegating {
+            return Ok(());
+        }
         let pitches = state.game_result.player_pitchings.len();
         let mut paused = if !self.started {
             self.started = true;
@@ -174,6 +184,10 @@ impl CountControl for Session {
                     if let Err(e) = self.bench.substitute(state, team, home, out, id) {
                         notice = Some(e.to_string());
                     }
+                }
+                Command::Delegate if paused => {
+                    self.delegating = true;
+                    return Ok(());
                 }
                 Command::Discard if paused => {
                     self.discarded = true;
@@ -230,6 +244,7 @@ pub fn play(
         started: false,
         initial_mode: mode,
         step_from: None,
+        delegating: false,
         discarded: false,
         interval,
     };

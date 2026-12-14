@@ -19,6 +19,7 @@ pub(in crate::adapters::gui) fn LiveGame(
     let mut current = use_signal(|| None::<Arc<Frame>>);
     let mut finished = use_signal(|| None::<&'static str>);
     let mut error = use_signal(|| None::<String>);
+    let mut delegating = use_signal(|| false);
     let mut waiting = use_signal(|| false);
     let mut confirm = use_signal(|| false);
     let mut outgoing = use_signal(|| None::<i64>);
@@ -32,12 +33,14 @@ pub(in crate::adapters::gui) fn LiveGame(
         None => return rsx! {p {class:"loading",{tr("試合予定を読み込み中…")}}},
     };
     let mut send = move |cmd| {
+        let delegate = matches!(cmd, Command::Delegate);
         if !waiting()
             && commands
                 .peek()
                 .as_ref()
                 .is_some_and(|tx| tx.send(cmd).is_ok())
         {
+            delegating.set(delegate);
             waiting.set(true);
             confirm.set(false);
             outgoing.set(None);
@@ -101,6 +104,7 @@ pub(in crate::adapters::gui) fn LiveGame(
                     finished.set(Some("試合進行に失敗しました。"));
                 }
             }
+            delegating.set(false);
             commands.set(None);
             waiting.set(false);
             active.set(false);
@@ -130,9 +134,12 @@ pub(in crate::adapters::gui) fn LiveGame(
                 } else {
                     button {id:format!("live-pause"),disabled:waiting() || !active() || paused,onclick:move |_|send(Command::Pause),{tr("停止")}}
                 }
-                if waiting() { span {id:"live-waiting",class:"muted",role:"status",{tr("処理中…")}} }
+                if waiting() { span {id:"live-waiting",class:"muted",role:"status",{tr(if delegating() {"監督に委任中…"} else {"処理中…"})}} }
                 else if paused {
                     button {id:format!("live-exit"),onclick:move |_|confirm.set(true),{tr("中断")}}
+                    button {id:format!("live-delegate"),disabled:confirm(),
+                        title:tr("監督に任せて試合終了まで進めます。"),
+                        onclick:move |_|send(Command::Delegate),{tr("委任")}}
                 }
                 else if active() {span {class:"muted",{tr("自動進行中（3秒間隔）")}}}
             }
@@ -143,7 +150,7 @@ pub(in crate::adapters::gui) fn LiveGame(
         }
         if let Some(message)=error() { ErrorPanel {message} }
         if let Some(f)=frame.as_deref() {
-            if active() && f.paused {
+            if active() && f.paused && !delegating() {
                 if confirm() {
                     section {class:"live-bar",role:"alert",
                         span {{tr("この試合の途中経過を破棄しますか？")}}
