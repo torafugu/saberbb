@@ -301,6 +301,12 @@ const PITCHING: &[Field] = &[
 
 const SCHEDULED: &[Field] = &[
     Field {
+        key: "outfield_turn_max_sec",
+        ja: "外野手の最大反転時間（秒、0〜1.2、0で無効）",
+        en: "Maximum outfield turn time (seconds, 0–1.2, 0 disables)",
+        kind: Number,
+    },
+    Field {
         key: "position_player_execution_fatigue",
         ja: "野手の疲労による能力低下",
         en: "Position-player execution fatigue",
@@ -543,6 +549,7 @@ mod tests {
     fn form_round_trips_every_setting_and_retains_integer_seed_precision() {
         let settings = SimulationConfig {
             batter_pitch_adaptation: PitchAdaptationMode::Familiarity,
+            outfield_turn_max_sec: 0.9,
             swing_timing_execution_compression_scale: Some(0.5),
             batting_eye_timing_compression_scale: Some(0.5),
             batting_timing_or_correction: true,

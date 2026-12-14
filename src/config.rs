@@ -177,6 +177,7 @@ pub struct SimulationConfig {
         deserialize_with = "ignore_retired_setting"
     )]
     pub ignored_collision_power_retention: (),
+    pub outfield_turn_max_sec: f64,
     pub bat_transfer_scale: f64,
     pub swing_execution: String,
     pub swing_timing_execution_compression_scale: Option<f64>,
@@ -228,6 +229,7 @@ impl Default for SimulationConfig {
             },
             attack_angle: BattingAttributeAdjustment::default(),
             ignored_collision_power_retention: (),
+            outfield_turn_max_sec: 0.6,
             bat_transfer_scale: 1.0,
             swing_execution: "mixture".into(),
             swing_timing_execution_compression_scale: Some(0.5),
@@ -388,6 +390,10 @@ impl SimulationConfig {
     pub(crate) fn validate(&self) -> anyhow::Result<()> {
         self.swing_execution_model()?;
         self.validate_collision_settings()?;
+        ensure!(
+            (0.0..=1.2).contains(&self.outfield_turn_max_sec),
+            "simulation.outfield_turn_max_sec must be between 0 and 1.2 seconds"
+        );
         self.batting_eye_timing_compression_scale()?;
         self.bat_control_correction_retentions()?;
         ensure!(
@@ -548,6 +554,9 @@ mod tests {
             "swing_speed_multiplier = -0.1",
             "swing_power = { multiplier = -0.1 }",
             "attack_angle = { offset = inf }",
+            "outfield_turn_max_sec = -0.1",
+            "outfield_turn_max_sec = 1.21",
+            "outfield_turn_max_sec = nan",
             "bat_transfer_scale = 0.0",
             "bat_transfer_scale = 1.01",
             "bat_transfer_scale = nan",

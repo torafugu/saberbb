@@ -337,7 +337,10 @@ impl ScheduledGameSimulation {
 
     fn with_scheduled_environment<T>(&self, simulate: impl FnOnce() -> T) -> T {
         with_scheduled_bat_transfer(self.settings.bat_transfer_scale, || {
-            with_scheduled_outfield_defense(|| self.edge_scale.with(simulate))
+            crate::domain::resolver::outfield_turn::with_peak(
+                self.settings.outfield_turn_max_sec,
+                || with_scheduled_outfield_defense(|| self.edge_scale.with(simulate)),
+            )
         })
     }
 
@@ -1343,6 +1346,41 @@ mod tests {
         assert!(opening_control.iter().any(|entry| entry.0 == 20));
         assert_ne!(run(trial.clone(), None), opening_control);
         assert_eq!(run(trial, Some(&control)), opening_control);
+    }
+
+    #[test]
+    fn scheduled_turn_setting_reaches_the_decision_clock_without_audit_side_effects() {
+        use crate::domain::shared::double_audit;
+        let game = schedule(1);
+        let repo = RecordingRepo::new(vec![game.clone()]);
+        let run = |peak| {
+            let simulation = ScheduledGameSimulation::new(SimulationConfig {
+                outfield_turn_max_sec: peak,
+                ..Default::default()
+            })
+            .unwrap();
+            let result = simulation
+                .simulate(
+                    &repo,
+                    game.clone(),
+                    Box::new(RealRng::from_seed(73)),
+                    Some(5000),
+                    false,
+                )
+                .unwrap();
+            serde_json::to_value(result).unwrap()
+        };
+        let (observed, rows) = double_audit::observe(|| run(0.6));
+        assert_eq!(observed, run(0.6));
+        assert!(rows.iter().any(|r| r.turn_sec > 0.0));
+        for r in rows {
+            assert!(r.turn_sec <= 0.600001);
+            let margin = r.field_sec + r.return_sec - r.runner_second_sec;
+            assert!((margin - r.decision_margin_sec).abs() < 1e-9);
+            assert_eq!(margin > 0., r.planned_base >= 2);
+        }
+        let (_, disabled) = double_audit::observe(|| run(0.0));
+        assert!(!disabled.is_empty() && disabled.iter().all(|r| r.turn_sec == 0.));
     }
 
     #[test]
