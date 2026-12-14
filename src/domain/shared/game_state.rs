@@ -2676,7 +2676,6 @@ impl GameState {
             return Ok(());
         }
 
-        let _forecast = crate::domain::resolver::second_decision::for_count(self.count_seq);
         let replay_rng = if field_play_result.primary_interception.is_error()
             || field_play_result.result().is_error()
         {
@@ -2686,6 +2685,13 @@ impl GameState {
         };
         let outs_before = self.inning_state.out;
         let extra_base_policy = self.offense_extra_base_policy();
+        let _forecast = crate::domain::resolver::second_decision::for_count(
+            self.count_seq,
+            extra_base_policy,
+            ctx.runners.batter_runner.map_or(ExtraBaseTendency::Balanced, |b| {
+                b.skills.extra_base_tendency
+            }),
+        );
         let (mut defense_play_result, mut ordinary_first, mut throws, running_plan) =
             Self::resolve_ball_in_play(
                 self.rng.as_mut(),

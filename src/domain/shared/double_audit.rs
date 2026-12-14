@@ -15,6 +15,8 @@ pub struct Decision {
     pub return_sec: f64,
     pub runner_second_sec: f64,
     pub decision_margin_sec: f64,
+    pub required_margin_sec: f64,
+    pub forecast_error_sec: f64,
     pub second_margin_sec: f64,
     pub initial_target: String,
     pub planned_base: u8,
@@ -59,7 +61,11 @@ pub(crate) fn record(
             return;
         };
         let pickup = ctx.fielded_ball.catch_position;
+        let (required_margin_sec, forecast_error_sec) =
+            crate::domain::resolver::second_decision::forecast();
         rows.push(Decision {
+            required_margin_sec,
+            forecast_error_sec,
             count_seq,
             distance_m: pickup.distance,
             angle_deg: pickup.angle,
@@ -73,7 +79,10 @@ pub(crate) fn record(
             initial_target: chosen.throw_target_base.as_ref().into(),
             planned_base: if normal.defense_time > third {
                 3
-            } else if crate::domain::resolver::second_decision::take_second(normal.defense_time, second) {
+            } else if crate::domain::resolver::second_decision::take_second(
+                normal.defense_time,
+                second,
+            ) {
                 2
             } else {
                 1

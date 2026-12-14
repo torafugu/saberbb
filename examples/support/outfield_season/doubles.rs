@@ -46,8 +46,11 @@ impl Group {
         ] {
             *mean += (value - *mean) / self.plays as f64;
         }
-        self.gained_second_only_on_other_clock +=
-            u64::from(d.decision_margin_sec > 0. && d.second_margin_sec <= 0.);
+        self.gained_second_only_on_other_clock += u64::from(
+            d.planned_base == 2
+                && d.decision_margin_sec + d.forecast_error_sec > d.required_margin_sec
+                && d.second_margin_sec + d.forecast_error_sec <= d.required_margin_sec,
+        );
         *self.margins.entry(band(d.decision_margin_sec)).or_default() += 1;
         *self.targets.entry(d.decision_target.clone()).or_default() += 1;
         if self.samples.len() < 5 {

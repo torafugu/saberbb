@@ -271,6 +271,15 @@ impl ScheduledGameSimulation {
         control: Option<&mut dyn CountControl>,
     ) -> Result<GameResult> {
         let settings = &self.settings;
+        // Match the comparison stream for seeded games. For unseeded games,
+        // sample a copy so the forecast never advances the gameplay RNG.
+        let forecast_seed = match settings.scheduled_game_seed {
+            Some(seed) => derived_seed(seed, schedule.id),
+            None => rng.fork().map_or(u64::from(schedule.id), |mut fork| {
+                (fork.random() * (1_u64 << 53) as f64) as u64
+            }),
+        };
+        let _forecast = crate::domain::resolver::second_decision::scheduled(forecast_seed);
         let mut lineup_source = schedule.clone();
         let speed = settings.swing_speed_adjustment();
         let roster = pregame.batting_timing_or_reference;
@@ -1349,6 +1358,48 @@ mod tests {
     }
 
     #[test]
+    fn scheduled_balanced_games_reproduce_candidate_a_and_apply_batter_policy() {
+        use crate::domain::resolver::second_decision::with_trial;
+        use crate::domain::shared::double_audit;
+        use crate::domain::strategy::baserunning_strategy::ExtraBaseTendency;
+        let game = schedule(1);
+        let repo = RecordingRepo::new(vec![game.clone()]);
+        let seed = derived_seed(7, game.id);
+        let simulation = ScheduledGameSimulation::new(SimulationConfig {
+            scheduled_game_seed: Some(7),
+            ..Default::default()
+        })
+        .unwrap();
+        let run = |schedule| {
+            let result = simulation
+                .simulate(
+                    &repo,
+                    schedule,
+                    Box::new(RealRng::from_seed(seed)),
+                    Some(5000),
+                    false,
+                )
+                .unwrap();
+            serde_json::to_value(result).unwrap()
+        };
+        let (scheduled, rows) = double_audit::observe(|| run(game.clone()));
+        assert!(rows.iter().any(|row| row.forecast_error_sec != 0.));
+        assert_eq!(scheduled, with_trial(seed, 0.4, 0.30, || run(game.clone())));
+        let mut cautious = game;
+        for team in [&mut cautious.away_team, &mut cautious.home_team] {
+            for player in &mut team.players {
+                player.offense_skills.running.extra_base_tendency = ExtraBaseTendency::Conservative;
+            }
+        }
+        let (_, rows) = double_audit::observe(|| run(cautious));
+        assert!(!rows.is_empty());
+        assert!(
+            rows.iter()
+                .all(|r| (r.required_margin_sec - 0.70).abs() < 1e-9)
+        );
+    }
+
+    #[test]
     fn scheduled_turn_setting_reaches_the_decision_clock_without_audit_side_effects() {
         use crate::domain::shared::double_audit;
         let game = schedule(1);
@@ -1377,7 +1428,13 @@ mod tests {
             assert!(r.turn_sec <= 0.600001);
             let margin = r.field_sec + r.return_sec - r.runner_second_sec;
             assert!((margin - r.decision_margin_sec).abs() < 1e-9);
-            assert_eq!(margin > 0., r.planned_base >= 2);
+            assert_eq!(r.required_margin_sec, 0.4);
+            if r.planned_base != 3 {
+                assert_eq!(
+                    margin + r.forecast_error_sec > r.required_margin_sec,
+                    r.planned_base == 2
+                );
+            }
         }
         let (_, disabled) = double_audit::observe(|| run(0.0));
         assert!(!disabled.is_empty() && disabled.iter().all(|r| r.turn_sec == 0.));
