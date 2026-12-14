@@ -54,7 +54,7 @@ fn motion(ball: &BattedBall, fielded: Option<f64>) -> Vec<[f64; 5]> {
         .collect()
 }
 
-pub(super) fn overlay(frame: &Frame, c: &GameCursor, runners: [bool; 3]) -> Element {
+pub(super) fn overlay(frame: &Frame, c: &GameCursor, runners: [bool; 3], latest: bool) -> Element {
     let Some(b) = c.current_batting_view() else {
         return rsx! {};
     };
@@ -64,15 +64,17 @@ pub(super) fn overlay(frame: &Frame, c: &GameCursor, runners: [bool; 3]) -> Elem
         .get(&u32::from(c.count_seq))
         .and_then(|p| p.appearance.as_ref());
     let swung = credit.and_then(|a| a.swung);
-    let cue = sound(b.result, swung);
+    let cue = if latest { sound(b.result, swung) } else { "" };
+    let play = format!("{}-{}", frame.game.id, c.count_seq);
+    if !b.result.completes_plate_appearance() {
+        // Keep pitch audio independent of the plate appearance banner.
+        return rsx! { span { hidden: true, "data-play":play, "data-cue":cue } };
+    }
     let rbi = credit.is_some_and(|a| a.rbi > 0);
     let hit = matches!(b.result, B::Single | B::Double | B::Triple | B::HomeRun);
     let pitch = c.current_pitching_view().ok();
-    let title = match (b.result, pitch.as_ref()) {
-        (B::Take, Some(p)) => {
-            pitch_sequence::pitch_result(b, p.ball.actual_location.x, p.ball.actual_location.y)
-        }
-        (B::Single, _) if b.fielder_position.is_some() => bilingual(
+    let title = match b.result {
+        B::Single if b.fielder_position.is_some() => bilingual(
             format!("{}安打", b.fielder_position.unwrap()),
             batting_box::result_text(b, false, None),
         ),
@@ -103,7 +105,7 @@ pub(super) fn overlay(frame: &Frame, c: &GameCursor, runners: [bool; 3]) -> Elem
             )
         },
     );
-    let samples = if frame.paused {
+    let samples = if !latest {
         Vec::new()
     } else {
         motion(&b.ball, b.time_to_field)
@@ -111,8 +113,8 @@ pub(super) fn overlay(frame: &Frame, c: &GameCursor, runners: [bool; 3]) -> Elem
     let data = serde_json::to_string(&samples).unwrap_or_default();
     rsx! {
         div { class:if hit {"live-result live-hit"} else {"live-result"},
-            "data-play":format!("{}-{}",frame.game.id,c.count_seq),
-            "data-cue":if frame.paused {""} else {cue},
+            "data-play":play,
+            "data-cue":cue,
             "data-rbi":if rbi {"yes"} else {"no"},
             "data-motion":data,
             strong {"{title}"} span {"{detail}"}

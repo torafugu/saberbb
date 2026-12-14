@@ -261,7 +261,7 @@ fn replay_body(
                 section {class:"replay-runners",
                     div { class: "replay-field-diagram",
                         if let Some(frame)=live {
-                            {presentation::overlay(frame, &c, runners)}
+                            {presentation::overlay(frame, &c, runners, current == max)}
                         }
                         ReplayField {game: game.clone(), runners, positions: count.fielding_positions.unwrap_or_default(),
                             ball_path: batting.map(|b| b.ball.replay_path(b.time_to_field)).unwrap_or_default()}

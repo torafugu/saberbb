@@ -1,5 +1,5 @@
 use super::*;
-use crate::application::management::live::{self, Command, Finish, Frame};
+use crate::application::management::live::{self, Advance, Command, Finish, Frame};
 use crate::domain::game_service::live::personnel::{OptionForSlot, Role};
 use crate::domain::shared::player::Position;
 use std::{sync::mpsc, time::Duration};
@@ -13,6 +13,7 @@ pub(in crate::adapters::gui) fn LiveGame(
     mut dirty: Signal<bool>,
 ) -> Element {
     let mut upcoming = use_resource(move || blocking(move || live::next_game(team)));
+    let mut manual = use_signal(|| false);
     let mut reviewing = use_signal(|| false);
     let mut commands = use_signal(|| None::<mpsc::Sender<Command>>);
     let mut current = use_signal(|| None::<Arc<Frame>>);
@@ -44,15 +45,20 @@ pub(in crate::adapters::gui) fn LiveGame(
         }
     };
     let frame = current();
+    let pitch_count = frame.as_ref().map_or(0, |f| f.game.player_pitchings.len());
     let paused = frame.as_ref().is_some_and(|f| f.paused);
     let title = format!(
         "{}  ·  {} vs {}  ·  {}",
         fixture.date, fixture.away, fixture.home, fixture.park
     );
-    let start = move |_| {
+    let mut start = move |mode| {
+        if waiting() {
+            return;
+        }
+        manual.set(mode == Advance::OnePitch);
         if active() {
             if paused {
-                send(Command::Resume);
+                send(Command::Advance(mode));
             }
             return;
         }
@@ -68,7 +74,7 @@ pub(in crate::adapters::gui) fn LiveGame(
         dirty.set(true);
         spawn(async move {
             let worker =
-                tokio::task::spawn_blocking(move || live::play(game, rx, updates, INTERVAL));
+                tokio::task::spawn_blocking(move || live::play(game, mode, rx, updates, INTERVAL));
             while let Some(frame) = frames.recv().await {
                 reviewing.set(false);
                 current.set(Some(Arc::new(frame)));
@@ -98,6 +104,7 @@ pub(in crate::adapters::gui) fn LiveGame(
             active.set(false);
         });
     };
+    let mut auto = start.clone();
     rsx! {
         div {class:"live-bar",
             strong {"{title}"}
@@ -110,8 +117,19 @@ pub(in crate::adapters::gui) fn LiveGame(
                     upcoming.restart();
                 }, {tr("試合予定を確認")}}
             } else {
-                button {id:format!("live-play"),class:"primary",disabled:waiting() || (active() && !paused),onclick:start,{tr("進行")}}
-                button {id:format!("live-pause"),disabled:waiting() || !active() || paused,onclick:move |_|send(Command::Pause),{tr("停止")}}
+                button {id:format!("live-play"),class:if !manual() {"primary"},aria_pressed:!manual(),
+                    disabled:waiting() || (active() && !paused),onclick:move |_|auto(Advance::Auto),{tr("自動進行")}}
+                button {id:format!("live-manual"),class:if manual() {"primary"},aria_pressed:manual(),
+                    disabled:waiting() || manual(),onclick:move |_| {
+                        manual.set(true);
+                        if active() && !paused {send(Command::Pause);}
+                    },{tr("手動進行")}}
+                if manual() {
+                    button {id:format!("live-step"),disabled:waiting() || (active() && !paused),
+                        onclick:move |_|start(Advance::OnePitch),{tr("進む")}}
+                } else {
+                    button {id:format!("live-pause"),disabled:waiting() || !active() || paused,onclick:move |_|send(Command::Pause),{tr("停止")}}
+                }
                 if waiting() { span {id:"live-waiting",class:"muted",role:"status",{tr("処理中…")}} }
                 else if paused {
                     button {id:format!("live-exit"),onclick:move |_|confirm.set(true),{tr("中断")}}
@@ -120,7 +138,7 @@ pub(in crate::adapters::gui) fn LiveGame(
             }
         }
         if !active() && finished().is_none() {
-            p {class:"muted",{tr("進行を押すと3秒ごとに1カウント進みます。停止中は担当チームの選手を交代できます。")}}
+            p {class:"muted",{tr("自動進行は3秒ごとに1カウント進みます。手動進行は「進む」で1球ずつ進みます。停止中は担当チームの選手を交代できます。")}}
             p {class:"muted",{tr("当日までの他の試合は自動で処理します。試合結果は終了時に保存されます。")}}
         }
         if let Some(message)=error() { ErrorPanel {message} }
@@ -138,9 +156,9 @@ pub(in crate::adapters::gui) fn LiveGame(
                     {substitutions(f,team,outgoing,incoming,waiting(),move |out,id|send(Command::Replace(out,id)))}
                 }
             }
-            div { id:format!("live-count"), "data-count":f.game.innings.iter().map(|i|i.counts.len()).sum::<usize>().to_string(),
+            div { id:format!("live-count"), "data-pitches":"{pitch_count}", "data-count":f.game.innings.iter().map(|i|i.counts.len()).sum::<usize>().to_string(),
                 if f.paused {
-                    Review { current, reviewing }
+                    Review { key:"{pitch_count}", current, reviewing }
                 } else {
                     {replay_body(SharedGame(f.game.clone()),viewing::final_game_cursor((*f.game).clone()),None,Some(Ok(&f.stats)),Some(f))}
                 }
