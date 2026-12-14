@@ -183,12 +183,12 @@ pub const SCHEDULED_OUTFIELD_PREP_REDUCTION_SEC: f64 = 0.10;
 #[derive(Clone, Copy, Default)]
 struct OutfieldSetup {
     depth_offset_m: Option<i8>,
-    prep_reduction_sec: f64,
+    prep_reduction_sec: Option<f64>,
 }
 
 thread_local! {
     static OUTFIELD_SETUP: std::cell::Cell<OutfieldSetup> =
-        const { std::cell::Cell::new(OutfieldSetup { depth_offset_m: None, prep_reduction_sec: 0.0 }) };
+        const { std::cell::Cell::new(OutfieldSetup { depth_offset_m: None, prep_reduction_sec: None }) };
     static TRIAL_DEEP_BATTERS: std::cell::RefCell<Option<Arc<BTreeSet<i64>>>> =
         const { std::cell::RefCell::new(None) };
     static TRIAL_MIDDLE_INFIELD_ANGLES: std::cell::Cell<[f64; 2]> =
@@ -210,7 +210,14 @@ fn with_outfield_setup<T>(setup: OutfieldSetup, run: impl FnOnce() -> T) -> T {
 pub(crate) fn with_scheduled_outfield_setup<T>(run: impl FnOnce() -> T) -> T {
     let mut setup = OUTFIELD_SETUP.get();
     setup.depth_offset_m.get_or_insert(SCHEDULED_OUTFIELD_DEPTH_OFFSET_M);
-    setup.prep_reduction_sec = SCHEDULED_OUTFIELD_PREP_REDUCTION_SEC;
+    setup.prep_reduction_sec.get_or_insert(SCHEDULED_OUTFIELD_PREP_REDUCTION_SEC);
+    with_outfield_setup(setup, run)
+}
+
+/// Suppress only the scheduled preparation bonus for a synchronous diagnostic.
+pub fn without_outfield_prep_reduction<T>(run: impl FnOnce() -> T) -> T {
+    let mut setup = OUTFIELD_SETUP.get();
+    setup.prep_reduction_sec = Some(0.0);
     with_outfield_setup(setup, run)
 }
 
@@ -743,7 +750,7 @@ impl GameState {
             track_position_player_workload: pregame.is_some(),
             entering_position_fatigue: None,
             outfield_depth_offset_m: outfield.depth_offset_m.unwrap_or_default(),
-            outfield_prep_reduction_sec: outfield.prep_reduction_sec,
+            outfield_prep_reduction_sec: outfield.prep_reduction_sec.unwrap_or_default(),
             outfield_deep_batters: TRIAL_DEEP_BATTERS.with_borrow(Clone::clone),
             center_field_angle_offset_deg: 0.0,
             center_field_depth_offset_m: 0,
@@ -4229,6 +4236,21 @@ mod tests {
             assert_eq!(replay.current_fielders(), expected);
         }
         assert_eq!(game_state().current_outfield_depth_offset_m(), 0);
+    }
+
+    #[test]
+    fn scheduled_prep_override_is_independent_of_depth_and_scoped() {
+        let standard = with_scheduled_outfield_setup(game_state);
+        for depth in [0, 3, 6] {
+            let trial = without_outfield_prep_reduction(|| {
+                with_outfield_depth_trial(depth, || with_scheduled_outfield_setup(game_state))
+            });
+            assert_eq!(trial.current_outfield_depth_offset_m(), depth);
+            assert_eq!(trial.outfield_prep_reduction_sec, 0.0);
+            let restored = with_scheduled_outfield_setup(game_state);
+            assert_eq!(restored.outfield_prep_reduction_sec, SCHEDULED_OUTFIELD_PREP_REDUCTION_SEC);
+            assert_eq!(restored.current_fielders(), standard.current_fielders());
+        }
     }
 
     #[test]

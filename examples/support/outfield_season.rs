@@ -1,5 +1,8 @@
 //! Same completed fixtures for every arm. Never write a simulated game back to its history.
 use super::*;
+
+#[path = "outfield_season/grid.rs"]
+mod grid;
 use saberbb::domain::{
     game_service::{ScheduledGameSimulation, with_scheduled_outfield_defense},
     resolver::fielding_resolver::with_outfield_air_direction_trial,
@@ -106,6 +109,10 @@ pub(super) fn compare(
         let mut config = settings.clone();
         config.scheduled_game_seed = Some(seed);
         let scheduled = ScheduledGameSimulation::new(config)?;
+        if args.outfield_season_grid {
+            reports.push(grid::run(games, repo, &scheduled, seed, args.max_pitches)?);
+            continue;
+        }
         let mut independent = Sample::default();
         let mut depth = Sample::default();
         let mut prep = Sample::default();
