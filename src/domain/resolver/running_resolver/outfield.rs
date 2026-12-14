@@ -276,7 +276,7 @@ mod tests {
         with_trial(7, 0.2, 0.30, || {
             let time = arrival - 0.05;
             for count in 1..=100 {
-                let _pitch = for_count(count);
+                let _pitch = for_count(count, ExtraBaseTendency::Balanced, ExtraBaseTendency::Balanced);
                 let results = resolve(time);
                 if results[0].ruling == Ruling::Out {
                     for result in results {

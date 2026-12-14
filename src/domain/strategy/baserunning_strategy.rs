@@ -139,7 +139,7 @@ impl ExtraBaseTendency {
         0.18 + self.margin_adjustment() + runner.margin_adjustment()
     }
 
-    fn margin_adjustment(self) -> f64 {
+    pub(crate) fn margin_adjustment(self) -> f64 {
         match self {
             Self::Conservative => 0.30,
             Self::Balanced => 0.0,

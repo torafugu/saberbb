@@ -230,8 +230,12 @@ pub(super) fn run(
             }
         }
         if mode == Mode::Second {
-            row["current"] =
-                json!(forecast == Forecast::default() && peak == settings.outfield_turn_max_sec);
+            row["current"] = json!(
+                forecast.margin == second_decision::REQUIRED_MARGIN_SEC
+                    && forecast.sigma == second_decision::FORECAST_SIGMA_SEC
+                    && peak == settings.outfield_turn_max_sec
+            );
+            row["apply_tendencies"] = json!(false);
             row["control"] = json!(forecast == Forecast::default());
             row["required_margin_sec"] = json!(forecast.margin);
             row["forecast_sigma_sec"] = json!(forecast.sigma);
