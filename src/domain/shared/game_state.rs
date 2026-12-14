@@ -2676,6 +2676,7 @@ impl GameState {
             return Ok(());
         }
 
+        let _forecast = crate::domain::resolver::second_decision::for_count(self.count_seq);
         let replay_rng = if field_play_result.primary_interception.is_error()
             || field_play_result.result().is_error()
         {

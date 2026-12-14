@@ -132,7 +132,7 @@ impl RunningPlan {
         let (batter_runner, runner_1st, runner_2nd) = if defence_time > batter_to_third_time {
             // Triple
             (Base::Third, Base::Home, Base::Home)
-        } else if defence_time > batter_to_second_time {
+        } else if super::second_decision::take_second(defence_time, batter_to_second_time) {
             // Double
             (Base::Second, Base::Home, Base::Home)
         } else {

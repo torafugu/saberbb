@@ -8,5 +8,6 @@ pub mod fielding_timing;
 pub mod outfield_turn;
 pub mod pitching_resolver;
 pub mod running_resolver;
+pub mod second_decision;
 pub(crate) mod secondary_advance;
 pub mod throw_target_rules;

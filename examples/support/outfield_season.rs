@@ -111,14 +111,20 @@ pub(super) fn compare(
         let mut config = settings.clone();
         config.scheduled_game_seed = Some(seed);
 
-        if args.outfield_season_grid || args.outfield_turn_sweep {
+        if args.outfield_season_grid || args.outfield_turn_sweep || args.second_decision_grid {
             reports.push(grid::run(
                 games,
                 repo,
                 &config,
                 seed,
                 args.max_pitches,
-                args.outfield_turn_sweep,
+                if args.second_decision_grid {
+                    grid::Mode::Second
+                } else if args.outfield_turn_sweep {
+                    grid::Mode::Turn
+                } else {
+                    grid::Mode::Defense
+                },
             )?);
             continue;
         }
