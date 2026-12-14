@@ -1,9 +1,10 @@
 use super::{bilingual, tr};
 use crate::domain::shared::{
+    ball::PitchedBall,
     game::{BattingResult, GameDetail},
     game_cursor::GameCursor,
     game_stats::PlayerGameBattingView,
-    player::RL,
+    player::{PlayerInfo, RL},
 };
 use dioxus::prelude::*;
 
@@ -47,11 +48,56 @@ pub(super) fn render(
         return None;
     }
 
+    let sequence = pitch_chart(cursor.count_seq, last.batting_side, &pitches);
+    let matchup = rsx! {
+        div {class:"replay-matchup",
+            match matchups {
+                Some(Ok(stats)) => matchup_cards(game, cursor.count_seq, Matchup {
+                    batter: &last.batter, side: last.batting_side, pitcher_id: last.pitcher_id, count_seq: last.count_seq,
+                }, stats, live),
+                Some(Err(error)) => rsx! {p {class:"error","{error}"}},
+                None => rsx! {p {class:"muted",{tr("試合詳細を読み込み中…")}}},
+            }
+        }
+    };
+    Some((sequence, matchup))
+}
+
+pub(super) fn opening(
+    frame: &crate::application::management::live::Frame,
+) -> Option<(Element, Element)> {
+    let batter = &frame
+        .game
+        .player_entries
+        .iter()
+        .find(|e| Some(e.player.id) == frame.batter)?
+        .player;
+    let side = Some(batter.batting_side);
+    let pitcher_id = frame.stats.plays.get(&0)?.pitcher?;
+    let players = Matchup {
+        batter,
+        side,
+        pitcher_id,
+        count_seq: 0,
+    };
+    Some((
+        pitch_chart(0, side, &[]),
+        rsx! {
+            div {class:"replay-matchup", {matchup_cards(&frame.game, 0, players, &frame.stats, true)}}
+        },
+    ))
+}
+
+fn pitch_chart(
+    seq: u16,
+    side: Option<RL>,
+    pitches: &[(&PlayerGameBattingView, &PitchedBall)],
+) -> Element {
     let mut left = -178.0_f64;
     let mut right = 178.0_f64;
     let mut top = -114.0_f64;
     let mut bottom = 114.0_f64;
-    for (_, p) in &pitches {
+    for (_, p) in pitches {
         let x = p.actual_location.x * 42.0;
         let y = -p.actual_location.y * 54.0;
         left = left.min(x - 12.0);
@@ -60,7 +106,7 @@ pub(super) fn render(
         bottom = bottom.max(y + 12.0);
     }
     let label = tr("投球コース（捕手視点）");
-    let sequence = rsx! {
+    rsx! {
         figure {class:"replay-zone",
         svg {class:"pitch-zone", view_box:"{left} {top} {right-left} {bottom-top}",role:"img","aria-label":"{label}",
             // Catcher's mask, chest protector, bent legs and mitt.
@@ -70,7 +116,7 @@ pub(super) fn render(
                 path {d:"M-11 24 H11 M-10 31 H10 M0 18 V39",fill:"none"}
                 ellipse {cx:"21",cy:"46",rx:"13",ry:"10"}
             }
-            if let Some(side) = last.batting_side {
+            if let Some(side) = side {
                 g {transform:if side == RL::Right {"scale(1 1)"} else {"scale(-1 1)"},fill:"#d4dfdb",stroke:"#a6b8b0",stroke_width:"3",stroke_linecap:"round",stroke_linejoin:"round",
                     path {d:"M-115 -41 L-147 -95",stroke_width:"6"}
                     circle {cx:"-117",cy:"-62",r:"12"}
@@ -85,7 +131,7 @@ pub(super) fn render(
             }
             for (i,(b,p)) in pitches.iter().enumerate() {
                 g {key:"{b.count_seq}",transform:"translate({p.actual_location.x*42.0} {-p.actual_location.y*54.0})",
-                    circle {r:"10",fill:if b.count_seq == cursor.count_seq {"#ae402d"} else {"#315e59"},stroke:"white",stroke_width:"1.5"}
+                    circle {r:"10",fill:if b.count_seq == seq {"#ae402d"} else {"#315e59"},stroke:"white",stroke_width:"1.5"}
                     text {y:"4",text_anchor:"middle",font_size:"12",font_weight:"bold",fill:"white","{i+1}"}
                 }
             }
@@ -98,17 +144,7 @@ pub(super) fn render(
                 tr {key:"{b.count_seq}",td {"{i+1}"} td {"{p.pitch_type}"} td {"{p.speed*3.6:.1} km/h"} td {{pitch_result(b,p.actual_location.x,p.actual_location.y)}}}
             }}
         }}}
-    };
-    let matchup = rsx! {
-        div {class:"replay-matchup",
-            match matchups {
-                Some(Ok(stats)) => matchup_cards(game, cursor.count_seq, last, stats, live),
-                Some(Err(error)) => rsx! {p {class:"error","{error}"}},
-                None => rsx! {p {class:"muted",{tr("試合詳細を読み込み中…")}}},
-            }
-        }
-    };
-    Some((sequence, matchup))
+    }
 }
 
 pub(super) fn pitch_result(b: &PlayerGameBattingView, x: f64, y: f64) -> String {
@@ -123,17 +159,24 @@ pub(super) fn pitch_result(b: &PlayerGameBattingView, x: f64, y: f64) -> String 
     }
 }
 
+struct Matchup<'a> {
+    batter: &'a PlayerInfo,
+    side: Option<RL>,
+    pitcher_id: i64,
+    count_seq: u16,
+}
+
 fn matchup_cards(
     game: &GameDetail,
     seq: u16,
-    batter: &PlayerGameBattingView,
+    players: Matchup<'_>,
     stats: &super::viewing::ReplayMatchups,
     live: bool,
 ) -> Element {
     let current = stats.plays.get(&u32::from(seq));
     let pitcher = current
         .and_then(|play| play.pitcher)
-        .unwrap_or(batter.pitcher_id);
+        .unwrap_or(players.pitcher_id);
     let name = game
         .player_entries
         .iter()
@@ -155,8 +198,10 @@ fn matchup_cards(
         if play.pitcher_id == pitcher {
             faced += 1;
         }
-        if play.batter.id == batter.batter.id
-            && let Some(credit) = stats.plays.get(&u32::from(play.count_seq))
+        if play.batter.id == players.batter.id
+            && let Some(credit) = stats
+                .plays
+                .get(&u32::from(play.count_seq))
                 .and_then(|record| record.appearance.as_ref())
         {
             let label = super::batting_box::result_text(play, credit.sacrifice_fly, credit.swung);
@@ -170,7 +215,7 @@ fn matchup_cards(
         .unwrap_or_else(|| "—".into());
     let batting_line = stats
         .plays
-        .get(&u32::from(batter.count_seq))
+        .get(&u32::from(players.count_seq))
         .map(|p| {
             let avg = if p.season_at_bats == 0 {
                 "—".into()
@@ -185,7 +230,7 @@ fn matchup_cards(
         Some(RL::Left) => bilingual("左投".into(), "LHP".into()),
         None => "—".into(),
     };
-    let bats = match batter.batting_side {
+    let bats = match players.side {
         Some(RL::Right) => bilingual("右打".into(), "Bats R".into()),
         Some(RL::Left) => bilingual("左打".into(), "Bats L".into()),
         None => "—".into(),
@@ -207,7 +252,7 @@ fn matchup_cards(
         section {class:"matchup-card",
             h3 {{bilingual("打者".into(),"Batter".into())}}
             div {
-                header {strong {"{batter.batter.full_name()}"} span {"{bats}"}}
+                header {strong {"{players.batter.full_name()}"} span {"{bats}"}}
                 p {class:"matchup-average",span {{bilingual("打率".into(),"AVG".into())}} " {batting_line}"}
                 p {class:"matchup-results",
                     if results.is_empty() {"—"}

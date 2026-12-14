@@ -898,7 +898,7 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
 
 /// Mutating check for an isolated database with rosters and a fresh schedule.
 pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
-    use crate::application::management::live::{self, Advance, Command, Finish};
+    use crate::application::management::live::{self, Command, Mode, Finish};
     use crate::repositories::{db::DbClient, game_mode};
     use std::time::Duration;
     let db = DbClient::new()?;
@@ -923,7 +923,20 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
     h.save(output,"live-schedule")?;
     anyhow::ensure!(h.html().contains("id=\"live-pause\"") && !h.html().contains("id=\"live-step\""));
     h.click("live-manual").await?;
-    anyhow::ensure!(!h.html().contains("id=\"live-count\"") && !h.html().contains("id=\"live-pause\""));
+    h.save(output,"live-opening")?;
+    let opening = h.html();
+    for marker in [
+        "data-count=\"0\"", "data-pitches=\"0\"", "id=\"live-step\"", "id=\"live-exit\"",
+        "class=\"replay-field-diagram\"", "class=\"pitch-zone\"", "class=\"replay-history\"",
+        "class=\"replay-lineup lineup-away\"", "class=\"replay-lineup lineup-home\"",
+        "class=\"live-matchup\"", "class=\"matchup-pitching\"", "class=\"matchup-average\"",
+        "BALL 0", "STRIKE 0", "OUT 0",
+    ] {
+        anyhow::ensure!(opening.contains(marker), "missing opening screen element {marker}");
+    }
+    for marker in ["id=\"live-pause\"", "id=\"replay-next\"", "data-play=", "class=\"live-result"] {
+        anyhow::ensure!(!opening.contains(marker), "unexpected opening element {marker}");
+    }
     h.click("live-step").await?;
     tokio::time::sleep(Duration::from_millis(3100)).await;
     h.settle().await;
@@ -986,7 +999,7 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
     let (tx,rx) = std::sync::mpsc::channel();
     let (updates,mut frames) = tokio::sync::mpsc::unbounded_channel();
     tx.send(Command::Pause)?;
-    let worker = tokio::task::spawn_blocking(move || live::play(fixture,Advance::Auto,rx,updates,Duration::from_millis(5)));
+    let worker = tokio::task::spawn_blocking(move || live::play(fixture,Mode::Auto,rx,updates,Duration::from_millis(5)));
     let mut replacements = HashMap::new();
     while let Some(frame) = frames.recv().await {
         if !frame.paused { continue; }
@@ -1009,7 +1022,7 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
             replacements.insert(pos,id);
             tx.send(Command::Replace(out,id))?;
         } else {
-            tx.send(Command::Advance(Advance::Auto))?;
+            tx.send(Command::Advance(Mode::Auto))?;
             if replacements.len()<4 {tx.send(Command::Pause)?;}
         }
     }

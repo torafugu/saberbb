@@ -72,14 +72,14 @@ pub fn next_game(team: u16) -> Result<Option<Fixture>> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Advance {
+pub enum Mode {
     Auto,
-    OnePitch,
+    Manual,
 }
 
 pub enum Command {
     Pause,
-    Advance(Advance),
+    Advance(Mode),
     Replace(i64, i64),
     Discard,
 }
@@ -108,6 +108,7 @@ struct Session {
     commands: Receiver<Command>,
     frames: UnboundedSender<Frame>,
     prior: Pregame,
+    initial_mode: Mode,
     started: bool,
     step_from: Option<usize>,
     discarded: bool,
@@ -126,17 +127,21 @@ impl CountControl for Session {
             &game.away_team
         };
         self.bench.prepare_defense(state, team, home)?;
-        // The first press delivers the opening pitch immediately.
-        if !self.started {
-            self.started = true;
-            return Ok(());
-        }
-        // Pickoffs and other non-pitch counts do not consume a manual step.
         let pitches = state.game_result.player_pitchings.len();
-        if self.step_from.is_some_and(|before| pitches == before) {
-            return Ok(());
-        }
-        let mut paused = self.step_from.take().is_some();
+        let mut paused = if !self.started {
+            self.started = true;
+            if self.initial_mode == Mode::Auto {
+                return Ok(());
+            }
+            // Publish the real starting lineups before releasing the first pitch.
+            true
+        } else {
+            // Pickoffs and other non-pitch counts do not consume a manual step.
+            if self.step_from.is_some_and(|before| pitches == before) {
+                return Ok(());
+            }
+            self.step_from.take().is_some()
+        };
         let mut notice = None;
         loop {
             let choices = if paused {
@@ -162,7 +167,7 @@ impl CountControl for Session {
             match command {
                 Command::Pause => paused = true,
                 Command::Advance(mode) if paused => {
-                    self.step_from = (mode == Advance::OnePitch).then_some(pitches);
+                    self.step_from = (mode == Mode::Manual).then_some(pitches);
                     return Ok(());
                 }
                 Command::Replace(out, id) if paused => {
@@ -182,7 +187,7 @@ impl CountControl for Session {
 
 pub fn play(
     fixture: Fixture,
-    mode: Advance,
+    mode: Mode,
     commands: Receiver<Command>,
     frames: UnboundedSender<Frame>,
     interval: Duration,
@@ -223,7 +228,8 @@ pub fn play(
         frames,
         prior: Pregame::load(&db, fixture.id)?,
         started: false,
-        step_from: (mode == Advance::OnePitch).then_some(0),
+        initial_mode: mode,
+        step_from: None,
         discarded: false,
         interval,
     };

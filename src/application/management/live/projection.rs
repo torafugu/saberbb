@@ -251,6 +251,23 @@ impl Pregame {
             .as_ref()
             .map(|b| b.id)
             .or_else(|| lineup.next_position_player().map(|p| p.id));
+        // Sequence zero is the opening cursor. No pitch or batting event is recorded.
+        if s.count_seq == 1 {
+            let pitcher = s.current_pitcher()?.id;
+            let (ab, hits) = batter
+                .and_then(|id| self.batting.get(&id).copied())
+                .unwrap_or_default();
+            stats.plays.insert(
+                0,
+                ReplayFigures {
+                    appearance: None,
+                    pitcher: Some(pitcher),
+                    era: self.era.get(&pitcher).copied(),
+                    season_at_bats: ab,
+                    season_hits: hits,
+                },
+            );
+        }
         // Keep post-play occupancy even on pitches without a running record.
         // Paused substitutions affect the next pitch, never the recorded past.
         self.bases.entry(s.count_seq - 1).or_insert_with(|| {
