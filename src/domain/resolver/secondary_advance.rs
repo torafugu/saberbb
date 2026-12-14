@@ -29,29 +29,74 @@ pub(crate) struct Attempt {
     pub throws: ThrowPlan,
 }
 
+pub(crate) mod pursuit;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Decision {
+    OtherTarget,
+    ThirdOccupied,
+    MissingThrowOrBatter,
+    OtherRunner,
+    AlreadyReceived,
+    InsufficientLead,
+    AttemptSafe,
+    AttemptOut,
+}
+
 pub(crate) fn try_third(
+    ctx: &PlayContext,
+    original: &DefensePlayResult,
+    advance: &RunnerAdvanceResult,
+    throws: ThrowPlan,
+    side: RL,
+    waiting_sec: f64,
+    policy: ExtraBaseTendency,
+) -> Result<Option<Attempt>, GameError> {
+    let (attempt, decision) = decide(ctx, original, advance, throws, side, policy, true)?;
+    if advance.batting_result == BattingResult::Double {
+        crate::domain::shared::outfield_advance_audit::observe_pursuit(|audit| {
+            audit.observe(
+                ctx,
+                original,
+                advance,
+                throws,
+                side,
+                policy,
+                waiting_sec,
+                decision,
+            );
+        });
+    }
+    Ok(attempt)
+}
+
+fn decide(
     ctx: &PlayContext,
     original: &DefensePlayResult,
     advance: &RunnerAdvanceResult,
     mut throws: ThrowPlan,
     side: RL,
     policy: ExtraBaseTendency,
-) -> Result<Option<Attempt>, GameError> {
+    live: bool,
+) -> Result<(Option<Attempt>, Decision), GameError> {
     if original.throw_target_base != Base::Second
         || original.play_type != PlayType::TouchPlay
         || advance.batting_result != BattingResult::Double
         || advance.ruling != Ruling::Safe
-        || advance.unsaved_runners.runner_3rd.is_some()
     {
-        return Ok(None);
+        return Ok((None, Decision::OtherTarget));
+    }
+    if advance.unsaved_runners.runner_3rd.is_some() {
+        return Ok((None, Decision::ThirdOccupied));
     }
     let (Some(first), Some(batter)) = (throws[0], ctx.runners.batter_runner) else {
-        return Ok(None);
+        return Ok((None, Decision::MissingThrowOrBatter));
     };
     if advance.unsaved_runners.runner_id_on(Base::Second) != Some(batter.id)
         || advance.target_runner.map(|r| r.id) != Some(batter.id)
     {
-        return Ok(None);
+        return Ok((None, Decision::OtherRunner));
     }
 
     let clock = DefenseTimeCalculator::default();
@@ -79,7 +124,7 @@ pub(crate) fn try_third(
     // the time the batter turns does not present this opportunity.
     let received = original.defense_time - TOUCH_PENALTY_TIME;
     if turn >= received {
-        return Ok(None);
+        return Ok((None, Decision::AlreadyReceived));
     }
     let arrival =
         ctx.runners.batter_runner_time_to(Base::Third, true, side)? + (turn - advance.runner_time);
@@ -89,7 +134,7 @@ pub(crate) fn try_third(
         + TOUCH_PENALTY_TIME;
     // The runner judges the observed return, without knowing the relay's response.
     if via_second - arrival < policy.required_margin(batter.skills.extra_base_tendency) {
-        return Ok(None);
+        return Ok((None, Decision::InsufficientLead));
     }
 
     let mut defense_time = via_second;
@@ -108,26 +153,36 @@ pub(crate) fn try_third(
         }
     }
     throws[index] = Some(ThrowLeg::new(last, third, &from, &bag));
-    tracing::debug!(target: "saberbb::secondary_advance",
+    if live {
+        tracing::debug!(target: "saberbb::secondary_advance",
         batter_id = batter.id, release, recognized, turn, received, via_second,
         relay_release = ?relay.map(|(p, t)| t + p.info.prep_time),
         redirected = last.position != second.position, arrival, defense_time,
         "batter attempts third");
-    Ok(Some(Attempt {
-        batter,
-        arrival,
-        defense: DefensePlayResult {
-            time_to_field: original.time_to_field,
-            throw_target_base: Base::Third,
-            play_type: PlayType::TouchPlay,
-            final_fielder_id: third.id,
-            final_fielder_position: third.position,
-            cutoff_fielder_id: Some(last.id),
-            cutoff_fielder_position: Some(last.position),
-            defense_time,
-        },
-        throws,
-    }))
+    }
+    let outcome = if defense_time >= arrival {
+        Decision::AttemptSafe
+    } else {
+        Decision::AttemptOut
+    };
+    Ok((
+        Some(Attempt {
+            batter,
+            arrival,
+            defense: DefensePlayResult {
+                time_to_field: original.time_to_field,
+                throw_target_base: Base::Third,
+                play_type: PlayType::TouchPlay,
+                final_fielder_id: third.id,
+                final_fielder_position: third.position,
+                cutoff_fielder_id: Some(last.id),
+                cutoff_fielder_position: Some(last.position),
+                defense_time,
+            },
+            throws,
+        }),
+        outcome,
+    ))
 }
 
 #[cfg(test)]
@@ -207,7 +262,7 @@ mod tests {
         if blocked {
             advance.unsaved_runners.runner_3rd = Some(active_runner(99));
         }
-        try_third(&ctx, &defense, &advance, throws, RL::Right, policy).unwrap()
+        try_third(&ctx, &defense, &advance, throws, RL::Right, 0., policy).unwrap()
     }
 
     fn resolve(a: &Attempt) -> RunnerAdvanceResult {
@@ -284,5 +339,41 @@ mod tests {
         assert!(play(6.5, false, 35., false, Balanced).is_none());
         assert!(play(6.5, false, 18., false, Aggressive).is_some());
         assert!(play(6.5, false, 18., false, Conservative).is_none());
+    }
+
+    #[test]
+    fn audit_observes_decisions_without_changing_attempts() {
+        use crate::domain::shared::outfield_advance_audit::OutfieldAdvanceAudit;
+        let mut audit = OutfieldAdvanceAudit::default();
+        audit.observe_game(|| {
+            let play_one =
+                |relay, arm, blocked| play(6.5, relay, arm, blocked, ExtraBaseTendency::Balanced);
+            assert!(play_one(false, 35., false).is_none());
+            assert!(play_one(false, 12., true).is_none());
+            assert_eq!(
+                resolve(&play_one(false, 12., false).unwrap()).ruling,
+                Ruling::Safe
+            );
+            assert_eq!(
+                resolve(&play_one(true, 12., false).unwrap()).ruling,
+                Ruling::Out
+            );
+        });
+        let report = serde_json::to_value(audit).unwrap();
+        let p = &report["pursuit"];
+        assert_eq!(p["provisional_doubles"], 4);
+        for reason in [
+            "attempt_safe",
+            "attempt_out",
+            "third_occupied",
+            "insufficient_lead",
+        ] {
+            assert_eq!(p["live"][reason], 1);
+        }
+        assert_eq!(p["replay_errors"], 0);
+        for peak in ["200ms", "400ms", "600ms"] {
+            let counts = p["by_peak_delay"][peak].as_object().unwrap();
+            assert_eq!(counts.values().map(|n| n.as_u64().unwrap()).sum::<u64>(), 4);
+        }
     }
 }

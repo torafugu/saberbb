@@ -1401,7 +1401,8 @@ impl GameState {
         };
         if outfield && !ctx.fielded_ball.is_fly_catch
             && let Some(attempt) = crate::domain::resolver::secondary_advance::try_third(
-                ctx, &defense, &advance, throws, batting_side, extra_base_policy,
+                ctx, &defense, &advance, throws, batting_side, catch_diagnostics.waiting_time_sec,
+                extra_base_policy,
             )?
         {
             let running = OutfieldRunningPlan::continue_to_third(

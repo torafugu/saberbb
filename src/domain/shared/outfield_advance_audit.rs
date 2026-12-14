@@ -491,10 +491,21 @@ pub struct OutfieldAdvanceAudit {
     deep_single_plays: Vec<DeepOutfieldPlay>,
     fixed_pickup_comparisons: Vec<FixedPickupComparison>,
     third_base_advance: ThirdBaseAdvanceAudit,
+    pursuit: crate::domain::resolver::secondary_advance::pursuit::Audit,
 }
 
 thread_local! {
     static ACTIVE: RefCell<Option<OutfieldAdvanceAudit>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn observe_pursuit(
+    observe: impl FnOnce(&mut crate::domain::resolver::secondary_advance::pursuit::Audit),
+) {
+    ACTIVE.with_borrow_mut(|active| {
+        if let Some(audit) = active {
+            observe(&mut audit.pursuit);
+        }
+    });
 }
 
 impl OutfieldAdvanceAudit {
