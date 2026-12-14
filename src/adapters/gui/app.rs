@@ -38,6 +38,8 @@ impl GameMode {
 
 #[component]
 pub fn App() -> Element {
+    #[cfg(any(feature = "desktop", feature = "gui-tests"))]
+    super::teams::window::provide_player_window();
     let language = use_signal(super::locale::Language::current);
     use_context_provider(|| language);
     let mut team = use_signal(|| None::<u16>);
