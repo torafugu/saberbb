@@ -1,5 +1,6 @@
 //! Factorial comparison on completed fixtures. Each arm reuses scheduled game logic.
 use super::*;
+use saberbb::domain::{resolver::second_decision, shared::stadium::Base};
 use saberbb::domain::{
     resolver::{fielding_resolver::PlayType, running_resolver::RunningEvent},
     shared::game_state::{SCHEDULED_OUTFIELD_PREP_REDUCTION_SEC, without_outfield_prep_reduction},
@@ -120,39 +121,90 @@ fn running_out(event: RunningEvent, play: PlayType) -> bool {
             && play == PlayType::TouchPlay)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Mode {
+    Defense,
+    Turn,
+    Second,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Forecast {
+    margin: f64,
+    sigma: f64,
+}
+
+fn forecasts() -> impl Iterator<Item = Forecast> {
+    std::iter::once(Forecast::default()).chain([0.2, 0.4, 0.6].into_iter().flat_map(|margin| {
+        [0., 0.15, 0.30]
+            .into_iter()
+            .map(move |sigma| Forecast { margin, sigma })
+    }))
+}
+
 pub(super) fn run(
     games: &[GameSchedule],
     repo: &SqlGameRepository,
     settings: &saberbb::config::SimulationConfig,
     seed: u64,
     budget: u32,
-    turn_sweep: bool,
+    mode: Mode,
 ) -> Result<Value> {
-    let trials: Vec<_> = if turn_sweep {
-        [0, 300, 600, 900, 1200].map(|ms| (CURRENT, ms)).to_vec()
-    } else {
-        arms().map(|arm| (arm, 0)).collect()
+    let trials: Vec<_> = match mode {
+        Mode::Turn => [0., 0.3, 0.6, 0.9, 1.2]
+            .map(|peak| (CURRENT, peak, Forecast::default()))
+            .to_vec(),
+        Mode::Defense => arms()
+            .map(|arm| (arm, settings.outfield_turn_max_sec, Forecast::default()))
+            .collect(),
+        Mode::Second => forecasts()
+            .map(|forecast| (CURRENT, 0.6, forecast))
+            .collect(),
     };
-    let simulate_arm = |(arm, peak_ms): (Arm, u16)| -> Result<Value> {
+    let simulate_arm = |(arm, peak, forecast): (Arm, f64, Forecast)| -> Result<Value> {
         let mut sample = Sample::default();
         let mut sf = 0;
         let mut config = settings.clone();
-        if turn_sweep {
-            config.outfield_turn_max_sec = f64::from(peak_ms) / 1000.;
-        }
-        let peak = config.outfield_turn_max_sec;
+        config.outfield_turn_max_sec = peak;
+        let mut outs_at_second = 0u64;
+        let mut batter_outs_at_second = 0u64;
         let scheduled = ScheduledGameSimulation::new(config)?;
         let mut runs = 0u64;
         let mut outs = 0u64;
         for game in games {
             sample.simulate(|| {
-                let rng = Box::new(RealRng::from_seed(derived_seed(seed, game.id)));
+                let game_seed = derived_seed(seed, game.id);
+                let rng = Box::new(RealRng::from_seed(game_seed));
                 let play = || scheduled.simulate(repo, game.clone(), rng, Some(budget), false);
-                let result = arm.apply(play).with_context(|| {
-                    format!("seed {seed}, game {}, {arm:?}, peak {peak}", game.id)
+                let result = if mode == Mode::Second {
+                    second_decision::with_trial(game_seed, forecast.margin, forecast.sigma, play)
+                } else {
+                    arm.apply(play)
+                }
+                .with_context(|| {
+                    format!(
+                        "seed {seed}, game {}, {arm:?}, peak {peak}, {forecast:?}",
+                        game.id
+                    )
                 })?;
                 sf += sacrifice_flies(&result);
-                if turn_sweep {
+                if mode == Mode::Second {
+                    for r in &result.player_runnings {
+                        if r.ruling == Ruling::Out
+                            && r.throw_target_base == Base::Second
+                            && running_out(r.event, r.play_type)
+                        {
+                            outs_at_second += 1;
+                            if result.player_battings.iter().any(|b| {
+                                b.count_seq == r.count_seq
+                                    && Some(b.batter_id) == r.target_runner_id
+                            }) {
+                                batter_outs_at_second += 1;
+                            }
+                        }
+                    }
+                }
+                if mode != Mode::Defense {
                     runs += u64::from(result.away_total_point) + u64::from(result.home_total_point);
                     outs += result
                         .player_runnings
@@ -164,18 +216,27 @@ pub(super) fn run(
             })?;
         }
         eprintln!(
-            "seed {seed}: {arm:?}, peak {peak}, {} triples",
+            "seed {seed}: {arm:?}, peak {peak}, {forecast:?}, {} triples",
             sample.counts.triple
         );
         let mut row = summary(arm, &sample, sf);
         row["max_turn_sec"] = json!(peak);
-        if turn_sweep {
+        if mode != Mode::Defense {
             row["current"] = json!(peak == settings.outfield_turn_max_sec);
             row["runs"] = json!(runs);
             row["baserunning_outs"] = json!(outs);
             if let Some(pursuit) = row["pursuit"].as_object_mut() {
                 pursuit.remove("by_peak_delay");
             }
+        }
+        if mode == Mode::Second {
+            row["current"] =
+                json!(forecast == Forecast::default() && peak == settings.outfield_turn_max_sec);
+            row["control"] = json!(forecast == Forecast::default());
+            row["required_margin_sec"] = json!(forecast.margin);
+            row["forecast_sigma_sec"] = json!(forecast.sigma);
+            row["outs_at_second"] = json!(outs_at_second);
+            row["batter_outs_at_second"] = json!(batter_outs_at_second);
         }
         Ok(row)
     };
@@ -203,7 +264,9 @@ pub(super) fn run(
             Ok(())
         })?;
     }
-    Ok(if turn_sweep {
+    Ok(if mode == Mode::Second {
+        json!({"seed":seed,"second_decision_grid":rows})
+    } else if mode == Mode::Turn {
         json!({"seed":seed,"turn_sweep":rows})
     } else {
         json!({"seed":seed,"grid":rows})
@@ -213,6 +276,27 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn second_grid_has_one_control_and_nine_distinct_trials() {
+        let args = ["check", "--season", "2026", "--second-decision-grid"];
+        assert!(Args::try_parse_from(args).unwrap().matched_outfield_games());
+        for other in [
+            "--outfield-season-grid",
+            "--outfield-turn-sweep",
+            "--double-diagnostics",
+        ] {
+            assert!(Args::try_parse_from(args.into_iter().chain([other])).is_err());
+        }
+        let all: Vec<_> = forecasts().collect();
+        assert_eq!(all.len(), 10);
+        assert_eq!(all[0], Forecast::default());
+        for (i, f) in all.iter().enumerate().skip(1) {
+            assert!(!all[..i].contains(f));
+            assert!([0.2, 0.4, 0.6].contains(&f.margin));
+            assert!([0., 0.15, 0.3].contains(&f.sigma));
+        }
+    }
 
     #[test]
     fn all_combinations_once_and_one_control() {

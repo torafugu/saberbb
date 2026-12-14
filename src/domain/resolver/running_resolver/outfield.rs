@@ -40,7 +40,12 @@ impl OutfieldRunningPlan {
         // Retain the existing batter-runner decision for hit value.
         for index in (1..=2).rev() {
             let arrival = runners.batter_runner_time_to(DESTINATIONS[index], true, batting_side)?;
-            if arrival < batter_clock {
+            let attempt = if index == 1 {
+                crate::domain::resolver::second_decision::take_second(batter_clock, arrival)
+            } else {
+                arrival < batter_clock
+            };
+            if attempt {
                 batter_base = index;
                 batter_arrival = arrival;
                 break;
@@ -230,6 +235,62 @@ mod tests {
             cutoff_fielder_position: None,
             defense_time,
         }
+    }
+
+    #[test]
+    fn forecast_changes_the_attempt_but_not_the_tag_clock() {
+        use crate::domain::resolver::second_decision::{for_count, with_trial};
+        let empty = RunnersOnBase {
+            batter_runner: Some(active_runner(1)),
+            ..Default::default()
+        };
+        let occupied = RunnersOnBase {
+            runner_3rd: Some(active_runner(2)),
+            ..empty.clone()
+        };
+        let arrival = empty
+            .batter_runner_time_to(Base::Second, true, RL::Right)
+            .unwrap();
+        let resolve = |time| {
+            let throw = throw_to(Base::Second, time, PlayType::TouchPlay);
+            let plan = OutfieldRunningPlan::new(
+                &occupied,
+                RL::Right,
+                0,
+                ExtraBaseTendency::Balanced,
+                time,
+                [time; 4],
+            )
+            .unwrap();
+            [
+                empty.after_outfield_hit(&throw, RL::Right).unwrap(),
+                plan.resolve(&throw),
+            ]
+        };
+        with_trial(7, 0.2, 0., || {
+            for result in resolve(arrival + 0.1) {
+                assert_eq!(result.batting_result, BattingResult::Single);
+                assert!(result.unsaved_runners.runner_1st.is_some());
+            }
+        });
+        with_trial(7, 0.2, 0.30, || {
+            let time = arrival - 0.05;
+            for count in 1..=100 {
+                let _pitch = for_count(count);
+                let results = resolve(time);
+                if results[0].ruling == Ruling::Out {
+                    for result in results {
+                        assert_eq!(result.ruling, Ruling::Out);
+                        assert_eq!(result.batting_result, BattingResult::Single);
+                        assert_eq!(result.runner_time, arrival);
+                        assert_eq!(result.defense_time, time);
+                        assert!(result.unsaved_runners.runner_2nd.is_none());
+                    }
+                    return;
+                }
+            }
+            panic!("expected an optimistic forecast");
+        });
     }
 
     #[test]

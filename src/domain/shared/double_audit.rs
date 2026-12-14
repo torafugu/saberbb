@@ -73,7 +73,7 @@ pub(crate) fn record(
             initial_target: chosen.throw_target_base.as_ref().into(),
             planned_base: if normal.defense_time > third {
                 3
-            } else if normal.defense_time > second {
+            } else if crate::domain::resolver::second_decision::take_second(normal.defense_time, second) {
                 2
             } else {
                 1
