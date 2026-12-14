@@ -915,7 +915,8 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(fixture.id == game);
     std::fs::create_dir_all(output)?;
     dioxus::html::set_event_converter(Box::new(SerializedHtmlEventConverter));
-    let mut h = Harness { dom: VirtualDom::new(super::App), ids: HashMap::new() };
+    let windows = super::teams::window::WindowCapture::default();
+    let mut h = Harness { dom: VirtualDom::new(super::App).with_root_context(windows.clone()), ids: HashMap::new() };
     let edits = h.dom.rebuild_to_vec();
     h.apply(edits);
     h.settle().await;
@@ -936,6 +937,29 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
     }
     for marker in ["id=\"live-pause\"", "id=\"replay-next\"", "data-play=", "class=\"live-result"] {
         anyhow::ensure!(!opening.contains(marker), "unexpected opening element {marker}");
+    }
+    // Dispatch actual lineup clicks into independent player windows on each side.
+    for side in ["away", "home"] {
+        let lineup = opening.split_once(&format!("replay-lineup lineup-{side}")).unwrap().1.split("</table>").next().unwrap();
+        let buttons = lineup.split("id=\"live-player-").skip(1).collect::<Vec<_>>();
+        anyhow::ensure!(buttons.len() >= 9, "missing {side} lineup links");
+        let button = if side == "away" { buttons[0] } else { buttons[buttons.len()-1] };
+        let (key, rest) = button.split_once('"').unwrap();
+        let name = rest.split_once('>').unwrap().1.split("</button>").next().unwrap();
+        h.click(&format!("live-player-{key}")).await?;
+        let dom = windows.0.borrow_mut().take().ok_or_else(||anyhow::anyhow!("no player window"))?;
+        let mut child = Harness {dom, ids: HashMap::new()};
+        let edits = child.dom.rebuild_to_vec();
+        child.apply(edits);
+        child.settle().await;
+        let profile = child.html();
+        anyhow::ensure!(profile.contains(&format!("<h2>{name}</h2>")) && !profile.contains("id=\"player-back\""), "wrong player window for {name}");
+        child.save(output, &format!("live-player-{side}"))?;
+        for tab in ["season", "career", "abilities"] {
+            child.click(&format!("player-tab-{tab}")).await?;
+            anyhow::ensure!(!child.html().contains("class=\"error\""), "player window failed on {tab}");
+        }
+        anyhow::ensure!(h.html().contains("data-pitches=\"0\""), "player window advanced the game");
     }
     h.click("live-step").await?;
     tokio::time::sleep(Duration::from_millis(3100)).await;
@@ -980,6 +1004,7 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
     h.input("live-in","change",&id).await?;
     h.save(output,"live-substitution")?;
     h.click("live-replace").await?;
+    anyhow::ensure!(h.html().contains(&format!("id=\"live-player-{team}-{id}\"")) && !h.html().contains(&format!("id=\"live-player-{team}-{out}\"")), "lineup link did not follow substitution");
     tokio::time::sleep(Duration::from_millis(3100)).await;
     h.settle().await;
     anyhow::ensure!(h.html().contains("data-count=\"2\""));

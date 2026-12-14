@@ -8,6 +8,7 @@ pub(super) fn render(
     count_seq: u16,
     batter: Option<i64>,
     home: bool,
+    live: bool,
 ) -> Element {
     let mut active: Vec<_> = entries
         .iter()
@@ -35,10 +36,32 @@ pub(super) fn render(
                     tr {key:"{entry.player.id}", class:if Some(entry.player.id)==batter {"at-bat"} else {""},
                         td {if entry.batting_order>0 {"{entry.batting_order}"} else {"—"}}
                         td {"{entry.position}"}
-                        td {"{entry.player.full_name()}"}
+                        td {{player_name(entry, live)}}
                     }
                 }}
             }
         }
     }
+}
+
+fn player_name(entry: &PlayerGameEntryView, live: bool) -> Element {
+    let name = entry.player.full_name();
+    #[cfg(any(feature = "desktop", feature = "gui-tests"))]
+    if live && super::super::teams::window::available() {
+        let team = entry.team_id;
+        let id = entry.player.id;
+        let title = bilingual(
+            format!("{name}の選手情報を別ウィンドウで開く"),
+            format!("Open {name} in a new window"),
+        );
+        let label = name.clone();
+        return rsx! {
+            button {
+                id: format!("live-player-{team}-{id}"), class: "roster-button", title: "{title}", aria_label: "{title}",
+                onclick: move |_| super::super::teams::window::open(team, id, &label),
+                "{name}"
+            }
+        };
+    }
+    rsx! {"{name}"}
 }

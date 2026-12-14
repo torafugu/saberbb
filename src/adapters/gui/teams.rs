@@ -2,6 +2,8 @@ mod abilities;
 mod calendar;
 use calendar::TeamSchedule;
 mod season;
+#[cfg(any(feature = "desktop", feature = "gui-tests"))]
+pub(super) mod window;
 use abilities::player_tables;
 use super::locale::{bilingual, tr};
 use super::{
@@ -172,7 +174,7 @@ enum DetailTab {
 
 #[component]
 fn TeamRoster(team: u16, refresh: u32) -> Element {
-    let mut detail = use_signal(|| DetailTab::Abilities);
+    let detail = use_signal(|| DetailTab::Abilities);
     let mut selected = use_signal(|| None::<i64>);
     let mut tab = use_signal(|| RosterTab::Pitchers);
     let tabs = [
@@ -189,34 +191,7 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
         && let Some(Ok((players, _, status))) = roster.read().as_ref()
         && let Some(player) = players.iter().find(|p| p.info.id == id)
     {
-        return rsx! {
-            div { class: "toolbar",
-                button { id: format!("player-back"), onclick: move |_| {
-                    detail.set(DetailTab::Abilities);
-                    selected.set(None);
-                }, {tr("戻る")} }
-                for (destination, key, label) in [
-                    (DetailTab::Abilities, "abilities", "選手の能力"),
-                    (DetailTab::Season, "season", "今シーズンの成績"),
-                    (DetailTab::Career, "career", "通算成績"),
-                ] {
-                    button {
-                        key: "{key}", id: "player-tab-{key}",
-                        class: if detail() == destination { "active" } else { "" },
-                        aria_pressed: detail() == destination,
-                        onclick: move |_| detail.set(destination),
-                        {tr(label)}
-                    }
-                }
-            }
-            {player_detail(player, status, detail() == DetailTab::Abilities)}
-            if detail() == DetailTab::Season {
-                season::Season {
-                    key: "{id}-{status.season}-{refresh}",
-                    id, year: status.season, pitcher: player.defense_skills.position == Position::P,
-                }
-            }
-        };
+        return player_view(player, status, refresh, detail, Some(selected));
     }
     rsx! {
         div { class: "tabs", role: "group", aria_label: tr("選手一覧"),
@@ -272,6 +247,46 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
                     }}}
                 }
             },
+        }
+    }
+}
+
+fn player_view(
+    player: &Player,
+    status: &viewing::RosterStatus,
+    refresh: u32,
+    mut detail: Signal<DetailTab>,
+    back: Option<Signal<Option<i64>>>,
+) -> Element {
+    let id = player.info.id;
+    rsx! {
+        div { class: "toolbar",
+            if let Some(mut selected) = back {
+                button { id: format!("player-back"), onclick: move |_| {
+                    detail.set(DetailTab::Abilities);
+                    selected.set(None);
+                }, {tr("戻る")} }
+            }
+            for (destination, key, label) in [
+                (DetailTab::Abilities, "abilities", "選手の能力"),
+                (DetailTab::Season, "season", "今シーズンの成績"),
+                (DetailTab::Career, "career", "通算成績"),
+            ] {
+                button {
+                    key: "{key}", id: "player-tab-{key}",
+                    class: if detail() == destination { "active" } else { "" },
+                    aria_pressed: detail() == destination,
+                    onclick: move |_| detail.set(destination),
+                    {tr(label)}
+                }
+            }
+        }
+        {player_detail(player, status, detail() == DetailTab::Abilities)}
+        if detail() == DetailTab::Season {
+            season::Season {
+                key: "{id}-{status.season}-{refresh}",
+                id, year: status.season, pitcher: player.defense_skills.position == Position::P,
+            }
         }
     }
 }

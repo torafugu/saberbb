@@ -309,8 +309,8 @@ fn replay_body(
                 }
                 {matchup}
             }
-            {lineup::render(&game.0.away_team, &game.0.player_entries, lineup_seq, active, false)}
-            {lineup::render(&game.0.home_team, &game.0.player_entries, lineup_seq, active, true)}
+            {lineup::render(&game.0.away_team, &game.0.player_entries, lineup_seq, active, false, live.is_some())}
+            {lineup::render(&game.0.home_team, &game.0.player_entries, lineup_seq, active, true, live.is_some())}
         } }
     }
 }
