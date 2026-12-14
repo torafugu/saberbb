@@ -1,7 +1,9 @@
 //! Factorial comparison on completed fixtures. Each arm reuses scheduled game logic.
 use super::*;
 use saberbb::domain::{
-    resolver::running_resolver::RunningEvent,
+    resolver::{
+        fielding_resolver::PlayType, outfield_turn::with_peak, running_resolver::RunningEvent,
+    },
     shared::game_state::{SCHEDULED_OUTFIELD_PREP_REDUCTION_SEC, without_outfield_prep_reduction},
 };
 
@@ -114,34 +116,74 @@ fn summary(arm: Arm, sample: &Sample, sf: u64) -> Value {
     v
 }
 
+fn running_out(event: RunningEvent, play: PlayType) -> bool {
+    matches!(event, RunningEvent::TagUp | RunningEvent::Retouch)
+        || (matches!(event, RunningEvent::GrounderPlay | RunningEvent::DoublePlay)
+            && play == PlayType::TouchPlay)
+}
+
 pub(super) fn run(
     games: &[GameSchedule],
     repo: &SqlGameRepository,
     scheduled: &ScheduledGameSimulation,
     seed: u64,
     budget: u32,
+    turn_sweep: bool,
 ) -> Result<Value> {
-    let simulate_arm = |arm: Arm| -> Result<Value> {
+    let trials: Vec<_> = if turn_sweep {
+        [0, 300, 600, 900, 1200].map(|ms| (CURRENT, ms)).to_vec()
+    } else {
+        arms().map(|arm| (arm, 0)).collect()
+    };
+    let simulate_arm = |(arm, peak_ms): (Arm, u16)| -> Result<Value> {
         let mut sample = Sample::default();
         let mut sf = 0;
+        let peak = f64::from(peak_ms) / 1000.;
+        let mut runs = 0u64;
+        let mut outs = 0u64;
         for game in games {
             sample.simulate(|| {
                 let rng = Box::new(RealRng::from_seed(derived_seed(seed, game.id)));
-                let result = arm
-                    .apply(|| scheduled.simulate(repo, game.clone(), rng, Some(budget), false))
-                    .with_context(|| format!("seed {seed}, game {}, {arm:?}", game.id))?;
+                let play = || scheduled.simulate(repo, game.clone(), rng, Some(budget), false);
+                let result = if peak_ms == 0 {
+                    arm.apply(play)
+                } else {
+                    with_peak(peak, play)
+                }
+                .with_context(|| format!("seed {seed}, game {}, {arm:?}, peak {peak}", game.id))?;
                 sf += sacrifice_flies(&result);
+                if turn_sweep {
+                    runs += u64::from(result.away_total_point) + u64::from(result.home_total_point);
+                    outs += result
+                        .player_runnings
+                        .iter()
+                        .filter(|r| r.ruling == Ruling::Out && running_out(r.event, r.play_type))
+                        .count() as u64;
+                }
                 Ok(result)
             })?;
         }
-        eprintln!("seed {seed}: {arm:?}, {} triples", sample.counts.triple);
-        Ok(summary(arm, &sample, sf))
+        eprintln!(
+            "seed {seed}: {arm:?}, peak {peak}, {} triples",
+            sample.counts.triple
+        );
+        let mut row = summary(arm, &sample, sf);
+        if turn_sweep {
+            row["current"] = json!(peak_ms == 0);
+            row["max_turn_sec"] = json!(peak);
+            row["runs"] = json!(runs);
+            row["baserunning_outs"] = json!(outs);
+            if let Some(pursuit) = row["pursuit"].as_object_mut() {
+                pursuit.remove("by_peak_delay");
+            }
+        }
+        Ok(row)
     };
     // Independent simulation overrides and audits are thread-local. Bound
     // concurrency below the read-only pool size and retain stable report order.
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(6));
     let mut rows = Vec::new();
-    for batch in arms().collect::<Vec<_>>().chunks(workers) {
+    for batch in trials.chunks(workers) {
         std::thread::scope(|scope| -> Result<()> {
             let mut handles = Vec::new();
             for &arm in batch {
@@ -161,7 +203,11 @@ pub(super) fn run(
             Ok(())
         })?;
     }
-    Ok(json!({"seed":seed,"grid":rows}))
+    Ok(if turn_sweep {
+        json!({"seed":seed,"turn_sweep":rows})
+    } else {
+        json!({"seed":seed,"grid":rows})
+    })
 }
 
 #[cfg(test)]
@@ -202,6 +248,19 @@ mod tests {
         assert_eq!(report["balls_in_play"], 5);
         assert_eq!(report["ba"], 4.0 / 6.0);
         assert_eq!(report["babip"], 3.0 / 5.0);
+    }
+
+    #[test]
+    fn turn_sweep_is_standalone_and_counts_advancement_outs() {
+        let base = ["check", "--season", "2026", "--outfield-turn-sweep"];
+        assert!(Args::try_parse_from(base).unwrap().matched_outfield_games());
+        for other in ["--outfield-season-grid", "--outfield-advance-diagnostics"] {
+            assert!(Args::try_parse_from(base.into_iter().chain([other])).is_err());
+        }
+        assert!(running_out(RunningEvent::GrounderPlay, PlayType::TouchPlay));
+        assert!(running_out(RunningEvent::Retouch, PlayType::RetouchPlay));
+        assert!(!running_out(RunningEvent::GrounderPlay, PlayType::ForcePlay));
+        assert!(!running_out(RunningEvent::BaseSteal, PlayType::TouchPlay));
     }
 
     #[test]
