@@ -45,6 +45,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::PathBuf};
 
+#[path = "support/outfield_season.rs"]
+mod outfield_season;
 #[path = "support/batter_ability_comparison.rs"]
 mod batter_ability_comparison;
 #[path = "support/joint_batting_ability.rs"]
@@ -136,7 +138,8 @@ mod vertical_contact_replay;
         "pitch_timing_noise_floor_comparison", "batted_ball_hit_conversion_batter_ids",
         "outfield_depth_comparison", "outfield_alignment_audit", "outfield_depth_policy_comparison",
         "infield_position_audit", "infield_position_comparison", "single_profile_batter_ids",
-        "scheduled_batting_balance_batter", "joint_batting_ability_batters", "candidate_filter_comparison"
+        "scheduled_batting_balance_batter", "joint_batting_ability_batters", "candidate_filter_comparison",
+        "outfield_season_comparison"
     ])
     .conflicts_with_all([
         "paired_bat_control", "paired_attack_angle", "paired_batting_eye_timing",
@@ -156,6 +159,12 @@ mod vertical_contact_replay;
         "infield_opportunity_diagnostics", "outfield_advance_diagnostics", "no_bounce_catch_diagnostics"
     ])))]
 struct Args {
+    /// Compare recorded results, diagnostic defaults and scheduled defense on completed regular games.
+    #[arg(long, conflicts_with_all = [
+        "player_form_batters", "paired_batter_abilities", "position_player_fatigue_batters",
+        "catcher_fatigue_recovery_comparison", "catcher_lineup_fatigue_comparison"
+    ])]
+    outfield_season_comparison: bool,
     /// Replay candidate direction and distance filters on the same scheduled batted balls.
     #[arg(long)]
     candidate_filter_comparison: bool,
@@ -1363,6 +1372,7 @@ fn schedules(
             .or(args.paired_bat_control_batter_id)
             .or(args.paired_attack_angle_batter_id),
         args.batting_balance_comparison
+            || args.outfield_season_comparison
             || args.pitch_call_audit
             || args.paired_bat_control_live
             || args.paired_batting_eye_timing
@@ -1384,8 +1394,8 @@ fn schedules(
             || args.outfield_air_direction_comparison,
         target_batters.first(),
         target_batters.get(1),
-        fatigue_comparison || catcher_comparison,
-        catcher_comparison,
+        fatigue_comparison || catcher_comparison || args.outfield_season_comparison,
+        catcher_comparison || args.outfield_season_comparison,
     ])?;
     let mut teams = BTreeMap::<u16, Team>::new();
     let mut games = Vec::new();
@@ -1569,6 +1579,11 @@ fn run(args: Args) -> Result<()> {
     let games = schedules(&conn, &repo, &args)?;
     let input_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&games)?));
     I18nManager::init("en-US");
+    if args.outfield_season_comparison {
+        let report = outfield_season::compare(&args, &games, &conn, &repo, &input_hash)?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
     if args.candidate_filter_comparison {
         return candidate_filters::run(&args, &games, &repo, &input_hash);
     }

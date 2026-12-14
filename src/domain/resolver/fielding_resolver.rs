@@ -291,11 +291,12 @@ pub(crate) fn plan_retouch_after_catch(
 pub(crate) fn plan_outfield_hit(
     ctx: &PlayContext,
     rng: &mut dyn RandomProvider,
-    origin: PolarPosition,
     batting_side: RL,
     outs_before: u8,
     policy: ExtraBaseTendency,
 ) -> Result<(DefensePlayResult, ThrowPlan, OutfieldRunningPlan), GameError> {
+    // All candidate clocks and the committed throw start at the same recovery.
+    let origin = ctx.fielded_ball.catch_position;
     let normal_target = judge_outfield_hit_throw_target(ctx, rng);
     let (normal, _) = outfield_hit_tagup_defense_play(ctx, &normal_target, &origin)?;
     let right = ctx.try_catch_fielder.position == Position::RF;
@@ -936,9 +937,14 @@ pub(crate) fn evaluate_defense_play_from(
     pre_fence_pickup: Option<PolarPosition>,
     recovery_position: Option<PolarPosition>,
 ) -> Result<(DefensePlayResult, ThrowPlan), GameError> {
-    let origin = recovery_position
-        .or(pre_fence_pickup)
-        .unwrap_or(ctx.fielded_ball.ball.final_position);
+    // The unfielded ball may continue rolling after the outfielder has it.
+    let origin = recovery_position.or(pre_fence_pickup).unwrap_or_else(|| {
+        if ctx.fielded_ball.fielded_by.is_outfielder() {
+            ctx.fielded_ball.catch_position
+        } else {
+            ctx.fielded_ball.ball.final_position
+        }
+    });
     if ctx.fielded_ball.ball.is_infield() && pre_fence_pickup.is_none() {
         let throw_target = judge_infield_grounder_throw_target(ctx, rng);
         infield_base_defense_play(ctx, &throw_target, &origin, 0.0)
@@ -2397,6 +2403,48 @@ mod tests {
             assert_near(touch.defense_time, ready + TOUCH_PENALTY_TIME);
             assert_near(force.defense_time, ready);
             assert!(throws[1].is_none());
+        }
+    }
+
+    #[test]
+    fn outfield_returns_ignore_motion_after_recovery() {
+        let team = identified_fielders();
+        let cf = team.iter().find(|p| p.position == Position::CF).unwrap();
+        let pickup = PolarPosition::new(120.9, -18.47);
+        for occupied in [false, true] {
+            let mut runners = runners_on_base(occupied.then_some(7.2), None, None);
+            runners.batter_runner.as_mut().unwrap().id = 11;
+            let resolve = |stop| {
+                let hit = ball(TrajectoryType::Fly, stop, -18., 5., 120., 35.);
+                let mut fielded = fielded_ball(hit, Position::CF, 5.85, false);
+                fielded.catch_position = pickup;
+                let ctx = PlayContext {
+                    runners: &runners,
+                    fielders: &team,
+                    try_catch_fielder: cf,
+                    fielded_ball: &fielded,
+                };
+                let (play, throws) = if occupied {
+                    let (play, throws, _) = plan_outfield_hit(
+                        &ctx,
+                        &mut *fixed_rng(),
+                        RL::Right,
+                        0,
+                        ExtraBaseTendency::Balanced,
+                    )
+                    .unwrap();
+                    (play, throws)
+                } else {
+                    evaluate_defense_play_from(&ctx, &mut *fixed_rng(), None, None).unwrap()
+                };
+                assert_eq!(throws[0].unwrap().from, pickup);
+                (
+                    play.throw_target_base,
+                    play.defense_time,
+                    throws[0].unwrap().distance_m,
+                )
+            };
+            assert_eq!(resolve(103.5), resolve(120.9));
         }
     }
 

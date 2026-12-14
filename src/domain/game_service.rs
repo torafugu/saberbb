@@ -337,9 +337,7 @@ impl ScheduledGameSimulation {
 
     fn with_scheduled_environment<T>(&self, simulate: impl FnOnce() -> T) -> T {
         with_scheduled_bat_transfer(self.settings.bat_transfer_scale, || {
-            with_scheduled_outfield_setup(|| {
-                with_scheduled_outfield_air_direction(|| self.edge_scale.with(simulate))
-            })
+            with_scheduled_outfield_defense(|| self.edge_scale.with(simulate))
         })
     }
 
@@ -491,6 +489,12 @@ impl<R: GameRoundRepository> GameService<R> {
 
         Ok(())
     }
+}
+
+/// Apply only the scheduled outfield depth, preparation and airborne search
+/// to an otherwise unchanged diagnostic simulation.
+pub fn with_scheduled_outfield_defense<T>(run: impl FnOnce() -> T) -> T {
+    with_scheduled_outfield_setup(|| with_scheduled_outfield_air_direction(run))
 }
 
 /// Play a single independent game for seeded diagnostics.
