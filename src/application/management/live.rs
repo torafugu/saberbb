@@ -86,7 +86,6 @@ pub enum Command {
 }
 
 pub struct Frame {
-    pregame_batting: Arc<std::collections::BTreeMap<i64, (u32, u32)>>,
     pub game: Arc<GameDetail>,
     pub stats: stat_cache::ReplayMatchups,
     pub paused: bool,
@@ -96,23 +95,6 @@ pub struct Frame {
     pub runners: [Option<PlayerInfo>; 3],
     pub notice: Option<String>,
     pub bases: std::collections::BTreeMap<u16, [Option<i64>; 3]>,
-}
-
-impl Frame {
-    /// Use the same cumulative scoring as the matchup card, including when
-    /// reviewing an earlier pitch. Substitutes may have no plays in this game.
-    pub fn season_average(&self, player: i64, through: u16) -> Option<f64> {
-        let (ab, hits) = self
-            .game
-            .player_battings
-            .iter()
-            .filter(|b| b.batter.id == player && b.count_seq <= through)
-            .max_by_key(|b| b.count_seq)
-            .and_then(|b| self.stats.plays.get(&u32::from(b.count_seq)))
-            .map(|p| (p.season_at_bats, p.season_hits))
-            .or_else(|| self.pregame_batting.get(&player).copied())?;
-        (ab > 0).then(|| f64::from(hits) / f64::from(ab))
-    }
 }
 
 pub enum Finish {
@@ -277,7 +259,6 @@ pub fn play(
     let game = Arc::new(viewing::game(fixture.id)?);
     let stats = viewing::replay_matchups(fixture.id)?;
     Ok(Finish::Played(Frame {
-        pregame_batting: session.prior.batting,
         game,
         stats,
         paused: false,
