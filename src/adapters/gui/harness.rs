@@ -898,7 +898,7 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
 
 /// Mutating check for an isolated database with rosters and a fresh schedule.
 pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
-    use crate::application::management::live::{self, Command, Finish};
+    use crate::application::management::live::{self, Advance, Command, Finish};
     use crate::repositories::{db::DbClient, game_mode};
     use std::time::Duration;
     let db = DbClient::new()?;
@@ -921,6 +921,27 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
     h.settle().await;
     h.click("nav-9").await?;
     h.save(output,"live-schedule")?;
+    anyhow::ensure!(h.html().contains("id=\"live-pause\"") && !h.html().contains("id=\"live-step\""));
+    h.click("live-manual").await?;
+    anyhow::ensure!(!h.html().contains("id=\"live-count\"") && !h.html().contains("id=\"live-pause\""));
+    h.click("live-step").await?;
+    tokio::time::sleep(Duration::from_millis(3100)).await;
+    h.settle().await;
+    anyhow::ensure!(h.html().contains("data-pitches=\"1\""), "manual play did not wait after pitch one");
+    h.click("live-step").await?;
+    h.save(output,"live-manual")?;
+    anyhow::ensure!(h.html().contains("data-pitches=\"2\"") && h.html().contains("id=\"replay-next\" disabled"), "manual cursor did not advance");
+    h.click("replay-prev").await?;
+    h.click("live-step").await?;
+    anyhow::ensure!(h.html().contains("data-pitches=\"3\"") && h.html().contains("id=\"live-out\""), "step from review failed");
+    h.click("live-play").await?;
+    anyhow::ensure!(!h.html().contains("id=\"live-step\"") && h.html().contains("id=\"live-pause\""));
+    h.click("live-manual").await?;
+    let stopped = h.html();
+    anyhow::ensure!(stopped.contains("id=\"live-step\"") && stopped.contains("id=\"live-exit\""));
+    h.click("live-exit").await?;
+    h.click("live-discard").await?;
+    h.click("live-next").await?;
     h.click("live-play").await?;
     h.save(output,"live-first")?;
     anyhow::ensure!(h.html().contains("data-count=\"1\"") && !h.html().contains("id=\"replay-next\""), "no first pitch");
@@ -965,7 +986,7 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
     let (tx,rx) = std::sync::mpsc::channel();
     let (updates,mut frames) = tokio::sync::mpsc::unbounded_channel();
     tx.send(Command::Pause)?;
-    let worker = tokio::task::spawn_blocking(move || live::play(fixture,rx,updates,Duration::from_millis(5)));
+    let worker = tokio::task::spawn_blocking(move || live::play(fixture,Advance::Auto,rx,updates,Duration::from_millis(5)));
     let mut replacements = HashMap::new();
     while let Some(frame) = frames.recv().await {
         if !frame.paused { continue; }
@@ -988,7 +1009,7 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
             replacements.insert(pos,id);
             tx.send(Command::Replace(out,id))?;
         } else {
-            tx.send(Command::Resume)?;
+            tx.send(Command::Advance(Advance::Auto))?;
             if replacements.len()<4 {tx.send(Command::Pause)?;}
         }
     }

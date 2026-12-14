@@ -2,7 +2,7 @@
 (() => {
   let audio;
   document.addEventListener("click", e => {
-    if (!e.target.closest("#live-play")) return;
+    if (!e.target.closest("#live-play, #live-step")) return;
     try {
       audio ??= new AudioContext();
       audio.resume().catch(() => {});
@@ -115,7 +115,7 @@
   function update() {
     const root = document.getElementById("live-count");
     if (!root) { last = undefined; return; }
-    const result = root.querySelector(".live-result");
+    const result = root.querySelector("[data-play][data-cue]");
     if (!result || !result.dataset.cue || result.dataset.play === last) return;
     last = result.dataset.play;
     const points = JSON.parse(result.dataset.motion || "[]");

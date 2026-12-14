@@ -71,9 +71,15 @@ pub fn next_game(team: u16) -> Result<Option<Fixture>> {
         .optional()?)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Advance {
+    Auto,
+    OnePitch,
+}
+
 pub enum Command {
     Pause,
-    Resume,
+    Advance(Advance),
     Replace(i64, i64),
     Discard,
 }
@@ -103,6 +109,7 @@ struct Session {
     frames: UnboundedSender<Frame>,
     prior: Pregame,
     started: bool,
+    step_from: Option<usize>,
     discarded: bool,
     interval: Duration,
 }
@@ -124,7 +131,12 @@ impl CountControl for Session {
             self.started = true;
             return Ok(());
         }
-        let mut paused = false;
+        // Pickoffs and other non-pitch counts do not consume a manual step.
+        let pitches = state.game_result.player_pitchings.len();
+        if self.step_from.is_some_and(|before| pitches == before) {
+            return Ok(());
+        }
+        let mut paused = self.step_from.take().is_some();
         let mut notice = None;
         loop {
             let choices = if paused {
@@ -149,7 +161,10 @@ impl CountControl for Session {
             };
             match command {
                 Command::Pause => paused = true,
-                Command::Resume if paused => return Ok(()),
+                Command::Advance(mode) if paused => {
+                    self.step_from = (mode == Advance::OnePitch).then_some(pitches);
+                    return Ok(());
+                }
                 Command::Replace(out, id) if paused => {
                     if let Err(e) = self.bench.substitute(state, team, home, out, id) {
                         notice = Some(e.to_string());
@@ -167,6 +182,7 @@ impl CountControl for Session {
 
 pub fn play(
     fixture: Fixture,
+    mode: Advance,
     commands: Receiver<Command>,
     frames: UnboundedSender<Frame>,
     interval: Duration,
@@ -207,6 +223,7 @@ pub fn play(
         frames,
         prior: Pregame::load(&db, fixture.id)?,
         started: false,
+        step_from: (mode == Advance::OnePitch).then_some(0),
         discarded: false,
         interval,
     };
