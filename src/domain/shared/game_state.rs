@@ -1380,13 +1380,9 @@ impl GameState {
             .then_some(ctx.fielded_ball.catch_position);
         let outfield = ctx.fielded_ball.fielded_by.is_outfielder();
         let (defense, advance, throws, plan) = if outfield && ctx.runners.base_mask() != 0 {
-            let origin = recovery_position
-                .or(pickup_position)
-                .unwrap_or(ctx.fielded_ball.ball.final_position);
             let (defense, throws, running) = plan_outfield_hit(
                 ctx,
                 rng,
-                origin,
                 batting_side,
                 outs_before,
                 extra_base_policy,

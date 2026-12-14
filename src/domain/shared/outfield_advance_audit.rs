@@ -509,6 +509,11 @@ pub(crate) fn observe_pursuit(
 }
 
 impl OutfieldAdvanceAudit {
+    /// Only the aggregates, without serializing individual recovery records.
+    pub fn pursuit_summary(&self) -> impl Serialize + '_ {
+        &self.pursuit
+    }
+
     pub fn observe_game<T>(&mut self, run: impl FnOnce() -> T) -> T {
         struct Restore<'a> {
             previous: Option<OutfieldAdvanceAudit>,
