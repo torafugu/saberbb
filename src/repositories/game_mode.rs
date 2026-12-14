@@ -15,7 +15,7 @@ pub(crate) fn save(team: Option<u16>) -> Result<()> {
     write(&mut conn, team)
 }
 
-fn read(conn: &Connection) -> Result<Option<u16>> {
+pub(super) fn read(conn: &Connection) -> Result<Option<u16>> {
     // Older databases need no setup or writes until the first mode change.
     if !conn.table_exists(None, "user_game_mode")? {
         return Ok(None);

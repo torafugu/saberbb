@@ -353,3 +353,4 @@ td .table-cell-action { border: 0; background: transparent; }
 .player-window {padding:20px}
 .replay-lineup .roster-button {white-space:normal;overflow-wrap:anywhere;max-width:100%}
 .replay-lineup .roster-button:is(:hover,:focus-visible) {text-decoration:underline}
+.roster-move:disabled { background:#e3e7e6; color:#67716e; border-color:#d4dad8; opacity:1; cursor:not-allowed; }

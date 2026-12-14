@@ -569,6 +569,11 @@ impl GameScheduleReader for SqlGameRepository {
             game_schedule.away_team.players = self.load_team_players(game_schedule.away_team.id)?;
             game_schedule.home_team.players = self.load_team_players(game_schedule.home_team.id)?;
             let conn=self.db_client.get_conn().map_err(|e|AppError::Internal(e.into()))?;
+            for team in [&mut game_schedule.away_team, &mut game_schedule.home_team] {
+                let active = super::registration::active_ids(&conn, team.id, &team.players)
+                    .map_err(AppError::Internal)?;
+                team.players.retain(|p| active.contains(&p.info.id));
+            }
             game_schedule.away_team.manager=crate::repositories::batting_personnel_repository::load_team_manager(&conn,game_schedule.away_team.id).map_err(AppError::Internal)?;
             game_schedule.home_team.manager=crate::repositories::batting_personnel_repository::load_team_manager(&conn,game_schedule.home_team.id).map_err(AppError::Internal)?;
         }

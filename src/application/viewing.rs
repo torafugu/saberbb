@@ -600,3 +600,9 @@ pub(crate) fn replay_matchups(game: u32) -> Result<ReplayMatchups> {
     let conn = db.get_conn()?;
     stat_cache::load_replay_matchups(&conn, game)
 }
+
+#[cfg(feature = "gui")]
+pub(crate) fn registration(team: u16, players: &[Player]) -> Result<crate::repositories::registration::moves::Board> {
+    let conn = SqlDb::new()?.get_conn()?;
+    crate::repositories::registration::moves::board(&conn, team, players)
+}

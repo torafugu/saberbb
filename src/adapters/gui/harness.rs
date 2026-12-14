@@ -920,6 +920,28 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
     let edits = h.dom.rebuild_to_vec();
     h.apply(edits);
     h.settle().await;
+    h.click("nav-5").await?;
+    h.input("team-filter", "change", &team.to_string()).await?;
+    h.click("team-tab-roster").await?;
+    let players = viewing::players(team)?;
+    let board = viewing::registration(team, &players)?;
+    let pitcher = |active: bool| players.iter().find(|p| p.defense_skills.position == Position::P
+        && board.active.contains(&p.info.id) == active).map(|p| p.info.id);
+    if let (Some(out), Some(incoming)) = (pitcher(true), pitcher(false)) {
+        let disabled = |html: &str, id: i64| {
+            html.split_once(&format!("id=\"roster-move-{id}\""))
+                .is_some_and(|(_, attrs)| attrs.split('>').next().unwrap().contains("disabled"))
+        };
+        anyhow::ensure!(disabled(&h.html(), incoming));
+        h.click(&format!("roster-move-{out}")).await?;
+        h.save(output, "live-registration")?;
+        anyhow::ensure!(disabled(&h.html(), out) && !disabled(&h.html(), incoming));
+        anyhow::ensure!(h.html().contains(&(board.date + chrono::Days::new(10)).to_string()));
+        h.click(&format!("roster-move-{incoming}")).await?;
+        let updated = viewing::registration(team, &players)?;
+        anyhow::ensure!(updated.active.contains(&incoming) && !updated.active.contains(&out));
+    }
+    let registered = viewing::registration(team, &players)?.active;
     h.click("nav-9").await?;
     h.save(output,"live-schedule")?;
     anyhow::ensure!(h.html().contains("id=\"live-pause\"") && !h.html().contains("id=\"live-step\""));
@@ -1073,6 +1095,8 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
         }
     }
     let Finish::Played(last) = worker.await?? else {anyhow::bail!("game not saved")};
+    anyhow::ensure!(last.game.player_entries.iter().filter(|e| e.team_id == team)
+        .all(|e| registered.contains(&e.player.id)), "unregistered player appeared in a game");
     anyhow::ensure!(last.game.player_pitchings.iter().any(|p|Some(&p.pitcher_id)==replacements.get(&Position::P)));
     for (pos,id) in &replacements {
         anyhow::ensure!(last.game.player_entries.iter().any(|e|e.player.id==*id && e.position==*pos));
