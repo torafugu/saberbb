@@ -1,0 +1,332 @@
+//! First-team decisions for one scheduled game. The caller commits the plan with the result.
+use super::{LIMIT, Player, Position, QUOTAS, ability, group};
+use crate::domain::{
+    game_service::bench,
+    shared::{
+        coverage::{Roles, cover},
+        injury::InjuryHistory,
+        team::Team,
+    },
+    strategy::pitcher_evaluation::rotation_score,
+};
+use crate::repositories::game_repository::ReplayPregame;
+use chrono::NaiveDate;
+use std::collections::HashSet;
+
+#[derive(Default)]
+pub struct Registration {
+    pub(crate) team: u16,
+    pub(crate) active: HashSet<i64>,
+    pub(crate) locked: HashSet<i64>,
+    pub(crate) recent: HashSet<i64>,
+    pub(crate) resting: bool,
+    pub(crate) moves: Vec<(i64, bool, &'static str)>,
+}
+
+struct Candidate {
+    id: i64,
+    roles: Roles,
+    group: usize,
+    unavailable: i64,
+    fatigue: f64,
+    score: f64,
+    slump: bool,
+}
+
+impl Candidate {
+    fn new(p: &Player, date: NaiveDate, injuries: &InjuryHistory, history: &ReplayPregame) -> Self {
+        let id = p.info.id;
+        let unavailable = injuries
+            .get(&id)
+            .into_iter()
+            .flat_map(|h| h.active.values())
+            .map(|i| (i.playable_on() - date).num_days())
+            .max()
+            .unwrap_or(0)
+            .max(0);
+        let fatigue = bench::fatigue(p, history);
+        let rating = ability(p);
+        let (score, slump) = if p.defense_skills.position == Position::P {
+            let stats = &history.pitching_stats;
+            let value = rotation_score(rating, id, stats);
+            let struggling = stats.pitchers.get(&id).is_some_and(|line| {
+                line.outs >= 54
+                    && line.runs as f64 * 27. >= 6.5 * line.outs as f64
+                    && value < rating - 0.05
+            });
+            (value, struggling)
+        } else {
+            // Recent OPS is already regressed toward .700 over 30 opportunities.
+            let form = history.batting_form.get(&id).copied().unwrap_or_default();
+            (rating + 0.55 * form, form <= -0.16)
+        };
+        Self {
+            id,
+            roles: Roles::new(p),
+            group: group(p.defense_skills.position),
+            unavailable,
+            fatigue,
+            score: score - 0.12 * fatigue,
+            slump,
+        }
+    }
+}
+
+fn filled(active: &[&Candidate], remove: Option<i64>, add: Option<&Candidate>) -> usize {
+    let roles: Vec<_> = active
+        .iter()
+        .copied()
+        .filter(|p| Some(p.id) != remove)
+        .chain(add)
+        .filter(|p| p.unavailable == 0)
+        .map(|p| p.roles)
+        .collect();
+    cover(&roles).into_iter().flatten().count()
+}
+
+impl Registration {
+    pub(crate) fn review(
+        &mut self,
+        team: &Team,
+        date: NaiveDate,
+        injuries: &InjuryHistory,
+        history: &ReplayPregame,
+    ) {
+        if self.active.len() == team.players.len() {
+            return;
+        }
+        let mut players: Vec<_> = team
+            .players
+            .iter()
+            .filter(|p| !self.locked.contains(&p.info.id))
+            .map(|p| Candidate::new(p, date, injuries, history))
+            .collect();
+        players.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.id.cmp(&b.id)));
+        let (mut active, mut farm): (Vec<_>, Vec<_>) =
+            players.iter().partition(|p| self.active.contains(&p.id));
+        farm.retain(|p| p.unavailable == 0);
+        while !farm.is_empty() {
+            let coverage = filled(&active, None, None);
+            let mut counts = [0; 4];
+            for p in &active {
+                counts[p.group] += 1;
+            }
+            let mut swap = None;
+            // Repair missing roles first, even if this means crossing primary groups.
+            if coverage < Position::ALL.len() {
+                for &new in &farm {
+                    if filled(&active, None, Some(new)) <= coverage {
+                        continue;
+                    }
+                    if active.len() < LIMIT {
+                        swap = Some((None, new, "coverage"));
+                        break;
+                    }
+                    let out = active
+                        .iter()
+                        .rev()
+                        .copied()
+                        .filter(|p| self.active.contains(&p.id))
+                        .filter(|p| filled(&active, Some(p.id), Some(new)) > coverage)
+                        .min_by_key(|p| {
+                            (
+                                p.unavailable == 0,
+                                p.group != new.group,
+                                counts[p.group] <= QUOTAS[p.group],
+                            )
+                        });
+                    if let Some(out) = out {
+                        swap = Some((Some(out), new, "coverage"));
+                        break;
+                    }
+                }
+            }
+            if swap.is_none() && active.len() < LIMIT {
+                let new = farm
+                    .iter()
+                    .copied()
+                    .min_by_key(|p| counts[p.group] * 100 / QUOTAS[p.group])
+                    .unwrap();
+                swap = Some((None, new, "vacancy"));
+            }
+            // Keep a short-term injury on the roster if coverage is intact.
+            if swap.is_none() {
+                for &out in active
+                    .iter()
+                    .rev()
+                    .filter(|p| p.unavailable >= 10 && self.active.contains(&p.id))
+                {
+                    if let Some(&new) = farm.iter().find(|p| p.group == out.group) {
+                        swap = Some((Some(out), new, "injury"));
+                        break;
+                    }
+                }
+            }
+            // At most one elective swap per team per week. Never trade an ordinary
+            // starter's recovery day for a ten-day registration lock.
+            if swap.is_none()
+                && self.moves.is_empty()
+                && !self.resting
+                && coverage == Position::ALL.len()
+            {
+                for &out in active.iter().rev() {
+                    if out.unavailable != 0 || self.recent.contains(&out.id) {
+                        continue;
+                    }
+                    let tired = out.fatigue >= if out.group == 0 { 0.95 } else { 1.1 };
+                    if !tired && !out.slump {
+                        continue;
+                    }
+                    if let Some(&new) = farm.iter().find(|p| {
+                        p.group == out.group
+                            && p.fatigue < 0.35
+                            && !p.slump
+                            && p.score >= out.score + if tired { 0.0 } else { 0.03 }
+                            && filled(&active, Some(out.id), Some(p)) == coverage
+                    }) {
+                        swap = Some((
+                            Some(out),
+                            new,
+                            if tired { "fatigue" } else { "performance" },
+                        ));
+                        break;
+                    }
+                }
+            }
+            let Some((out, new, reason)) = swap else {
+                break;
+            };
+            if let Some(out) = out {
+                active.retain(|p| p.id != out.id);
+                self.moves.push((out.id, false, reason));
+            }
+            active.push(new);
+            farm.retain(|p| p.id != new.id);
+            self.moves.push((new.id, true, reason));
+        }
+        self.active = active.iter().map(|p| p.id).collect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{
+        shared::{
+            injury::{InjuryRegion, InjurySeverity, PlayerInjury},
+            player::FielderType,
+            stats::SeasonPitchingLine,
+        },
+        test_support::{fielder_info, player, team, test_date},
+    };
+    use chrono::Days;
+
+    fn roster(extra: Position) -> (Team, Registration) {
+        let mut team = team(1, "Test", 1);
+        team.players
+            .extend((11..=31).map(|id| player(id, Position::LF, None)));
+        team.players.push(player(32, extra, None));
+        (
+            team,
+            Registration {
+                team: 1,
+                active: (1..=31).collect(),
+                ..Default::default()
+            },
+        )
+    }
+
+    fn injury(id: i64, days: u64) -> InjuryHistory {
+        let mut injuries = InjuryHistory::new();
+        injuries.entry(id).or_default().record(
+            PlayerInjury {
+                player_id: id,
+                region: InjuryRegion::Elbow,
+                severity: InjurySeverity::Severe,
+                injured_on: test_date(),
+                eligible_on: test_date() + Days::new(days),
+            },
+            test_date(),
+        );
+        injuries
+    }
+
+    #[test]
+    fn injury_requires_a_healthy_unlocked_reserve_and_respects_short_absences() {
+        for days in [5, 30] {
+            let (team, mut state) = roster(Position::CF);
+            let injuries = injury(11, days);
+            state.locked.insert(32);
+            state.review(&team, test_date(), &injuries, &Default::default());
+            assert!(state.moves.is_empty());
+            state.locked.clear();
+            state.review(&team, test_date(), &injuries, &Default::default());
+            if days == 5 {
+                assert!(state.moves.is_empty());
+            } else {
+                assert_eq!(state.moves, [(11, false, "injury"), (32, true, "injury")]);
+                assert_eq!(state.active.len(), LIMIT);
+            }
+        }
+    }
+
+    #[test]
+    fn emergency_can_use_secondary_position_and_skip_an_injured_backup() {
+        let (mut team, mut state) = roster(Position::SS);
+        let mut extra = player(33, Position::LF, None);
+        extra.defense_skills.middle_infielder = Some(fielder_info(FielderType::MiddleInfielder));
+        team.players.push(extra);
+        let mut injuries = injury(6, 4);
+        injuries.extend(injury(32, 30));
+        state.review(&team, test_date(), &injuries, &Default::default());
+        assert_eq!(
+            state.moves,
+            [(6, false, "coverage"), (33, true, "coverage")]
+        );
+    }
+
+    #[test]
+    fn elective_moves_require_improvement_and_observe_rest_periods() {
+        let (team, mut state) = roster(Position::RF);
+        let mut history = ReplayPregame::default();
+        history.batting_form.insert(11, -0.25);
+        state.resting = true;
+        state.review(&team, test_date(), &Default::default(), &history);
+        assert!(state.moves.is_empty());
+        state.resting = false;
+        state.recent.insert(11);
+        state.review(&team, test_date(), &Default::default(), &history);
+        assert!(state.moves.is_empty());
+        state.recent.clear();
+        state.review(&team, test_date(), &Default::default(), &history);
+        assert_eq!(
+            state.moves,
+            [(11, false, "performance"), (32, true, "performance")]
+        );
+    }
+
+    #[test]
+    fn pitchers_need_excessive_load_or_a_large_enough_sample() {
+        for reason in ["fatigue", "performance"] {
+            let (team, mut state) = roster(Position::P);
+            let mut history = ReplayPregame::default();
+            history.pitcher_loads.insert(1, 55.);
+            history
+                .pitching_stats
+                .pitchers
+                .insert(1, SeasonPitchingLine { outs: 9, runs: 4 });
+            state.review(&team, test_date(), &Default::default(), &history);
+            assert!(state.moves.is_empty());
+            if reason == "fatigue" {
+                history.pitcher_loads.insert(1, 110.);
+            } else {
+                history
+                    .pitching_stats
+                    .pitchers
+                    .insert(1, SeasonPitchingLine { outs: 60, runs: 23 });
+            }
+            state.review(&team, test_date(), &Default::default(), &history);
+            assert_eq!(state.moves, [(1, false, reason), (32, true, reason)]);
+        }
+    }
+}

@@ -324,7 +324,7 @@ fn setup_database(conn: &mut Connection, migrations_dir: &Path) -> Result<()> {
     }
     // These DDLs are deliberately additive for upgrades. Unlike the game/log
     // DDLs, rerunning them does not clear old rows when --setup reuses game IDs.
-    for table in ["player_game_fielding_candidate", "player_game_contact_state"] {
+    for table in ["player_game_fielding_candidate", "player_game_contact_state", "registration_history"] {
         let exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
             [table], |row| row.get(0),

@@ -32,7 +32,18 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeMap;
 use tracing::info;
 
+pub use crate::domain::registration::automatic::Registration;
+
 pub trait GameResultWriter {
+    fn save_round_game(&mut self, game: &GameResult, plans: &[Registration]) -> Result<(), AppError> {
+        if !plans.is_empty() {
+            return Err(AppError::Internal(anyhow::anyhow!(
+                "Registration changes require transactional storage"
+            )));
+        }
+        self.update_game_result(game)
+    }
+
     fn update_game_result(&mut self, game: &GameResult) -> Result<(), AppError>;
 }
 
@@ -47,6 +58,19 @@ pub trait GameRoundWriter {
 }
 
 pub trait GameScheduleReader {
+    /// Unlike previews and read-only replays, a round may call up reserves.
+    fn load_round_candidates(&self) -> Result<Vec<GameSchedule>, AppError> {
+        self.load_game_schedules_to_process()
+    }
+
+    fn registration_before_game(
+        &self,
+        _team: &crate::domain::shared::team::Team,
+        _date: NaiveDate,
+    ) -> Result<Option<Registration>> {
+        Ok(None)
+    }
+
     fn load_game_schedules_to_process(&self) -> Result<Vec<GameSchedule>, AppError>;
     fn load_season_roster_swing_powers(&self, season: u16) -> Result<Vec<f64>, AppError>;
     fn freeze_batting_timing_or_reference(&self, _season: u16) -> Result<(), AppError> {
@@ -413,14 +437,21 @@ impl SqlGameRepository {
     }
 }
 impl GameResultWriter for SqlGameRepository {
-    #[tracing::instrument(skip(self, game), fields(game_id = %game.id), err)]
     fn update_game_result(&mut self, game: &GameResult) -> Result<(), AppError> {
+        self.save_round_game(game, &[])
+    }
+
+    #[tracing::instrument(skip(self, game, plans), fields(game_id = %game.id), err)]
+    fn save_round_game(&mut self, game: &GameResult, plans: &[Registration]) -> Result<(), AppError> {
         info!("save_game_result() started");
         self.db_client.transaction(|tx| {
             if !super::fielding_scoring::has_column(tx, "count", "fielding_positions")? {
                 tx.execute_batch("ALTER TABLE count ADD COLUMN fielding_positions TEXT")?;
             }
             update_game_result_header(&self.db_client, tx, game)?;
+            for plan in plans {
+                super::registration::save_plan(tx, game, plan).map_err(AppError::Internal)?;
+            }
             if !tx.table_exists(None, "game_roster")? {
                 tx.execute_batch(include_str!("../../migrations/ddl/game_roster_table.sql"))?;
             }
@@ -542,6 +573,10 @@ impl ProcessedGameReader for SqlGameRepository {
 impl SqlGameRepository {
     // A managed team's next fixture can be beyond the current round after a bye.
     pub(crate) fn pending_games(&self, fixture: Option<u32>) -> Result<Vec<GameSchedule>, AppError> {
+        self.pending_rosters(fixture, true)
+    }
+
+    fn pending_rosters(&self, fixture: Option<u32>, active_only: bool) -> Result<Vec<GameSchedule>, AppError> {
         let weather = self.weather_column()?;
         let query = format!("SELECT
                             g.id AS game_id,
@@ -579,10 +614,12 @@ impl SqlGameRepository {
             game_schedule.away_team.players = self.load_team_players(game_schedule.away_team.id)?;
             game_schedule.home_team.players = self.load_team_players(game_schedule.home_team.id)?;
             let conn=self.db_client.get_conn().map_err(|e|AppError::Internal(e.into()))?;
-            for team in [&mut game_schedule.away_team, &mut game_schedule.home_team] {
-                let active = super::registration::active_ids(&conn, team.id, &team.players)
-                    .map_err(AppError::Internal)?;
-                team.players.retain(|p| active.contains(&p.info.id));
+            if active_only {
+                for team in [&mut game_schedule.away_team, &mut game_schedule.home_team] {
+                    let active = super::registration::active_ids(&conn, team.id, &team.players)
+                        .map_err(AppError::Internal)?;
+                    team.players.retain(|p| active.contains(&p.info.id));
+                }
             }
             game_schedule.away_team.manager=crate::repositories::batting_personnel_repository::load_team_manager(&conn,game_schedule.away_team.id).map_err(AppError::Internal)?;
             game_schedule.home_team.manager=crate::repositories::batting_personnel_repository::load_team_manager(&conn,game_schedule.home_team.id).map_err(AppError::Internal)?;
@@ -592,6 +629,19 @@ impl SqlGameRepository {
 }
 
 impl GameScheduleReader for SqlGameRepository {
+    fn load_round_candidates(&self) -> Result<Vec<GameSchedule>, AppError> {
+        self.pending_rosters(None, false)
+    }
+
+    fn registration_before_game(
+        &self,
+        team: &crate::domain::shared::team::Team,
+        date: NaiveDate,
+    ) -> Result<Option<Registration>> {
+        let conn = self.db_client.get_conn()?;
+        Ok(Some(super::registration::snapshot(&conn, team, date)?))
+    }
+
     #[tracing::instrument(skip(self), err)]
     fn load_game_schedules_to_process(&self) -> Result<Vec<GameSchedule>, AppError> {
         info!("load_game_schedules_to_process() started");
