@@ -64,6 +64,12 @@ pub fn tr(source:&str)->String { translate(source,language()) }
 pub fn translate(source:&str,language:Language)->String {
     if language==Language::Japanese{return source.into();}
     let translated=match source {
+        "公示"=>"Transactions", "公示月"=>"Month", "公示日"=>"Date", "区分"=>"Type",
+        "全期間"=>"All months", "すべて"=>"All", "出場選手登録"=>"Registered", "登録抹消"=>"Deregistered",
+        "入れ替え理由"=>"Reason", "守備位置の補充"=>"Position coverage", "空き枠の補充"=>"Vacancy",
+        "手動操作"=>"Manual", "負傷による入れ替え"=>"Injury", "成績による入れ替え"=>"Performance",
+        "疲労による入れ替え"=>"Fatigue", "公示を読み込み中…"=>"Loading transactions…",
+        "該当する公示はありません。"=>"No matching transactions.",
         "選手の能力"=>"Player abilities", "今シーズンの成績"=>"This season", "通算成績"=>"Career",
         "QS率"=>"QS%", "無四球"=>"No-walk CG", "交代完了"=>"GF", "投球データ"=>"Pitch data",
         "球速(km/h)"=>"Speed (km/h)", "最高"=>"Max", "平均"=>"Avg", "投球割合"=>"Pitch mix",

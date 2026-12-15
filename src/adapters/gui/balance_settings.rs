@@ -1,6 +1,7 @@
 use crate::adapters::gui::locale::{bilingual, tr};
 use crate::application::management;
 use crate::config::SimulationConfig;
+use crate::domain::resolver::batting_resolver::SCHEDULED_BAT_TRANSFER_SCALE;
 use anyhow::{Context, Result, ensure};
 use dioxus::prelude::*;
 use serde_json::{Value, json};
@@ -360,7 +361,12 @@ pub(super) fn to_draft(settings: &SimulationConfig) -> Draft {
             } else {
                 &values[field.key]
             };
+            // DB profiles and replay diagnostics use the absolute physical coefficient.
+            // Both the editor and the lab present it relative to the calibrated baseline.
             let input = match value {
+                Value::Number(n) if field.key == "bat_transfer_scale" => {
+                    json!(n.as_f64().unwrap() / SCHEDULED_BAT_TRANSFER_SCALE).to_string()
+                }
                 Value::Null => String::new(),
                 Value::String(value) => value.clone(),
                 value => value.to_string(),
@@ -373,7 +379,24 @@ pub(super) fn to_draft(settings: &SimulationConfig) -> Draft {
 pub(super) fn parse_draft(draft: &Draft) -> Result<SimulationConfig> {
     let mut values = json!({});
     for field in fields() {
-        let value = field.value(&draft[field.key])?;
+        let mut value = field.value(&draft[field.key])?;
+        if field.key == "bat_transfer_scale" {
+            let factor = value.as_f64().unwrap();
+            ensure!(
+                factor > 0.0 && factor <= 1.0 / SCHEDULED_BAT_TRANSFER_SCALE,
+                "bat_transfer_scale: 0 < multiplier <= {}",
+                1.0 / SCHEDULED_BAT_TRANSFER_SCALE
+            );
+            // Avoid a one-ULP drift when a historical hundredth (e.g. 0.99)
+            // is divided by the baseline and saved again.
+            let raw = factor * SCHEDULED_BAT_TRANSFER_SCALE;
+            let hundredth = (raw * 100.0).round() / 100.0;
+            value = json!(if (hundredth - raw).abs() <= f64::EPSILON * raw {
+                hundredth
+            } else {
+                raw
+            });
+        }
         if let Some((attribute, key)) = field.key.split_once('.') {
             values[attribute][key] = value;
         } else {
@@ -558,6 +581,22 @@ fn SettingField(field: Field, mut draft: Signal<Draft>) -> Element {
 mod tests {
     use super::*;
     use crate::domain::shared::batter_pitch_history::PitchAdaptationMode;
+
+    #[test]
+    fn normalized_bat_transfer_keeps_previous_profiles() {
+        let mut draft = to_draft(&SimulationConfig::default());
+        assert_eq!(draft["bat_transfer_scale"], "1.0");
+        assert_eq!(parse_draft(&draft).unwrap().bat_transfer_scale, 0.98);
+        for raw in [0.97, 0.98, 0.99, 1.0] {
+            let saved = SimulationConfig {
+                bat_transfer_scale: raw,
+                ..Default::default()
+            };
+            assert_eq!(parse_draft(&to_draft(&saved)).unwrap(), saved);
+        }
+        draft.insert("bat_transfer_scale", "0.9".into());
+        assert_eq!(parse_draft(&draft).unwrap().bat_transfer_scale, 0.9 * 0.98);
+    }
 
     #[test]
     fn form_round_trips_every_setting_and_retains_integer_seed_precision() {

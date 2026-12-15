@@ -7,7 +7,10 @@ use crate::domain::{
         injury::InjuryHistory,
         team::Team,
     },
-    strategy::pitcher_evaluation::rotation_score,
+    strategy::{
+        pitcher_evaluation::rotation_score,
+        position_player_usage::{self, ManagerLineupStrategy as Strategy},
+    },
 };
 use crate::repositories::game_repository::ReplayPregame;
 use chrono::NaiveDate;
@@ -34,7 +37,13 @@ struct Candidate {
 }
 
 impl Candidate {
-    fn new(p: &Player, date: NaiveDate, injuries: &InjuryHistory, history: &ReplayPregame) -> Self {
+    fn new(
+        p: &Player,
+        date: NaiveDate,
+        injuries: &InjuryHistory,
+        history: &ReplayPregame,
+        strategy: Strategy,
+    ) -> Self {
         let id = p.info.id;
         let unavailable = injuries
             .get(&id)
@@ -45,7 +54,13 @@ impl Candidate {
             .unwrap_or(0)
             .max(0);
         let fatigue = bench::fatigue(p, history);
-        let rating = ability(p);
+        let position = p.defense_skills.position;
+        let rating = match strategy {
+            Strategy::BattingFirst | Strategy::DefenseFirst if position != Position::P => {
+                position_player_usage::score(p, position, strategy.defensive_weight(position), 0.0)
+            }
+            _ => ability(p),
+        };
         let (score, slump) = if p.defense_skills.position == Position::P {
             let stats = &history.pitching_stats;
             let value = rotation_score(rating, id, stats);
@@ -58,7 +73,14 @@ impl Candidate {
         } else {
             // Recent OPS is already regressed toward .700 over 30 opportunities.
             let form = history.batting_form.get(&id).copied().unwrap_or_default();
-            (rating + 0.55 * form, form <= -0.16)
+            // A defensive specialist gets more leeway during a batting slump.
+            let (weight, threshold) = match strategy {
+                Strategy::Balanced => (0.55, -0.16),
+                Strategy::BattingFirst => (0.70, -0.13),
+                Strategy::DefenseFirst => (0.40, -0.20),
+                Strategy::ConditionFirst => (0.70, -0.14),
+            };
+            (rating + weight * form, form <= threshold)
         };
         Self {
             id,
@@ -66,7 +88,12 @@ impl Candidate {
             group: group(p.defense_skills.position),
             unavailable,
             fatigue,
-            score: score - 0.12 * fatigue,
+            score: score
+                - if strategy == Strategy::ConditionFirst {
+                    0.20
+                } else {
+                    0.12
+                } * fatigue,
             slump,
         }
     }
@@ -95,11 +122,16 @@ impl Registration {
         if self.active.len() == team.players.len() {
             return;
         }
+        let strategy = team
+            .manager
+            .as_ref()
+            .map(|m| m.lineup_strategy)
+            .unwrap_or_default();
         let mut players: Vec<_> = team
             .players
             .iter()
             .filter(|p| !self.locked.contains(&p.info.id))
-            .map(|p| Candidate::new(p, date, injuries, history))
+            .map(|p| Candidate::new(p, date, injuries, history, strategy))
             .collect();
         players.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.id.cmp(&b.id)));
         let (mut active, mut farm): (Vec<_>, Vec<_>) =
@@ -173,7 +205,13 @@ impl Registration {
                     if out.unavailable != 0 || self.recent.contains(&out.id) {
                         continue;
                     }
-                    let tired = out.fatigue >= if out.group == 0 { 0.95 } else { 1.1 };
+                    let fatigue_limit = match (strategy, out.group) {
+                        (Strategy::ConditionFirst, 0) => 0.85,
+                        (Strategy::ConditionFirst, _) => 0.90,
+                        (_, 0) => 0.95,
+                        _ => 1.10,
+                    };
+                    let tired = out.fatigue >= fatigue_limit;
                     if !tired && !out.slump {
                         continue;
                     }
@@ -303,6 +341,43 @@ mod tests {
             state.moves,
             [(11, false, "performance"), (32, true, "performance")]
         );
+    }
+
+    #[test]
+    fn manager_preferences_change_optional_moves() {
+        for (strategy, slump, tired) in [
+            (Strategy::Balanced, false, false),
+            (Strategy::BattingFirst, true, false),
+            (Strategy::DefenseFirst, false, false),
+            (Strategy::ConditionFirst, true, true),
+        ] {
+            for (form, fatigue, expected) in [
+                (-0.15, 0.0, slump),
+                (0.0, 0.95, tired),
+                (-0.18, 0.0, strategy != Strategy::DefenseFirst),
+            ] {
+                let (mut team, mut state) = roster(Position::LF);
+                team.manager = Some(crate::domain::shared::batting_personnel::Manager {
+                    id: 1,
+                    name: "Manager".into(),
+                    lineup_strategy: strategy,
+                    batting_policy: Default::default(),
+                    steal_policy: Default::default(),
+                    extra_base_policy: Default::default(),
+                    hit_and_run_policy: Default::default(),
+                    pitchout_policy: Default::default(),
+                });
+                let mut history = ReplayPregame::default();
+                history.batting_form.insert(11, form);
+                history.position_fatigue.insert(11, fatigue);
+                state.review(&team, test_date(), &Default::default(), &history);
+                assert_eq!(
+                    state.active.contains(&32),
+                    expected,
+                    "{strategy:?} {form} {fatigue}"
+                );
+            }
+        }
     }
 
     #[test]

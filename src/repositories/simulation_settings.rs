@@ -109,7 +109,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(SCHEMA).unwrap();
         let fresh = SimulationConfig::default();
-        assert_eq!(fresh.bat_transfer_scale, 0.99);
+        assert_eq!(fresh.bat_transfer_scale, 0.98);
         assert_eq!(fresh.swing_speed_adjustment().apply(33.0), 33.0);
         assert_eq!(fresh.swing_speed_adjustment().apply(36.0), 34.0);
         for (profile, expected) in [

@@ -16,6 +16,7 @@ const MANAGEMENT_VIEW: u8 = 6;
 const TACTICS_VIEW: u8 = 7;
 const LABORATORY_VIEW: u8 = 8;
 const GAME_PROGRESS_VIEW: u8 = 9;
+const NOTICES_VIEW: u8 = 10;
 
 #[derive(Clone, Copy)]
 pub(super) struct GameMode {
@@ -161,6 +162,7 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
         "戦術",
         "実験室",
         "試合進行",
+        "公示",
     ];
     let mode = use_context::<GameMode>();
     let manager = mode.team.read().is_some();
@@ -171,6 +173,7 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
         2,
         3,
         4,
+        NOTICES_VIEW,
         5,
         TACTICS_VIEW,
         LABORATORY_VIEW,
@@ -224,7 +227,7 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
             }
             if busy { button {class:"job-banner",onclick:move |_|view.set(MANAGEMENT_VIEW),{tr("管理処理を実行中…")}} }
             if (view() != 0 || selected_game().is_none())
-                && !matches!(view(), MANAGEMENT_VIEW | TACTICS_VIEW | LABORATORY_VIEW | GAME_PROGRESS_VIEW)
+                && !matches!(view(), MANAGEMENT_VIEW | TACTICS_VIEW | LABORATORY_VIEW | GAME_PROGRESS_VIEW | NOTICES_VIEW)
             {
             div { class: if view() == 4 { "filters fielding-filters" } else { "filters" },
                 if view()==0 { label { {tr("シーズン")} select { id:format!("season-filter"), value:current_season.to_string(), onchange:move |e|{games_season.set(e.value().parse().unwrap_or(0));games_date.set(None);},
@@ -279,6 +282,7 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
                     ondate:move |next|games_date.set(Some(next)),
                 } },
                 1..=4 => statistics,
+                NOTICES_VIEW => rsx! { super::notices::Notices { key:"notices-{refresh}" } },
                 5 => rsx! { Teams { key: "team-{team()}", team: team(), refresh, tab: team_tab, {statistics} } },
                 GAME_PROGRESS_VIEW => rsx! {
                     if let Some(id) = (mode.team)() {

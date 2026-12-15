@@ -188,7 +188,7 @@ pub(crate) fn replacement_score(player: &Player, position: Position, fatigue: f6
     score(player, position, defensive_weight, fatigue)
 }
 
-fn score(player: &Player, position: Position, defensive_weight: f64, fatigue: f64) -> f64 {
+pub(crate) fn score(player: &Player, position: Position, defensive_weight: f64, fatigue: f64) -> f64 {
     let bat = batting_score(player);
     if position == Position::DH {
         return bat - 0.25 * fatigue;

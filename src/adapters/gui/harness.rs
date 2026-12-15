@@ -71,6 +71,13 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     let results = h.html();
     anyhow::ensure!(results.matches(r#"class="result-day""#).count() == 7, "results must span Monday through Sunday");
     h.save(output,"games")?;
+    anyhow::ensure!(results.find("nav-4") < results.find("nav-10") && results.find("nav-10") < results.find("nav-5"));
+    h.click("nav-10").await?;
+    anyhow::ensure!(h.html().contains("registration-notices"), "transactions did not load");
+    h.save(output,"notices")?;
+    h.input("notice-kind","change","down").await?;
+    anyhow::ensure!(!h.html().contains("notice-up\""), "promotion in deregistration filter");
+    h.click("nav-0").await?;
     h.click(&first).await?;
     h.click("back-to-games").await?;
     anyhow::ensure!(h.html().contains(&first), "returning from a game lost its week");
