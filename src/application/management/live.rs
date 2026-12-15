@@ -45,6 +45,7 @@ pub struct Fixture {
 #[derive(Clone)]
 pub(crate) struct Candidate {
     pub role: Option<crate::domain::strategy::pitching_usage::PitcherRole>,
+    pub streak: u8,
     pub roles: crate::domain::shared::coverage::Roles,
     pub id: i64,
     pub name: String,
@@ -93,6 +94,7 @@ pub(crate) fn preview(team: u16) -> Result<Option<Arc<Preview>>> {
         .iter()
         .map(|p| Candidate {
             role: None,
+            streak: history.bullpen.streak.get(&p.info.id).copied().unwrap_or(0),
             roles: crate::domain::shared::coverage::Roles::new(p),
             id: p.info.id,
             name: p.info.full_name(),

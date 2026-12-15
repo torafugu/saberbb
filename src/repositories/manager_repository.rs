@@ -1,3 +1,4 @@
+use crate::domain::strategy::bullpen::Policy;
 use crate::domain::shared::batting_personnel::{Manager, ManagerBattingPolicy};
 use crate::domain::shared::player::FullName;
 use crate::domain::strategy::position_player_usage::ManagerLineupStrategy;
@@ -14,6 +15,7 @@ pub trait ManagerRepository {
         name: &FullName,
         policy: ManagerBattingPolicy,
         lineup_strategy: ManagerLineupStrategy,
+        bullpen: Policy,
     ) -> Result<Option<Manager>>;
 }
 
@@ -45,9 +47,10 @@ impl ManagerRepository for SqlManagerRepository {
         name: &FullName,
         policy: ManagerBattingPolicy,
         lineup_strategy: ManagerLineupStrategy,
+        bullpen: Policy,
     ) -> Result<Option<Manager>> {
         let mut conn = self.db_client.get_conn()?;
-        create_and_assign(&mut conn, team_id, name, policy, lineup_strategy)
+        create_and_assign(&mut conn, team_id, name, policy, lineup_strategy, bullpen)
     }
 }
 
@@ -66,6 +69,7 @@ fn create_and_assign(
     name: &FullName,
     policy: ManagerBattingPolicy,
     lineup_strategy: ManagerLineupStrategy,
+    bullpen: Policy,
 ) -> Result<Option<Manager>> {
     ensure!(!(name.first.trim().is_empty() && name.last.trim().is_empty()), "manager name must not be empty");
     // Lock before checking the vacancy so another generator cannot replace it.
@@ -105,6 +109,11 @@ fn create_and_assign(
         "INSERT INTO team_manager(team_id,manager_id) VALUES(?1,?2)",
         params![team_id, manager.id],
     )?;
+    tx.execute_batch(include_str!("../../migrations/ddl/bullpen_policy.sql"))?;
+    tx.execute(
+        "INSERT INTO bullpen_policy(team_id,manager_id,policy) VALUES(?1,?2,?3)",
+        (team_id, manager.id, bullpen.as_ref()),
+    )?;
     tx.commit()?;
     Ok(Some(manager))
 }
@@ -129,8 +138,9 @@ mod tests {
             name: &FullName,
             policy: ManagerBattingPolicy,
             lineup_strategy: ManagerLineupStrategy,
+            bullpen: Policy,
         ) -> Result<Option<Manager>> {
-            create_and_assign(&mut self.conn, team, name, policy, lineup_strategy)
+            create_and_assign(&mut self.conn, team, name, policy, lineup_strategy, bullpen)
         }
     }
 
@@ -217,6 +227,7 @@ mod tests {
             &FullName { first: String::new(), last: "First".into() },
             ManagerBattingPolicy::LetBatterDecide,
             ManagerLineupStrategy::BattingFirst,
+            Policy::Balanced,
         )
         .unwrap()
         .unwrap();
@@ -226,7 +237,8 @@ mod tests {
                 1,
                 &FullName { first: String::new(), last: "Replacement".into() },
                 ManagerBattingPolicy::SeekLineDrive,
-                ManagerLineupStrategy::BattingFirst
+                ManagerLineupStrategy::BattingFirst,
+                Policy::Balanced,
             )
             .unwrap()
             .is_none()
@@ -239,7 +251,8 @@ mod tests {
                 999,
                 &FullName { first: String::new(), last: "Unknown team".into() },
                 ManagerBattingPolicy::Situational,
-                ManagerLineupStrategy::BattingFirst
+                ManagerLineupStrategy::BattingFirst,
+                Policy::Balanced,
             )
             .is_err()
         );
@@ -249,7 +262,8 @@ mod tests {
                 2,
                 &FullName { first: String::new(), last: " ".into() },
                 ManagerBattingPolicy::Situational,
-                ManagerLineupStrategy::BattingFirst
+                ManagerLineupStrategy::BattingFirst,
+                Policy::Balanced,
             )
             .is_err()
         );
@@ -260,7 +274,8 @@ mod tests {
                 2,
                 &FullName { first: String::new(), last: "Must roll back".into() },
                 ManagerBattingPolicy::PutBallInPlay,
-                ManagerLineupStrategy::BattingFirst
+                ManagerLineupStrategy::BattingFirst,
+                Policy::Balanced,
             )
             .is_err()
         );
@@ -280,6 +295,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(manager.batting_policy, ManagerBattingPolicy::Situational);
+            assert_eq!(crate::repositories::bullpen::policy(&service.repo.conn, team, manager.id).unwrap(), Policy::Protect);
             assert_eq!(
                 manager.lineup_strategy,
                 ManagerLineupStrategy::ConditionFirst

@@ -16,6 +16,7 @@ use crate::domain::shared::player::{
 };
 use crate::domain::shared::stats::SeasonPitchingStats;
 use crate::domain::strategy::pitching_usage::PitcherRole;
+use crate::domain::strategy::bullpen::History as BullpenHistory;
 use crate::error::AppError;
 use crate::repositories::db::{DbClient, SqlDb};
 use crate::repositories::sql_helper::game_helper::{
@@ -86,6 +87,9 @@ pub trait GameScheduleReader {
     }
 
     fn load_player_injury_history(&self, _game: &GameSchedule) -> Result<InjuryHistory, AppError> {
+        Ok(Default::default())
+    }
+    fn bullpen_history(&self, _game: &GameSchedule) -> Result<BullpenHistory> {
         Ok(Default::default())
     }
     fn pitcher_roles(&self, _game: &GameSchedule) -> Result<BTreeMap<i64, PitcherRole>> {
@@ -203,6 +207,7 @@ pub struct SqlGameRepository {
 
 #[derive(Clone, Default)]
 pub struct ReplayPregame {
+    pub bullpen: BullpenHistory,
     pub pitcher_roles: BTreeMap<i64, PitcherRole>,
     pub pitcher_loads: BTreeMap<i64, f64>,
     pub position_fatigue: BTreeMap<i64, f64>,
@@ -406,6 +411,7 @@ impl SqlGameRepository {
             .map(|game| {
                 Ok(ReplayPregame {
                     batting_timing_or_reference: references.get(&game.season).copied().flatten(),
+                    bullpen: super::bullpen::history(conn, game)?,
                     pitcher_roles: super::pitcher_roles::read(conn, game.away_team.id, game.home_team.id)?,
                     pitcher_loads: super::pitcher_workload::load_before_game(conn, game)?,
                     position_fatigue: if personalized {
@@ -509,6 +515,7 @@ impl GameResultWriter for SqlGameRepository {
             }
 
             super::pitcher_workload::record_game(tx, game.id)?;
+            super::bullpen::record(tx, game)?;
             super::position_player_workload::record_game(tx, game)?;
             super::player_injuries::record_game(tx, game)?;
             refresh_player_game_pitching_decisions(&self.db_client, tx, game.id)?;
@@ -727,6 +734,10 @@ impl GameScheduleReader for SqlGameRepository {
         Ok(super::player_injuries::load_before_game(&conn, game)?)
     }
 
+    fn bullpen_history(&self, game: &GameSchedule) -> Result<BullpenHistory> {
+        let conn = self.db_client.get_conn()?;
+        super::bullpen::history(&conn, game)
+    }
     fn pitcher_roles(&self, game: &GameSchedule) -> Result<BTreeMap<i64, PitcherRole>> {
         let conn = self.db_client.get_conn()?;
         super::pitcher_roles::read(&conn, game.away_team.id, game.home_team.id)
@@ -2684,6 +2695,7 @@ mod tests {
         );
         let game = GameResult {
             game_roster: Default::default(),
+            bullpen: Default::default(),
             position_player_workloads: Default::default(),
             injuries: Vec::new(),
             id: 1,
@@ -2882,6 +2894,7 @@ mod tests {
         };
         let mut game = GameResult {
             game_roster: Default::default(),
+            bullpen: Default::default(),
             position_player_workloads: Default::default(),
             injuries: Vec::new(),
             id: 1,
@@ -3114,6 +3127,7 @@ mod tests {
         seed_game(&repo, 1, 2026, 1, 1, None);
         let mut game = GameResult {
             game_roster: Default::default(),
+            bullpen: Default::default(),
             position_player_workloads: Default::default(),
             injuries: Vec::new(),
             id: 1,
@@ -3213,6 +3227,7 @@ mod tests {
         let ended_history = PlayerGameEntry::new(1, Some(3), Position::P, 0, 1);
         let game = GameResult {
             game_roster: Default::default(),
+            bullpen: Default::default(),
             position_player_workloads: Default::default(),
             injuries: Vec::new(),
             id: 1,
@@ -3276,6 +3291,7 @@ mod tests {
         seed_game(&repo, 1, 2026, 1, 1, None);
         let game = GameResult {
             game_roster: Default::default(),
+            bullpen: Default::default(),
             position_player_workloads: Default::default(),
             injuries: Vec::new(),
             id: 1,
@@ -3450,6 +3466,7 @@ mod tests {
         };
         let game = GameResult {
             game_roster: Default::default(),
+            bullpen: Default::default(),
             position_player_workloads: Default::default(),
             injuries: Vec::new(),
             id: 1,

@@ -431,6 +431,7 @@ pub(super) fn pitcher_role(role: crate::domain::strategy::pitching_usage::Pitche
     use crate::domain::strategy::pitching_usage::PitcherRole::*;
     let (ja, en) = match role {
         Starter => ("先発", "Starter"),
+        Long => ("ロングリリーフ", "Long relief"),
         Middle => ("中継ぎ", "Middle relief"),
         Setup => ("セットアッパー", "Setup"),
         Closer => ("抑え", "Closer"),

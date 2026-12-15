@@ -1,3 +1,4 @@
+use crate::domain::strategy::bullpen::Policy;
 use crate::domain::random_provider::RandomProvider;
 use crate::domain::shared::batting_personnel::ManagerBattingPolicy;
 use crate::domain::strategy::position_player_usage::ManagerLineupStrategy;
@@ -23,9 +24,14 @@ impl<R: ManagerRepository> ManagerService<R> {
             let name = self.repo.random_name(language)?;
             let policy = policies[rng.gen_range(0, policies.len() - 1)];
             let lineup_strategy = lineup_strategies[rng.gen_range(0, lineup_strategies.len() - 1)];
+            let bullpen = match rng.gen_range(0, 4) {
+                0 => Policy::WinNow,
+                4 => Policy::Protect,
+                _ => Policy::Balanced,
+            };
             if self
                 .repo
-                .create_and_assign(team_id, &name, policy, lineup_strategy)?
+                .create_and_assign(team_id, &name, policy, lineup_strategy, bullpen)?
                 .is_some()
             {
                 assigned += 1;

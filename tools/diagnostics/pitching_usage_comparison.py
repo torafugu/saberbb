@@ -79,6 +79,25 @@ def summarize(path, season):
             games.update([away, home])
         if not games:
             raise ValueError("No completed games")
+        bullpen = {}
+        usage = defaultdict(Counter)
+        injured = set(db.execute("""SELECT game_id,player_id FROM game_player_injury
+            JOIN played ON game_id=id""")) if db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name='game_player_injury'").fetchone() else set()
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name='game_bullpen'").fetchone():
+            for game, player, role, warm, streak, load, ref in db.execute("""
+                    SELECT game_id,player_id,role,warmup,streak,entering,reference_pitches
+                    FROM game_bullpen JOIN played ON game_id=id"""):
+                bullpen[game, player] = load / ref, warm
+                if warm:
+                    if warm == 10:
+                        usage[role]["load_sum"] += load / ref
+                    usage[role].update(injuries=int((game, player) in injured),
+                                       prepared_only=int(warm == 6), relief=int(warm == 10),
+                                       third_day=int(warm == 10 and streak == 2),
+                                       fourth_or_later=int(warm == 10 and streak >= 3))
+        for line in usage.values():
+            line["mean_entering_load"] = ratio(line.pop("load_sum", 0), line["relief"])
         teams = dict(db.execute("SELECT id,team_id FROM player_info"))
         for player, count in db.execute("""SELECT player_id,sum(pa)
                 FROM game_batting_stat_cache JOIN played ON game_id=id GROUP BY player_id"""):
@@ -93,6 +112,7 @@ def summarize(path, season):
             prev = history[player]
             fatigue = sum(cost * 2 ** (-(day - last) * base / 100)
                           for last, cost, base in prev)
+            fatigue, warm = bullpen.get((game, player), (fatigue, 0))
             kind = "starter" if start else "relief"
             band = "under25" if fatigue < .25 else "25to50" if fatigue < .5 else "50plus"
             for key in ("all", kind, kind + "_" + band):
@@ -102,7 +122,7 @@ def summarize(path, season):
                 if prev:
                     row.update(rest=max(0, day - prev[-1][0] - 1), intervals=1)
             if ref:
-                entering[game, player] = fatigue, ref
+                entering[game, player] = fatigue + warm / ref, ref
                 prev.append((day, (pitches + .25 * picks) / ref, ref))
             outs[player] += n
             (starts if start else relief)[player] += 1
@@ -114,7 +134,7 @@ def summarize(path, season):
             "SELECT 1 FROM sqlite_schema WHERE name='registration_history'").fetchone() else None
     top_nine = sum(sum(sorted((n for pid, n in pa.items() if teams[pid] == team),
                                 reverse=True)[:9]) for team in games)
-    return dict(pitch_exposure=exposure, top_nine_pa_share=ratio(top_nine, sum(pa.values())), team_games=games, promotions=moves, starters=len(starts),
+    return dict(bullpen=usage, pitch_exposure=exposure, top_nine_pa_share=ratio(top_nine, sum(pa.values())), team_games=games, promotions=moves, starters=len(starts),
                 relievers=len(relief), max_relief=max(relief.values(), default=0),
                 pa_per_team_game=ratio(sum(pa.values()), sum(games.values())),
                 qualified_batters=sum(n >= (31 * games[teams[p]] + 5) // 10 for p, n in pa.items()),
@@ -132,7 +152,10 @@ def main():
     parser.add_argument("--season", type=int, required=True)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--jobs", type=int, default=1)
-    parser.add_argument("--observed-only", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--observed-only", action="store_true")
+    mode.add_argument("--policies", action="store_true",
+                      help="Compare WinNow, Balanced and Protect with automatic roles")
     args = parser.parse_args()
     if not os.getenv("SABERBB_DB", "").strip():
         parser.error("Set SABERBB_DB to the source database")
@@ -152,13 +175,18 @@ def main():
         def run(case):
             path = base.with_name(case + ".db")
             shutil.copyfile(base, path)
-            process(binary, path, args.seed, case)
+            if args.policies:
+                with closing(sqlite3.connect(path)) as db, db:
+                    db.executescript((root / "migrations/ddl/bullpen_policy.sql").read_text())
+                    db.execute("INSERT OR REPLACE INTO bullpen_policy SELECT team_id,manager_id,? FROM team_manager", (case,))
+            process(binary, path, args.seed, "E" if args.policies else case)
             result = summarize(path, args.season)
             path.unlink()
             return case, result
 
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            results = dict(pool.map(run, "ABCDE"))
+            cases = ["WinNow", "Balanced", "Protect"] if args.policies else "ABCDE"
+            results = dict(pool.map(run, cases))
         print(json.dumps(dict(season=args.season, seed=args.seed, cases=results), indent=2))
 
 

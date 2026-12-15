@@ -39,3 +39,22 @@ variation. The comparison does not recreate previous releases.
   pitches as the denominator. This describes exposure, not a causal estimate
   of the fatigue penalty. Observed reports reconstruct workload from the
   selected regular season only.
+
+## Bullpen policies
+
+Run `python tools/diagnostics/pitching_usage_comparison.py --season 2026 --policies --jobs 3`
+for three copies of case E. All managers in each copy use the same policy.
+The bullpen section counts warm-ups without appearances and relief outings
+on the third and fourth or later consecutive days, grouped by tactical role.
+Role-enabled games record actual pregame load in game_bullpen. Pitch exposure
+adds the warm-up to that load. Official pitches and appearances stay unchanged.
+
+For tuning, a reliever costs ten pitch equivalents in preparation, including
+any earlier six-equivalent warm-up. Automatic managers may prepare one arm at
+two outs in a tied game or a lead of up to three from the sixth inning. A
+manual substitution also incurs the ten-equivalent cost. Preparation does
+not count as an appearance for consecutive-day checks. Each prior consecutive
+day shifts 15% of today's workload into a slower recovery component, plus half
+of entering fatigue above 20%, capped at a combined 60%. The slower component
+has 2.5 times the usual half-life. Injury risk uses the extra workload and a
+multiplier of 1 + 1.5 times that share. These are simulation assumptions.

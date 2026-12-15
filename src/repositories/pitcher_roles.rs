@@ -31,7 +31,20 @@ pub(crate) fn save(
         "Only the managed team can assign roles"
     );
     let manager:i64=tx.query_row("SELECT manager_id FROM team_manager JOIN player_info p USING(team_id) JOIN pitcher_info i ON i.player_id=p.id WHERE p.team_id=?1 AND p.id=?2",(team,id),|r|r.get(0))?;
-    tx.execute_batch(include_str!("../../migrations/ddl/pitcher_roles.sql"))?;
+    let ddl = include_str!("../../migrations/ddl/pitcher_roles.sql");
+    tx.execute_batch(ddl)?;
+    // SQLite cannot extend an existing CHECK constraint in place.
+    if role == Some(PitcherRole::Long)
+        && !tx.query_row(
+            "SELECT instr(sql,'Long')>0 FROM sqlite_schema WHERE name='pitcher_roles'",
+            [],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        tx.execute_batch("ALTER TABLE pitcher_roles RENAME TO old_pitcher_roles")?;
+        tx.execute_batch(ddl)?;
+        tx.execute_batch("INSERT INTO pitcher_roles SELECT * FROM old_pitcher_roles; DROP TABLE old_pitcher_roles")?;
+    }
     tx.execute(
         "DELETE FROM pitcher_roles WHERE team_id=?1 AND manager_id=?2 AND player_id=?3",
         (team, manager, id),
@@ -61,8 +74,24 @@ mod tests {
         assert!(read(&db, 1, 2)?.is_empty());
         assert!(save(&mut db, 2, 4, Some(PitcherRole::Starter)).is_err());
         assert!(save(&mut db, 1, 4, Some(PitcherRole::Starter)).is_err());
+        db.execute_batch(
+            &include_str!("../../migrations/ddl/pitcher_roles.sql").replace("'Long',", ""),
+        )?;
         save(&mut db, 1, 3, Some(PitcherRole::Closer))?;
+        use crate::domain::strategy::bullpen::Policy;
+        assert!(crate::repositories::bullpen::save(&mut db, 2, Policy::WinNow).is_err());
+        crate::repositories::bullpen::save(&mut db, 1, Policy::Protect)?;
+        assert_eq!(
+            crate::repositories::bullpen::policy(&db, 1, 10)?,
+            Policy::Protect
+        );
+        assert_eq!(
+            crate::repositories::bullpen::policy(&db, 1, 12)?,
+            Policy::Balanced
+        );
         assert_eq!(read(&db, 1, 2)?[&3], PitcherRole::Closer);
+        save(&mut db, 1, 3, Some(PitcherRole::Long))?;
+        assert_eq!(read(&db, 1, 2)?[&3], PitcherRole::Long);
         db.execute("UPDATE team_manager SET manager_id=12 WHERE team_id=1", [])?;
         assert!(read(&db, 1, 2)?.is_empty());
         db.execute("UPDATE team_manager SET manager_id=10 WHERE team_id=1", [])?;

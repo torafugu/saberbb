@@ -163,6 +163,8 @@ pub struct GameResult {
     /// All selected players, including unused reserves, keyed by player ID.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_roster: BTreeMap<i64, (u16, Position)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bullpen: BTreeMap<i64, crate::domain::strategy::bullpen::Usage>,
     pub player_entries: Vec<PlayerGameEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub injuries: Vec<super::injury::PlayerInjury>,
@@ -193,6 +195,7 @@ impl GameResult {
             away_total_point: 0,
             home_total_point: 0,
             game_roster: BTreeMap::new(),
+            bullpen: BTreeMap::new(),
             player_entries,
             injuries: Vec::new(),
             position_player_workloads: BTreeMap::new(),

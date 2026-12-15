@@ -276,11 +276,14 @@ pub(crate) fn sample_game_injuries(
     for player in players {
         let id = player.info.id;
         let (base_risk, regions) = if let Some(pitcher) = &player.defense_skills.pitcher {
-            let Some(&pitches) = pitches.get(&id) else {
-                continue;
-            };
+            let usage = result.bullpen.get(&id);
+            let pitches = pitches.get(&id).copied().unwrap_or_default()
+                + usage.map_or(0, |u| u32::from(u.warmup));
+            if pitches == 0 { continue; }
             let load = pitcher_loads.get(&id).copied().unwrap_or_default();
-            (pitcher_injury_risk(pitcher, pitches, load), PITCHER_REGIONS)
+            let risk = pitcher_injury_risk(pitcher, pitches, load)
+                * usage.map_or(1., |u| u.risk_multiplier());
+            (risk, PITCHER_REGIONS)
         } else {
             let Some(work) = result.position_player_workloads.get(&id) else {
                 continue;

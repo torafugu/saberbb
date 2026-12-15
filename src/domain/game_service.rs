@@ -706,6 +706,7 @@ fn simulate_staffed_game(
         [away.starter(), home.starter()],
         pregame,
     )?;
+    state.game_result.bullpen.extend(away.usage().chain(home.usage()));
     for team in [&schedule.away_team, &schedule.home_team] {
         state.game_result.game_roster.extend(team.players.iter().map(|p| {
             (p.info.id, (team.id, p.defense_skills.position))
@@ -832,6 +833,7 @@ fn play_game(
             }
         }
         let mut opening = true;
+        let mut prepared = false;
         while let InningProgress::Ongoing = state.inning_state.inning_progress() {
             if let Some(limit) = pitch_budget {
                 anyhow::ensure!(pitches < limit, "declared pitch budget exceeded; run must not silently drop this game");
@@ -845,6 +847,18 @@ fn play_game(
                 let active_id = state.current_pitcher()?.id;
                 let margin = i16::from(state.home_total_point) - i16::from(state.away_total_point);
                 let lead = if home_defending { margin } else { -margin };
+                // At two outs prepare one likely late-inning option. The score
+                // may change before he is needed, leaving only a warm-up cost.
+                if !prepared && state.inning_seq >= 6 && state.inning_state.out == 2
+                    && (0..=3).contains(&lead) && !state.game_result.bullpen.is_empty()
+                {
+                    prepared = true;
+                    if let Some(next) = staff.reliever_for(active_id, &game_pitcher_loads, state.inning_seq + 1, lead, true)
+                        && let Some(usage) = state.game_result.bullpen.get_mut(&next.info.id)
+                    {
+                        usage.prepare();
+                    }
+                }
                 if let Some(replacement) = staff.reliever_for(
                     active_id, &game_pitcher_loads, state.inning_seq, lead, opening,
                 ) {
@@ -871,10 +885,20 @@ fn play_game(
                 }
             }
             let seq = state.count_seq;
+            if !state.game_result.bullpen.is_empty() {
+                let id = state.current_pitcher()?.id;
+                if let Some(usage) = state.game_result.bullpen.get_mut(&id)
+                    && let Some(staffs) = &staffs
+                    && staffs[usize::from(home_defending)].starter() != Some(id)
+                {
+                    usage.enter();
+                }
+            }
             if execution_fatigue && let Some(staffs) = &staffs {
                 let staff = &staffs[usize::from(home_defending)];
                 let pitcher_id = state.current_pitcher()?.id;
-                let load = game_pitcher_loads.get(&pitcher_id).copied().unwrap_or_default();
+                let warmup = state.game_result.bullpen.get(&pitcher_id).map_or(0., |u| f64::from(u.warmup));
+                let load = game_pitcher_loads.get(&pitcher_id).copied().unwrap_or_default() + warmup;
                 state.process_count_with_execution_fatigue(
                     staff.execution_fatigue(pitcher_id, load),
                 )?;
