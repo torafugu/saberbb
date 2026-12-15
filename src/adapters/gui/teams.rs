@@ -179,6 +179,7 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
     let detail = use_signal(|| DetailTab::Abilities);
     let mut selected = use_signal(|| None::<i64>);
     let mut tab = use_signal(|| RosterTab::Pitchers);
+    let mut first_team = use_signal(|| true);
     let tabs = [
         (RosterTab::Pitchers, "pitchers", "投手"),
         (RosterTab::Catchers, "catchers", "捕手"),
@@ -219,19 +220,32 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
         return player_view(player, status, refresh, detail, Some(selected));
     }
     rsx! {
-        div { class: "tabs", role: "group", aria_label: tr("選手一覧"),
-            for (group, id, label) in tabs {
-                button {
-                    key: "{id}", id: "position-tab-{id}",
-                    class: if tab() == group { "active" } else { "" },
-                    aria_pressed: tab() == group,
-                    onclick: move |_| {
-                        if tab() != group {
-                            tab.set(group);
-                            selected.set(None);
-                        }
-                    },
-                    {tr(label)}
+        div { class: "tabs roster-tabs",
+            div { class: "roster-positions", role: "group", aria_label: tr("守備位置"),
+                for (group, id, label) in tabs {
+                    button {
+                        key: "{id}", id: "position-tab-{id}",
+                        class: if tab() == group { "active" } else { "" },
+                        aria_pressed: tab() == group,
+                        onclick: move |_| {
+                            if tab() != group {
+                                tab.set(group);
+                                selected.set(None);
+                            }
+                        },
+                        {tr(label)}
+                    }
+                }
+            }
+            div { class: "roster-tiers", role: "group", aria_label: tr("登録"),
+                for (first, id, label) in [(true, "first", "一軍"), (false, "farm", "二軍")] {
+                    button {
+                        key: "{id}", id: "tier-tab-{id}",
+                        class: if first_team() == first { "active" } else { "" },
+                        aria_pressed: first_team() == first,
+                        onclick: move |_| first_team.set(first),
+                        {tr(label)}
+                    }
                 }
             }
         }
@@ -239,7 +253,6 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
             None=>rsx!{p {class:"loading",{tr("選手を読み込み中…")}}},
             Some(Err(e))=>rsx!{ErrorPanel {message:e.clone()}},
             Some(Ok((players,manager,status,board)))=>rsx!{
-                p {class:"muted", {tr("基準日")} " {status.date}"}
                 if tab() == RosterTab::Staff {
                     div {class:"manager",
                         if let Some((m, profile))=manager {
@@ -255,14 +268,6 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
                         else {{tr("監督未配置（管理画面の選手・監督作成で補充できます）")}}
                     }
                 } else {
-                    p {
-                        {tr("登録日")} " {board.date}　"
-                        strong { {tr("一軍")} " {board.active.len()} / {limit}" }
-                        "　" {tr("二軍")} " " {(players.len() - board.active.len()).to_string()}
-                        if managed && board.active.len() >= limit {
-                            span { class:"muted", "　" {tr("一軍の登録枠が満員です")} }
-                        }
-                    }
                     if managed && !board.missing.is_empty() {
                         p { role:"alert",
                             {tr("試合に必要な選手を一軍に登録してください")}
@@ -275,8 +280,11 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
                     if let Some(message) = error() { ErrorPanel {message} }
                     section {class:"panel", div {class:"table-scroll",table {
                         {roster_header(false)}
-                        tbody {for p in players.iter().filter(|p|tab().includes(p.defense_skills.position)) {
-                            tr {td {button {id:format!("roster-{}",p.info.id),class:"roster-button",onclick:{let id=p.info.id;move |_|selected.set(Some(id))},"{p.info.full_name()}"}}
+                        tbody {for p in players.iter().filter(|p| {
+                            tab().includes(p.defense_skills.position)
+                                && board.active.contains(&p.info.id) == first_team()
+                        }) {
+                            tr {key:"{p.info.id}", td {button {id:format!("roster-{}",p.info.id),class:"roster-button",onclick:{let id=p.info.id;move |_|selected.set(Some(id))},"{p.info.full_name()}"}}
                                 {profile_cells(&p.info, status.date)}
                                 td { style: "text-align:center", {form_arrow(p, status)} }
                                 td {
@@ -285,30 +293,31 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
                                     }
                                 }
                                 td { {p.defense_skills.position.to_string()} }
-                                td { {tr(if board.active.contains(&p.info.id) { "一軍" } else { "二軍" })} }
                                 td {
                                     if managed {
                                         {
                                             let id = p.info.id;
-                                            let promote = !board.active.contains(&id);
-                                            let until = board.locked.get(&id);
+                                            let promote = !first_team();
+                                            let full = promote && board.active.len() >= limit;
                                             let protected = !promote && board.protected.contains(&id);
                                             rsx! {
                                                 button {
                                                     id: format!("roster-move-{id}"),
                                                     class: "roster-move",
-                                                    disabled: disabled || protected || (promote && (until.is_some() || board.active.len() >= limit)),
+                                                    title: if protected { tr("交代要員なし") } else if full { tr("一軍の登録枠が満員です") } else { String::new() },
+                                                    disabled: disabled || protected || full || board.locked.contains_key(&id),
                                                     onclick: move |_| transfer(id, promote),
                                                     {tr(if promote { "一軍へ" } else { "二軍へ" })}
                                                 }
-                                                if protected {
-                                                    small { class:"muted", " " {tr("交代要員なし")} }
-                                                }
-                                                if let Some(date) = until {
-                                                    small { class:"muted", " " {tr("再登録可能日")} " {date}" }
-                                                }
                                             }
                                         }
+                                    } else {
+                                        {tr(if first_team() { "一軍" } else { "二軍" })}
+                                    }
+                                }
+                                td {
+                                    if let Some(date) = board.locked.get(&p.info.id) {
+                                        small { class:"muted", {tr("再登録可能日")} " {date}" }
                                     }
                                 }
                             }
