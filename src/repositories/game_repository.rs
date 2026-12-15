@@ -2296,7 +2296,7 @@ mod tests {
         let scheduled = repo.load_game_schedules_to_process().unwrap().remove(0);
         assert_eq!(scheduled.stadium.id, parks[&2].id);
         let distance = |angle| scheduled.stadium.fence_distance_at_angle(angle).unwrap();
-        assert!(distance(-22.5) < distance(22.5));
+        assert!((distance(-22.5) - distance(22.5)).abs() < 1e-6);
         conn(&repo).execute("UPDATE game SET actual_date='2026-04-02' WHERE id=2", []).unwrap();
         let replay = repo.load_game_detail(2).unwrap();
         assert_eq!(replay.stadium.fence_line, scheduled.stadium.fence_line);

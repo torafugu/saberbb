@@ -108,6 +108,23 @@ pub struct Stadium {
     pub(crate) fence_line: kurbo::BezPath,
     pub(crate) fence_height: f64,
 }
+
+/// Vertical coordinates of the two Bézier controls on one side of the outfield.
+#[derive(Clone, Copy)]
+struct Gap {
+    shoulder: f64,
+    center: f64,
+}
+
+impl Gap {
+    fn legacy(depth: f64, offset: f64) -> Self {
+        Self {
+            shoulder: 0.86 * depth + offset,
+            center: 1.01 * depth + offset,
+        }
+    }
+}
+
 impl Stadium {
     pub fn new(
         id: u16,
@@ -142,7 +159,12 @@ impl Stadium {
             (99., 122., 2.0),
             (100., 120., 3.5),
         ][index % 6];
-        let (left, right) = [(0., 0.), (-6., 5.), (5., 5.), (5., -6.)][index % 4];
+        // Mirror the shoulders. A horizontal tangent at center avoids a dip
+        // or a pointed join even when the alleys are shallow.
+        let gap = Gap {
+            shoulder: 0.86 * center + [0., -8., -2., -5.][index % 4],
+            center,
+        };
         Self {
             id: 0, // Assigned by SQLite.
             name: format!("{name}{suffix}"),
@@ -150,7 +172,7 @@ impl Stadium {
             foul_pole_distance: poles,
             center_fence_distance: center,
             fence_height: height,
-            fence_line: Self::fence_with_gaps(poles, center, left, right, true),
+            fence_line: Self::fence_with_gaps(poles, center, gap, gap, true),
         }
     }
 
@@ -169,7 +191,22 @@ impl Stadium {
     }
 
     fn build_fence_line(foul_pole_distance: f64, center_fence_distance: f64) -> BezPath {
-        Self::fence_with_gaps(foul_pole_distance, center_fence_distance, 0.0, 0.0, false)
+        let gap = Gap::legacy(center_fence_distance, 0.);
+        Self::fence_with_gaps(foul_pole_distance, center_fence_distance, gap, gap, false)
+    }
+
+    /// Reproduce the previous generated path for exact migration checks only.
+    pub(crate) fn legacy_home_fence_json(index: usize) -> Result<String, serde_json::Error> {
+        let park = Self::home_park("", index);
+        let center = park.center_fence_distance;
+        let (left, right) = [(0., 0.), (-6., 5.), (5., 5.), (5., -6.)][index % 4];
+        serde_json::to_string(&Self::fence_with_gaps(
+            park.foul_pole_distance,
+            center,
+            Gap::legacy(center, left),
+            Gap::legacy(center, right),
+            true,
+        ))
     }
 
     // Move the control points on each side independently while keeping center
@@ -177,8 +214,8 @@ impl Stadium {
     fn fence_with_gaps(
         foul_pole_distance: f64,
         center_fence_distance: f64,
-        left: f64,
-        right: f64,
+        left: Gap,
+        right: Gap,
         anchor_poles: bool,
     ) -> BezPath {
         let homerun_pole_x = foul_pole_distance / SQRT_2;
@@ -196,9 +233,7 @@ impl Stadium {
         let infield_x = 0.41 * center_fence_distance;
         let infield_y = 0.32 * center_fence_distance;
         let outfield_x1 = 0.534 * center_fence_distance;
-        let outfield_y1 = 0.86 * center_fence_distance;
         let outfield_x2 = 0.3 * center_fence_distance;
-        let outfield_y2 = 1.01 * center_fence_distance;
 
         let mut fence_line = BezPath::new();
         fence_line.move_to(Point::new(0.0, -10.0));
@@ -208,13 +243,13 @@ impl Stadium {
             Point::new(homerun_pole_x, foul_fence_y),
         );
         fence_line.curve_to(
-            Point::new(outfield_x1, outfield_y1 + right),
-            Point::new(outfield_x2, outfield_y2 + right),
+            Point::new(outfield_x1, right.shoulder),
+            Point::new(outfield_x2, right.center),
             Point::new(center_fence_x, center_fence_y),
         );
         fence_line.curve_to(
-            Point::new(-outfield_x2, outfield_y2 + left),
-            Point::new(-outfield_x1, outfield_y1 + left),
+            Point::new(-outfield_x2, left.center),
+            Point::new(-outfield_x1, left.shoulder),
             Point::new(-homerun_pole_x, foul_fence_y),
         );
         fence_line.curve_to(
@@ -674,9 +709,11 @@ fn line_intersection(line1: Line, line2: Line) -> Option<Point> {
     let s = (-s1_y * (p0.x - q0.x) + s1_x * (p0.y - q0.y)) / denom;
     let t = (s2_x * (p0.y - q0.y) - s2_y * (p0.x - q0.x)) / denom;
 
-    // If both parameters s and t are between 0.0 and 1.0, the line segments intersect
-    if (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t) {
-        // Calculate intersection coordinates
+    // At a foul pole, rounding can put the hit just outside both adjoining
+    // segments. Allow endpoint roundoff and snap back onto the fence.
+    let segment = -1e-12..=1.0 + 1e-12;
+    if segment.contains(&s) && segment.contains(&t) {
+        let t = t.clamp(0.0, 1.0);
         Some(Point::new(p0.x + (t * s1_x), p0.y + (t * s1_y)))
     } else {
         None // Lines intersect as infinite lines, but outside the finite segment range
@@ -858,6 +895,26 @@ mod tests {
                 park.fence_distance_at_angle(0.).unwrap(),
                 park.center_fence_distance,
             );
+        }
+    }
+
+    #[test]
+    fn standard_parks_mirror_the_entire_outfield_and_vary_the_alleys() {
+        for i in 0..12 {
+            let park = Stadium::home_park("Test", i);
+            let distance = |angle| {
+                park.fence_distance_at_angle(angle)
+                    .unwrap_or_else(|e| panic!("park {i}, angle {angle}: {e}"))
+            };
+            for step in 0..=180 {
+                let angle = step as f64 / 4.;
+                assert_f64_approx_eq(distance(angle), distance(-angle));
+                assert!(distance(angle) <= park.center_fence_distance + 1e-6);
+            }
+            let other = Stadium::home_park("Test", i + 6);
+            assert_eq!(park.foul_pole_distance, other.foul_pole_distance);
+            assert_eq!(park.center_fence_distance, other.center_fence_distance);
+            assert!((distance(22.5) - other.fence_distance_at_angle(22.5).unwrap()).abs() > 0.5);
         }
     }
 
