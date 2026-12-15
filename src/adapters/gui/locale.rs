@@ -426,3 +426,15 @@ mod tests {
         }
     }
 }
+
+pub(super) fn pitcher_role(role: crate::domain::strategy::pitching_usage::PitcherRole) -> String {
+    use crate::domain::strategy::pitching_usage::PitcherRole::*;
+    let (ja, en) = match role {
+        Starter => ("先発", "Starter"),
+        Middle => ("中継ぎ", "Middle relief"),
+        Setup => ("セットアッパー", "Setup"),
+        Closer => ("抑え", "Closer"),
+        MopUp => ("敗戦処理", "Mop-up"),
+    };
+    bilingual(ja.into(), en.into())
+}

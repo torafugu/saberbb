@@ -4,6 +4,7 @@ pub(crate) use crate::domain::shared::coverage::missing;
 use crate::domain::shared::coverage::{Roles, cover};
 use crate::domain::shared::{pitcher_fatigue::PitcherFatigue, player::Player, team::Team};
 use crate::domain::strategy::pitcher_evaluation::{PitcherAttributeRating, rotation_score};
+use crate::domain::strategy::pitching_usage::{PitcherRole, Plan};
 
 pub(crate) const LIMIT: usize = 26;
 const PITCHERS: usize = 10;
@@ -13,6 +14,7 @@ pub(crate) fn history(
     game: &GameSchedule,
 ) -> Result<ReplayPregame> {
     Ok(ReplayPregame {
+        pitcher_roles: repo.pitcher_roles(game)?,
         pitcher_loads: repo.load_pitcher_workload(game)?,
         pitching_stats: repo.load_pitcher_season_stats(game)?,
         position_fatigue: repo.load_position_player_fatigue(game)?,
@@ -35,8 +37,29 @@ pub(crate) fn fatigue(p: &Player, history: &ReplayPregame) -> f64 {
     }
 }
 
+pub(crate) fn plan(team: &Team, history: &ReplayPregame, speed: f64) -> Plan {
+    PitchingStaff::new(
+        team,
+        &history.pitcher_loads,
+        speed,
+        PitcherAttributeWeights::default(),
+        &history.pitching_stats,
+    )
+    .plan(&history.pitcher_roles)
+}
+
+#[cfg(test)]
 pub(crate) fn automatic(team: &Team, history: &ReplayPregame, speed: f64) -> BTreeSet<i64> {
-    if team.players.len() <= LIMIT {
+    select(team, history, speed, None)
+}
+
+pub(crate) fn select(
+    team: &Team,
+    history: &ReplayPregame,
+    speed: f64,
+    plan: Option<&Plan>,
+) -> BTreeSet<i64> {
+    if plan.is_none() && team.players.len() <= LIMIT {
         return team.players.iter().map(|p| p.info.id).collect();
     }
     let mut arms = Vec::new();
@@ -84,7 +107,16 @@ pub(crate) fn automatic(team: &Team, history: &ReplayPregame, speed: f64) -> BTr
     for b in bats.iter().filter(|b| b.1.allows(Position::C)).take(2) {
         ids.insert(b.0);
     }
-    let arm_count = PITCHERS.max(LIMIT.saturating_sub(bats.len()));
+    let arm_count = if let Some(plan) = plan {
+        arms.retain(|a| {
+            Some(a.0) == plan.starter || plan.roles.get(&a.0) != Some(&PitcherRole::Starter)
+        });
+        arms.sort_by_key(|a| Some(a.0) != plan.starter);
+        9
+    } else {
+        PITCHERS
+    }
+    .max(LIMIT.saturating_sub(bats.len()));
     ids.extend(arms.iter().take(arm_count).map(|a| a.0));
     for (id, _, _) in bats {
         if ids.len() == LIMIT {
@@ -99,8 +131,14 @@ pub(super) fn apply(
     game: &mut GameSchedule,
     history: &ReplayPregame,
     control: Option<&dyn CountControl>,
-) -> Result<()> {
-    for team in [&mut game.away_team, &mut game.home_team] {
+    enabled: bool,
+) -> Result<[Option<Plan>; 2]> {
+    let mut plans = [None, None];
+    for (team, slot) in [&mut game.away_team, &mut game.home_team]
+        .into_iter()
+        .zip(&mut plans)
+    {
+        *slot = enabled.then(|| plan(team, history, game.base_four_seam_speed));
         if let Some(ids) = control
             .filter(|c| c.team_id() == team.id)
             .and_then(|c| c.selected_players())
@@ -115,12 +153,12 @@ pub(super) fn apply(
                 missing(team.players.iter().map(Roles::new)).is_empty(),
                 "Incomplete starting lineup"
             );
-        } else if team.players.len() > LIMIT {
-            let ids = automatic(team, history, game.base_four_seam_speed);
+        } else if enabled || team.players.len() > LIMIT {
+            let ids = select(team, history, game.base_four_seam_speed, slot.as_ref());
             team.players.retain(|p| ids.contains(&p.info.id));
         }
     }
-    Ok(())
+    Ok(plans)
 }
 
 #[cfg(test)]
@@ -268,5 +306,78 @@ mod tests {
         let mut roles = without(Position::DH);
         roles.push(Position::C);
         assert!(check(roles).is_empty());
+    }
+
+    #[test]
+    fn full_rotation_is_selected_before_dressing_the_bullpen() {
+        use PitcherRole::*;
+        let mut team = roster();
+        let mut h = ReplayPregame::default();
+        h.pitcher_roles
+            .extend([(23, Starter), (22, Closer), (21, Setup), (20, MopUp)]);
+        h.pitcher_loads.insert(1, 80.);
+        let roles = plan(&team, &h, 40.833);
+        assert_eq!(roles.roles.values().filter(|&&r| r == Starter).count(), 6);
+        assert_eq!(roles.roles[&23], Starter);
+        let selected = select(&team, &h, 40.833, Some(&roles));
+        assert_eq!(selected.len(), 26);
+        assert!(!selected.contains(&1));
+        team.players.retain(|p| selected.contains(&p.info.id));
+        let mut staff = PitchingStaff::new(
+            &team,
+            &h.pitcher_loads,
+            40.833,
+            PitcherAttributeWeights::default(),
+            &h.pitching_stats,
+        );
+        let id = roles.starter.unwrap();
+        assert_eq!(
+            team.players
+                .iter()
+                .filter(|p| p.defense_skills.position == Position::P)
+                .count(),
+            9
+        );
+        staff.configure(Some(roles));
+        assert_eq!(staff.starter(), Some(id));
+        let arm = |load, inning, lead, opening| {
+            staff
+                .reliever_for(id, &BTreeMap::from([(id, load)]), inning, lead, opening)
+                .map(|p| p.info.id)
+        };
+        assert_eq!(arm(40., 8, 1, true), Some(21));
+        assert_eq!(arm(40., 9, 2, true), Some(22));
+        assert_eq!(arm(40., 9, 2, false), None);
+        assert_eq!(arm(150., 6, -4, false), Some(20));
+        assert_eq!(arm(40., 9, 4, true), None);
+        assert!(
+            staff
+                .reliever_for(id, &BTreeMap::from([(id, 40.), (22, 1.)]), 9, 1, true)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn tired_closer_and_omitted_starters_are_not_forced_into_game() {
+        let mut team = roster();
+        let mut h = ReplayPregame::default();
+        h.pitcher_roles.insert(22, PitcherRole::Closer);
+        h.pitcher_loads.insert(22, 80.);
+        let roles = plan(&team, &h, 40.833);
+        team.players.retain(|p| matches!(p.info.id, 21 | 22));
+        let mut staff = PitchingStaff::new(
+            &team,
+            &h.pitcher_loads,
+            40.833,
+            PitcherAttributeWeights::default(),
+            &h.pitching_stats,
+        );
+        staff.configure(Some(roles));
+        assert_eq!(staff.starter(), Some(21));
+        assert!(
+            staff
+                .reliever_for(21, &BTreeMap::from([(21, 10.)]), 9, 1, true)
+                .is_none()
+        );
     }
 }

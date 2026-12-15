@@ -44,6 +44,7 @@ pub struct Fixture {
 
 #[derive(Clone)]
 pub(crate) struct Candidate {
+    pub role: Option<crate::domain::strategy::pitching_usage::PitcherRole>,
     pub roles: crate::domain::shared::coverage::Roles,
     pub id: i64,
     pub name: String,
@@ -91,6 +92,7 @@ pub(crate) fn preview(team: u16) -> Result<Option<Arc<Preview>>> {
         .players
         .iter()
         .map(|p| Candidate {
+            role: None,
             roles: crate::domain::shared::coverage::Roles::new(p),
             id: p.info.id,
             name: p.info.full_name(),
@@ -100,7 +102,9 @@ pub(crate) fn preview(team: u16) -> Result<Option<Arc<Preview>>> {
         })
         .collect();
     apply_availability(roster, &injuries, game.planned_date);
+    let plan = settings.pitcher_roles.then(|| bench::plan(roster, &history, game.base_four_seam_speed));
     for p in &mut players {
+        p.role = plan.as_ref().and_then(|plan| plan.roles.get(&p.id).copied());
         p.available = roster.players.iter().any(|q| q.info.id == p.id);
     }
     players.sort_by_key(|p| {
@@ -111,7 +115,7 @@ pub(crate) fn preview(team: u16) -> Result<Option<Arc<Preview>>> {
             p.id,
         )
     });
-    let recommended = bench::automatic(roster, &history, game.base_four_seam_speed);
+    let recommended = bench::select(roster, &history, game.base_four_seam_speed, plan.as_ref());
     Ok(Some(Arc::new(Preview {
         fixture,
         players,

@@ -14,6 +14,7 @@ use dioxus::prelude::*;
 
 #[component]
 pub(super) fn PlayerUsage() -> Element {
+    let enabled = use_signal(|| false);
     let standard_pitches = PitcherFatigue::reference_pitches(0.0);
     let relief_percent = RELIEF_FATIGUE_THRESHOLD * 100.0;
     let pitching = vec![
@@ -92,7 +93,10 @@ pub(super) fn PlayerUsage() -> Element {
         ),
     ];
     rsx! {
-        RuleTable { title: "投手の起用基準", column_labels: ["場面", "起用の基準"], rows: pitching }
+        super::roles::Roles { enabled }
+        if !enabled() {
+            RuleTable { title: "投手の起用基準", column_labels: ["場面", "起用の基準"], rows: pitching }
+        }
         RuleTable {
             title: "打者・野手の起用基準",
             column_labels: ["場面", "起用の基準"],

@@ -62,7 +62,7 @@ pub(super) fn panel(
                                                     }
                                                 }
                                                 span { class:"muted", {p.position.to_string()} }
-                                                span { "{p.name}" }
+                                                span { "{p.name}" if let Some(role) = p.role { "　" {crate::adapters::gui::locale::pitcher_role(role)} } }
                                                 small { if p.available { "{fatigue}" } else { {tr("出場不可")} } }
                                             }
                                         }

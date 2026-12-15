@@ -8,6 +8,7 @@ default-run = "saberbb"
 sha2 = "0.10.9"
 
 [features]
+roster-trials = []
 default = []
 gui = ["dep:dioxus"]
 desktop = ["gui", "dioxus/desktop"]
