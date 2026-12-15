@@ -30,5 +30,6 @@ pub mod position_player_workload;
 pub mod simulation_settings;
 #[cfg(feature = "gui")]
 pub(crate) mod game_mode;
+pub(crate) mod pitcher_roles;
 
 pub mod player_injuries;

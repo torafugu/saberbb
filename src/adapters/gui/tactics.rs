@@ -12,6 +12,7 @@ use strum::IntoEnumIterator;
 
 mod defense;
 mod usage;
+mod roles;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TacticsTab {

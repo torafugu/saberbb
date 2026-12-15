@@ -28,7 +28,7 @@ use crate::domain::shared::{
 use crate::domain::shared::stats::SeasonPitchingStats;
 use crate::domain::strategy::pitcher_evaluation::PitcherAttributeWeights;
 use crate::domain::strategy::pitching_strategy::PitchAroundZeroTwoEdgeScale;
-use crate::domain::strategy::pitching_usage::PitchingStaff;
+use crate::domain::strategy::pitching_usage::{PitchingStaff, Plan};
 use crate::domain::strategy::position_player_usage::{
     DEFENSIVE_CHANGE_FIRST_INNING, PINCH_HIT_FIRST_INNING, PINCH_HIT_MAX_RUN_DIFFERENCE,
     PositionPlayerPregame, PositionPlayers,
@@ -109,6 +109,7 @@ pub fn roster_swing_power_median(mut powers: Vec<f64>) -> Result<f64> {
 
 /// The settings and simulation path shared by scheduled games and read-only replays.
 pub struct ScheduledGameSimulation {
+    trial: Option<char>,
     settings: SimulationConfig,
     execution_model: SwingExecutionModel,
     pitch_location_settings: PitchLocationSettings,
@@ -119,6 +120,19 @@ pub struct ScheduledGameSimulation {
 
 impl ScheduledGameSimulation {
     pub fn new(settings: SimulationConfig) -> Result<Self> {
+        #[cfg(feature = "roster-trials")]
+        let (settings, trial) = {
+            let mut settings = settings;
+            let trial = std::env::var("SABERBB_ROSTER_TRIAL").ok();
+            if let Some(case) = &trial {
+                ensure!(matches!(case.as_str(), "A" | "B" | "C" | "D" | "E"), "Invalid roster trial");
+                settings.scheduled_game_seed = Some(std::env::var("SABERBB_TRIAL_SEED")?.parse()?);
+                settings.pitcher_roles = case == "E";
+            }
+            (settings, trial.and_then(|s| s.chars().next()))
+        };
+        #[cfg(not(feature = "roster-trials"))]
+        let trial = None;
         let execution_model = settings.swing_execution_model()?;
         settings.validate()?;
         let pitch_timing_eye_compression =
@@ -143,6 +157,7 @@ impl ScheduledGameSimulation {
             .parse::<PitchAroundZeroTwoEdgeScale>()
             .map_err(anyhow::Error::msg)?;
         Ok(Self {
+            trial,
             settings,
             execution_model,
             pitch_location_settings,
@@ -198,7 +213,7 @@ impl ScheduledGameSimulation {
         mut plans: Option<&mut Vec<Registration>>,
     ) -> Result<GameResult> {
         // Load each day's registration before applying temporary changes in form.
-        let registrations = if plans.is_some() {
+        let registrations = if plans.is_some() && self.trial != Some('A') {
             [
                 repo.registration_before_game(&schedule.away_team, schedule.planned_date)?,
                 repo.registration_before_game(&schedule.home_team, schedule.planned_date)?,
@@ -229,7 +244,9 @@ impl ScheduledGameSimulation {
         let teams = [&mut schedule.away_team, &mut schedule.home_team];
         for (team, registration) in teams.into_iter().zip(registrations) {
             let Some(mut state) = registration else { continue };
-            if !exhibition && control.as_ref().is_none_or(|c| c.team_id() != team.id) {
+            if !matches!(self.trial, Some('B' | 'C'))
+                && !exhibition && control.as_ref().is_none_or(|c| c.team_id() != team.id)
+            {
                 state.review(team, schedule.planned_date, &injuries, &pregame);
             }
             team.players.retain(|p| state.active.contains(&p.info.id));
@@ -295,7 +312,11 @@ impl ScheduledGameSimulation {
         control: Option<&mut dyn CountControl>,
     ) -> Result<GameResult> {
         let settings = &self.settings;
-        bench::apply(&mut schedule, pregame, control.as_deref())?;
+        let plans = if matches!(self.trial, Some('A' | 'B')) {
+            [None, None]
+        } else {
+            bench::apply(&mut schedule, pregame, control.as_deref(), settings.pitcher_roles)?
+        };
         // Match the comparison stream for seeded games. For unseeded games,
         // sample a copy so the forecast never advances the gameplay RNG.
         let forecast_seed = match settings.scheduled_game_seed {
@@ -324,6 +345,7 @@ impl ScheduledGameSimulation {
         );
         let simulate = || {
             simulate_staffed_game(
+                plans,
                 schedule,
                 rng,
                 &pregame.pitcher_loads,
@@ -618,6 +640,7 @@ pub fn simulate_game_with_pregame(
 ) -> Result<GameResult> {
     let settings = crate::repositories::simulation_settings::read_configured_replay()?;
     simulate_staffed_game(
+        [None, None],
         schedule,
         rng,
         loads,
@@ -645,6 +668,7 @@ pub fn simulate_game_with_pregame(
 }
 
 fn simulate_staffed_game(
+    [away_plan, home_plan]: [Option<Plan>; 2],
     schedule: GameSchedule,
     rng: Box<dyn RandomProvider>,
     loads: &BTreeMap<i64, f64>,
@@ -672,8 +696,10 @@ fn simulate_staffed_game(
     let staff = |team| {
         PitchingStaff::new(team, loads, schedule.base_four_seam_speed, weights, season_stats)
     };
-    let away = staff(&schedule.away_team);
-    let home = staff(&schedule.home_team);
+    let mut away = staff(&schedule.away_team);
+    let mut home = staff(&schedule.home_team);
+    away.configure(away_plan);
+    home.configure(home_plan);
     let mut state = GameState::with_lineup_policy(
         rng,
         lineup_source.unwrap_or(&schedule),
@@ -805,6 +831,7 @@ fn play_game(
                 }
             }
         }
+        let mut opening = true;
         while let InningProgress::Ongoing = state.inning_state.inning_progress() {
             if let Some(limit) = pitch_budget {
                 anyhow::ensure!(pitches < limit, "declared pitch budget exceeded; run must not silently drop this game");
@@ -816,10 +843,15 @@ fn play_game(
             {
                 let staff = &staffs[usize::from(state.inning_tb == TB::Top)];
                 let active_id = state.current_pitcher()?.id;
-                if let Some(replacement) = staff.reliever(active_id, &game_pitcher_loads) {
+                let margin = i16::from(state.home_total_point) - i16::from(state.away_total_point);
+                let lead = if home_defending { margin } else { -margin };
+                if let Some(replacement) = staff.reliever_for(
+                    active_id, &game_pitcher_loads, state.inning_seq, lead, opening,
+                ) {
                     state.change_pitcher(replacement)?;
                 }
             }
+            opening = false;
             if (live.is_none() || manual_defense) && let Some(players) = &mut position_players
                 && state.inning_state.active_batter.is_none()
             {

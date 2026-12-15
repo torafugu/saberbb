@@ -15,6 +15,7 @@ use crate::domain::shared::player::{
     Player, PlayerInfo, Position, RunningSkills,
 };
 use crate::domain::shared::stats::SeasonPitchingStats;
+use crate::domain::strategy::pitching_usage::PitcherRole;
 use crate::error::AppError;
 use crate::repositories::db::{DbClient, SqlDb};
 use crate::repositories::sql_helper::game_helper::{
@@ -87,6 +88,10 @@ pub trait GameScheduleReader {
     fn load_player_injury_history(&self, _game: &GameSchedule) -> Result<InjuryHistory, AppError> {
         Ok(Default::default())
     }
+    fn pitcher_roles(&self, _game: &GameSchedule) -> Result<BTreeMap<i64, PitcherRole>> {
+        Ok(BTreeMap::new())
+    }
+
     fn load_pitcher_workload(&self, _game: &GameSchedule) -> Result<BTreeMap<i64, f64>, AppError> {
         Ok(Default::default())
     }
@@ -198,6 +203,7 @@ pub struct SqlGameRepository {
 
 #[derive(Clone, Default)]
 pub struct ReplayPregame {
+    pub pitcher_roles: BTreeMap<i64, PitcherRole>,
     pub pitcher_loads: BTreeMap<i64, f64>,
     pub position_fatigue: BTreeMap<i64, f64>,
     pub batting_form: BTreeMap<i64, f64>,
@@ -400,6 +406,7 @@ impl SqlGameRepository {
             .map(|game| {
                 Ok(ReplayPregame {
                     batting_timing_or_reference: references.get(&game.season).copied().flatten(),
+                    pitcher_roles: super::pitcher_roles::read(conn, game.away_team.id, game.home_team.id)?,
                     pitcher_loads: super::pitcher_workload::load_before_game(conn, game)?,
                     position_fatigue: if personalized {
                         super::position_player_workload::load_before_game(conn, game)?
@@ -718,6 +725,11 @@ impl GameScheduleReader for SqlGameRepository {
     fn load_player_injury_history(&self, game: &GameSchedule) -> Result<InjuryHistory, AppError> {
         let conn = self.db_client.get_conn()?;
         Ok(super::player_injuries::load_before_game(&conn, game)?)
+    }
+
+    fn pitcher_roles(&self, game: &GameSchedule) -> Result<BTreeMap<i64, PitcherRole>> {
+        let conn = self.db_client.get_conn()?;
+        super::pitcher_roles::read(&conn, game.away_team.id, game.home_team.id)
     }
 
     fn load_pitcher_workload(&self, game: &GameSchedule) -> Result<BTreeMap<i64, f64>, AppError> {

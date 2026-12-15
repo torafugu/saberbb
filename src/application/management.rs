@@ -11,6 +11,8 @@ use crate::I18nManager;
 
 mod leagues;
 #[cfg(feature = "gui")]
+pub(crate) mod pitching;
+#[cfg(feature = "gui")]
 pub(crate) mod live;
 pub use leagues::{create_leagues, league_teams, team_limit};
 
@@ -114,6 +116,7 @@ pub fn delete_players_and_managers() -> Result<()> {
 }
 
 fn clear_personnel(tx: &rusqlite::Connection) -> Result<()> {
+    if tx.table_exists(None, "pitcher_roles")? { tx.execute("DELETE FROM pitcher_roles", [])?; }
     if tx.table_exists(None, "registration_history")? {
         tx.execute("DELETE FROM registration_history", [])?;
     }

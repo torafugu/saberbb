@@ -301,6 +301,12 @@ const PITCHING: &[Field] = &[
 
 const SCHEDULED: &[Field] = &[
     Field {
+        key: "pitcher_roles",
+        ja: "投手の役割別起用",
+        en: "Use pitching roles",
+        kind: Toggle,
+    },
+    Field {
         key: "outfield_turn_max_sec",
         ja: "外野手の最大反転時間（秒、0〜1.2、0で無効）",
         en: "Maximum outfield turn time (seconds, 0–1.2, 0 disables)",
@@ -487,7 +493,7 @@ pub(super) fn BalanceFields(draft: Signal<Draft>, disabled: bool, laboratory: bo
                 fieldset { class: "balance-group", disabled,
                     legend { {bilingual(ja.into(), en.into())} }
                     for field in group {
-                        if !laboratory || !matches!(field.key, "pitch_execution_fatigue" | "pitch_third_base_risk_weight") {
+                        if !laboratory || !matches!(field.key, "pitcher_roles" | "pitch_execution_fatigue" | "pitch_third_base_risk_weight") {
                             SettingField {key: "{field.key}", field: *field, draft}
                         }
                     }
@@ -554,6 +560,7 @@ mod tests {
             batting_eye_timing_compression_scale: Some(0.5),
             batting_timing_or_correction: true,
             position_player_execution_fatigue: false,
+            pitcher_roles: true,
             player_injuries: false,
             player_form: false,
             scheduled_game_seed: Some(u64::MAX),
