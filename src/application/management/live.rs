@@ -44,6 +44,7 @@ pub struct Fixture {
 
 #[derive(Clone)]
 pub(crate) struct Candidate {
+    pub roles: crate::domain::shared::coverage::Roles,
     pub id: i64,
     pub name: String,
     pub position: crate::domain::shared::player::Position,
@@ -90,6 +91,7 @@ pub(crate) fn preview(team: u16) -> Result<Option<Arc<Preview>>> {
         .players
         .iter()
         .map(|p| Candidate {
+            roles: crate::domain::shared::coverage::Roles::new(p),
             id: p.info.id,
             name: p.info.full_name(),
             position: p.defense_skills.position,

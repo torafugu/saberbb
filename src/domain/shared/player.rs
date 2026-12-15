@@ -396,39 +396,31 @@ impl Player {
     }
 
     pub fn fielder(&self) -> Result<FielderInfo, GameError> {
-        if self.defense_skills.position == Position::P {
-            if let Some(pitcher) = &self.defense_skills.pitcher {
-                Ok(pitcher.fielder_info)
-            } else {
-                return Err(GameError::FielderInfo);
-            }
-        } else if self.defense_skills.position == Position::C {
-            if let Some(catcher) = self.defense_skills.catcher {
-                Ok(catcher.fielder_info)
-            } else {
-                return Err(GameError::FielderInfo);
-            }
-        } else if self.defense_skills.position.is_middle_infielder() {
-            if let Some(middle_infielder) = self.defense_skills.middle_infielder {
-                Ok(middle_infielder)
-            } else {
-                return Err(GameError::FielderInfo);
-            }
-        } else if self.defense_skills.position.is_corner_infielder() {
-            if let Some(corner_infielder) = self.defense_skills.corner_infielder {
-                Ok(corner_infielder)
-            } else {
-                return Err(GameError::FielderInfo);
-            }
-        } else if self.defense_skills.position.is_outfielder() {
-            if let Some(outfielder) = self.defense_skills.outfielder {
-                Ok(outfielder)
-            } else {
-                return Err(GameError::FielderInfo);
-            }
-        } else {
-            return Err(GameError::FielderInfo);
+        self.fielder_at(self.defense_skills.position)
+    }
+
+    pub fn fielder_at(&self, position: Position) -> Result<FielderInfo, GameError> {
+        let defense = &self.defense_skills;
+        match position {
+            Position::P => defense.pitcher.as_ref().map(|p| p.fielder_info),
+            Position::C => defense.catcher.as_ref().map(|c| c.fielder_info),
+            Position::FB | Position::TB => defense.corner_infielder,
+            Position::SB | Position::SS => defense.middle_infielder,
+            Position::LF | Position::CF | Position::RF => defense.outfielder,
+            _ => None,
         }
+        .ok_or(GameError::FielderInfo)
+    }
+
+    pub fn can_play(&self, position: Position) -> bool {
+        if position == Position::P {
+            return self.defense_skills.position == Position::P
+                && self.defense_skills.pitcher.is_some();
+        }
+        self.defense_skills.position != Position::P
+            && self.offense_skills.batter.is_some()
+            && (matches!(position, Position::DH | Position::PH | Position::PR)
+                || self.fielder_at(position).is_ok())
     }
 }
 #[derive(

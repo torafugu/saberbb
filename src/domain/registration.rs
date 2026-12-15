@@ -40,19 +40,17 @@ pub(crate) fn initial(players: &[Player]) -> HashSet<i64> {
     ranked.sort_by(|(a, x), (b, y)| y.total_cmp(x).then(a.info.id.cmp(&b.info.id)));
     let mut active = HashSet::new();
     let mut counts = [0; 4];
-    // The starting lineup needs every primary position except DH.
-    for pos in Position::ALL.into_iter().filter(|p| *p != Position::DH) {
-        if let Some((p, _)) = ranked
-            .iter()
-            .find(|(p, _)| p.defense_skills.position == pos)
-        {
-            active.insert(p.info.id);
-            counts[group(pos)] += 1;
-        }
+    use super::shared::coverage::{Roles, cover};
+    let roles: Vec<_> = ranked.iter().map(|(p, _)| Roles::new(p)).collect();
+    // Reserve the nine fielding slots. Count utility players against their primary group.
+    for index in cover(&roles).into_iter().take(9).flatten() {
+        let p = ranked[index].0;
+        active.insert(p.info.id);
+        counts[group(p.defense_skills.position)] += 1;
     }
     for (p, _) in &ranked {
         let g = group(p.defense_skills.position);
-        if counts[g] < QUOTAS[g] && active.insert(p.info.id) {
+        if active.len() < LIMIT && counts[g] < QUOTAS[g] && active.insert(p.info.id) {
             counts[g] += 1;
         }
     }

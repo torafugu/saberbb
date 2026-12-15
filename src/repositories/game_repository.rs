@@ -925,7 +925,6 @@ fn restore_legacy_fielders(conn: &Connection, game: &mut GameDetail) -> Result<(
 }
 
 impl GamePlayerReader for SqlGameRepository {
-    // CONSTRAINT: Player does not use multiple fielder info in a game.
     #[tracing::instrument(skip(self), fields(team_id = %team_id), err)]
     fn load_team_players(&self, team_id: u16) -> Result<Vec<Player>, AppError> {
         info!("load_team_players() started");
@@ -938,30 +937,44 @@ impl GamePlayerReader for SqlGameRepository {
 
         let mut players = Vec::new();
 
-        let personnel_conn=self.db_client.get_conn().map_err(|e|AppError::Internal(e.into()))?;
+        let personnel_conn = self
+            .db_client
+            .get_conn()
+            .map_err(|e| AppError::Internal(e.into()))?;
+        let mut fielders =
+            personnel_conn.prepare("SELECT * FROM fielder_info WHERE player_id=?1")?;
         for player_info in player_infos {
             let mut player = Player::from_player_info(player_info.clone());
-            player.batting_character = crate::repositories::batting_personnel_repository::load_character(&personnel_conn,player_info.id).map_err(AppError::Internal)?;
+            player.batting_character =
+                crate::repositories::batting_personnel_repository::load_character(
+                    &personnel_conn,
+                    player_info.id,
+                )
+                .map_err(AppError::Internal)?;
             player.offense_skills.running = self.load_running_skills(player_info.id)?;
             player.defense_skills = self.load_defense_skills(player_info.id)?;
 
-            if player.defense_skills.position == Position::P {
-                player.defense_skills.pitcher = Some(self.load_pitcher_info(player_info.id)?);
-            } else {
+            if player.defense_skills.position != Position::P {
                 player.offense_skills.batter = Some(self.load_batter_info(player_info.id)?);
-
-                if player.defense_skills.position == Position::C {
-                    player.defense_skills.catcher = Some(self.load_catcher_info(player_info.id)?);
-                } else if player.defense_skills.position.is_corner_infielder() {
-                    player.defense_skills.corner_infielder =
-                        Some(self.load_fielder_info(player_info.id, FielderType::CornerInfielder)?);
-                } else if player.defense_skills.position.is_middle_infielder() {
-                    player.defense_skills.middle_infielder =
-                        Some(self.load_fielder_info(player_info.id, FielderType::MiddleInfielder)?);
-                } else if player.defense_skills.position.is_outfielder() {
-                    player.defense_skills.outfielder =
-                        Some(self.load_fielder_info(player_info.id, FielderType::Outfielder)?);
+            }
+            let mut rows = fielders.query([player_info.id])?;
+            while let Some(row) = rows.next()? {
+                let field = FielderInfo::from_row(row)?;
+                let defense = &mut player.defense_skills;
+                match field.fielder_type {
+                    FielderType::Pitcher => {
+                        defense.pitcher = Some(self.load_pitcher_info(player_info.id)?)
+                    }
+                    FielderType::Catcher => {
+                        defense.catcher = Some(self.load_catcher_info(player_info.id)?)
+                    }
+                    FielderType::MiddleInfielder => defense.middle_infielder = Some(field),
+                    FielderType::CornerInfielder => defense.corner_infielder = Some(field),
+                    FielderType::Outfielder => defense.outfielder = Some(field),
                 }
+            }
+            if player.defense_skills.position != Position::DH {
+                player.fielder().map_err(|e| AppError::Internal(e.into()))?;
             }
 
             players.push(player);
@@ -1948,6 +1961,28 @@ mod tests {
             fence_impact_time: None,
             outbound_result: OutboundResult::InField,
         }
+    }
+
+    #[test]
+    fn load_team_preserves_secondary_fielding_profiles() {
+        let (repo, path) = setup_repo();
+        seed_teams(&repo);
+        seed_players(&repo);
+        seed_player_skills(&repo);
+        seed_fielder_info(&conn(&repo), 4, FielderType::Outfielder);
+        let players = repo.load_team_players(1).unwrap();
+        let p = players.iter().find(|p| p.info.id == 4).unwrap();
+        assert_eq!(p.defense_skills.position, Position::SB);
+        assert_eq!(
+            p.fielder_at(Position::SS).unwrap().fielder_type,
+            FielderType::MiddleInfielder
+        );
+        assert_eq!(
+            p.fielder_at(Position::RF).unwrap().fielder_type,
+            FielderType::Outfielder
+        );
+        assert!(!p.can_play(Position::C));
+        std::fs::remove_file(path).ok();
     }
 
     #[test]

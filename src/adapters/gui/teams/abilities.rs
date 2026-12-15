@@ -110,8 +110,39 @@ pub(super) fn player_tables(player: &Player, grades: &AbilityGrades) -> Vec<Tabl
         tables.push(repertoire(p, grades));
     }
 
-    let mut fields = vec![field("position", defense.position.long())];
-    if let Ok(f) = player.fielder() {
+    // Show each profile once and list all positions sharing its ratings.
+    let mut groups = vec![
+        vec![Position::P],
+        vec![Position::C],
+        vec![Position::FB, Position::TB],
+        vec![Position::SB, Position::SS],
+        vec![Position::LF, Position::CF, Position::RF],
+    ];
+    groups.sort_by_key(|group| !group.contains(&defense.position));
+    if defense.position == Position::DH {
+        tables.push(horizontal(
+            "守備能力",
+            vec![field("position", Position::DH.long())],
+        ));
+    }
+    for group in groups {
+        let pos = group[0];
+        let Ok(f) = player.fielder_at(pos) else {
+            continue;
+        };
+        let names = group
+            .iter()
+            .map(|p| {
+                let label = p.long().to_string();
+                if *p == defense.position && group.len() > 1 {
+                    format!("{label} ({})", tr("本職"))
+                } else {
+                    label
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" / ");
+        let mut fields = vec![field("position", names)];
         fields.extend(ratings!(
             grades,
             "fielder_info",
@@ -124,7 +155,9 @@ pub(super) fn player_tables(player: &Player, grades: &AbilityGrades) -> Vec<Tabl
             reach_height
         ));
         fields.push(field("reach_range", format!("{:.2}", f.reach_range)));
-        if let Some(c) = &defense.catcher {
+        if pos == Position::C
+            && let Some(c) = &defense.catcher
+        {
             let style = match c.calling_style {
                 CatcherCallingStyle::Balanced => "バランス型",
                 CatcherCallingStyle::Aggressive => "積極型",
@@ -134,8 +167,8 @@ pub(super) fn player_tables(player: &Player, grades: &AbilityGrades) -> Vec<Tabl
             fields.push(field("calling_style", tr(style)));
             fields.extend(ratings!(grades, "catcher_info", c, pitch_blocking));
         }
+        tables.push(horizontal("守備能力", fields));
     }
-    tables.push(horizontal("守備能力", fields));
     tables
 }
 

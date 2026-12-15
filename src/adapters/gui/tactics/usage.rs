@@ -83,10 +83,10 @@ pub(super) fn PlayerUsage() -> Element {
             "代打",
             bilingual(
                 format!(
-                    "{PINCH_HIT_FIRST_INNING}回以降で点差が{PINCH_HIT_MAX_RUN_DIFFERENCE}点以内の打席前に検討します。未出場で疲労度{PINCH_HIT_MAX_FATIGUE:.2}未満、かつ疲労を加味した打撃評価が、打席予定の打者より{PINCH_HIT_MIN_GAIN:.2}を超えて高い選手が候補です。次の守備で元の役割を引き継げる別の控え選手も必要です。"
+                    "{PINCH_HIT_FIRST_INNING}回以降で点差が{PINCH_HIT_MAX_RUN_DIFFERENCE}点以内の打席前に検討します。未出場で疲労度{PINCH_HIT_MAX_FATIGUE:.2}未満、かつ疲労を加味した打撃評価が、打席予定の打者より{PINCH_HIT_MIN_GAIN:.2}を超えて高い選手が候補です。代打が元の守備位置を守れる場合とDHの場合はそのまま出場を続けます。それ以外は守備要員を別に確保します。"
                 ),
                 format!(
-                    "Considers a pinch hitter before a plate appearance from inning {PINCH_HIT_FIRST_INNING} with a score difference of at most {PINCH_HIT_MAX_RUN_DIFFERENCE} runs. Candidates must be unused, have fatigue below {PINCH_HIT_MAX_FATIGUE:.2}, and have a fatigue-adjusted batting score more than {PINCH_HIT_MIN_GAIN:.2} above the scheduled hitter's. A separate bench player must be available to take the original role for the next defensive half."
+                    "Considers a pinch hitter before a plate appearance from inning {PINCH_HIT_FIRST_INNING} with a score difference of at most {PINCH_HIT_MAX_RUN_DIFFERENCE} runs. Candidates must be unused, have fatigue below {PINCH_HIT_MAX_FATIGUE:.2}, and have a fatigue-adjusted batting score more than {PINCH_HIT_MIN_GAIN:.2} above the scheduled hitter's. A pinch hitter who can fill the original role stays in the game, including at DH. Otherwise a separate defender is required."
                 ),
             ),
         ),

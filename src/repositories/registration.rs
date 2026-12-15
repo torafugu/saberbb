@@ -62,46 +62,28 @@ pub(crate) mod moves {
                 .collect::<rusqlite::Result<_>>()?;
         }
         let active = active_ids(conn, team, players)?;
-        let mut missing = Vec::new();
-        let mut protected = HashSet::new();
-        // A temporary vacancy can be filled from the farm. Losing the last
-        // eligible player would prevent playing the games needed to unlock them.
+        use crate::domain::shared::coverage::{self, Roles};
+        let missing = coverage::missing(
+            players
+                .iter()
+                .filter(|p| active.contains(&p.info.id))
+                .map(Roles::new),
+        );
         let available: Vec<_> = players
             .iter()
             .filter(|p| !locked.contains_key(&p.info.id))
             .collect();
-        for pos in Position::ALL.into_iter().filter(|pos| *pos != Position::DH) {
-            let mut candidates = available
-                .iter()
-                .filter(|p| p.defense_skills.position == pos);
-            if let Some(only) = candidates.next()
-                && candidates.next().is_none()
-            {
-                protected.insert(only.info.id);
+        let roles: Vec<_> = available.iter().map(|p| Roles::new(p)).collect();
+        let assigned = coverage::cover(&roles);
+        let filled = assigned.iter().flatten().count();
+        let mut protected = HashSet::new();
+        // Only a matched player can be indispensable. Include unlocked farm players.
+        for index in assigned.into_iter().flatten() {
+            let mut remaining = roles.clone();
+            remaining.remove(index);
+            if coverage::cover(&remaining).iter().flatten().count() < filled {
+                protected.insert(available[index].info.id);
             }
-            if !players
-                .iter()
-                .any(|p| p.defense_skills.position == pos && active.contains(&p.info.id))
-            {
-                missing.push(pos);
-            }
-        }
-        // Eight fielders plus one hitter are required for the DH lineup.
-        let hitters: Vec<_> = available
-            .iter()
-            .filter(|p| p.defense_skills.position != Position::P)
-            .collect();
-        if hitters.len() <= 9 {
-            protected.extend(hitters.iter().map(|p| p.info.id));
-        }
-        if hitters
-            .iter()
-            .filter(|p| active.contains(&p.info.id))
-            .count()
-            < 9
-            && missing.is_empty()
-        {
-            missing.push(Position::DH);
         }
         Ok(Board {
             date,
@@ -235,6 +217,8 @@ mod tests {
         players[0] = player(1, Position::SS, None);
         assert!(board(&db, 1, &players)?.protected.contains(&1));
         assert!(change(&mut db, 1, &players, 1, false).is_err());
+        // One middle infielder cannot occupy both second and short.
+        players[2] = player(3, Position::SB, None);
         players[1] = player(2, Position::SS, None);
         change(&mut db, 1, &players, 1, false)?;
         assert!(board(&db, 1, &players)?.missing.contains(&Position::SS));

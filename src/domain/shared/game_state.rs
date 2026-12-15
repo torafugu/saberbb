@@ -900,6 +900,28 @@ impl GameState {
         Ok(active)
     }
 
+    /// Convert an active PH/PR to a regular role without treating it as re-entry.
+    pub(crate) fn resolve_pinch_role(
+        &mut self,
+        home: bool,
+        outgoing: i64,
+        defender: &super::player::Player,
+        role: Position,
+    ) -> Result<(), GameError> {
+        if outgoing != defender.info.id {
+            return self.change_position_player(home, outgoing, defender, role);
+        }
+        let lineup = if home {
+            &mut self.home_lineup
+        } else {
+            &mut self.away_lineup
+        };
+        let order = lineup.replace_position_player(outgoing, defender, role)?;
+        self.game_result
+            .record_lineup_change(outgoing, outgoing, role, order, self.count_seq);
+        Ok(())
+    }
+
     pub(crate) fn change_position_player(
         &mut self,
         home: bool,

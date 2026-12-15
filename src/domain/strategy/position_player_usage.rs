@@ -193,7 +193,7 @@ fn score(player: &Player, position: Position, defensive_weight: f64, fatigue: f6
     if position == Position::DH {
         return bat - 0.25 * fatigue;
     }
-    let Ok(field) = player.fielder() else {
+    let Ok(field) = player.fielder_at(position) else {
         return f64::NEG_INFINITY;
     };
     let defense = (sigmoid(field.catching)
@@ -247,7 +247,7 @@ impl<'a> PositionPlayers<'a> {
     ) -> Option<&'a Player> {
         self.bench(game)
             .filter(|p| p.info.id != exclude)
-            .filter(|p| position == Position::DH || p.defense_skills.position == position)
+            .filter(|p| p.can_play(position))
             .filter(|p| self.fatigue(p.info.id, game) < REPLACEMENT_MAX_FATIGUE)
             .max_by(|a, b| {
                 replacement_score(a, position, self.fatigue(a.info.id, game))
@@ -295,9 +295,12 @@ impl<'a> PositionPlayers<'a> {
             .bench(game)
             .filter(|p| self.fatigue(p.info.id, game) < PINCH_HIT_MAX_FATIGUE)
             .filter(|p| score(p) > score(outgoing) + PINCH_HIT_MIN_GAIN)
-            // A hitter can be rested from defense only if another unused player can take the slot.
             .filter_map(|hitter| {
-                let defender = self.best_replacement(game, position, hitter.info.id)?;
+                let defender = if hitter.can_play(position) {
+                    hitter
+                } else {
+                    self.best_replacement(game, position, hitter.info.id)?
+                };
                 Some(PinchHit {
                     hitter,
                     defender,

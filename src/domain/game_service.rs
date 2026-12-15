@@ -757,7 +757,7 @@ fn play_game(
         if !manual_defense && let Some(players) = &mut position_players {
             let defense = &mut players[usize::from(home_defending)];
             if let Some(pinch_hit) = defense.pending.take() {
-                state.change_position_player(
+                state.resolve_pinch_role(
                     home_defending,
                     pinch_hit.hitter.info.id,
                     pinch_hit.defender,
@@ -869,7 +869,7 @@ fn manage_pinch_hit(
         // If the lineup bats around, resolve the temporary role before its next plate appearance.
         if pinch_hit.hitter.info.id == outgoing {
             let pinch_hit = offense.pending.take().expect("pending pinch hitter");
-            state.change_position_player(home, outgoing, pinch_hit.defender, pinch_hit.position)?;
+            state.resolve_pinch_role(home, outgoing, pinch_hit.defender, pinch_hit.position)?;
         }
     } else if state.home_total_point.abs_diff(state.away_total_point) <= PINCH_HIT_MAX_RUN_DIFFERENCE
         && let Some(pinch_hit) = offense.pinch_hit(&state.game_result, active)

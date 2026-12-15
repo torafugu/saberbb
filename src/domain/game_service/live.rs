@@ -54,18 +54,6 @@ pub(crate) mod personnel {
             .context("Unknown player")
     }
 
-    fn eligible(p: &Player, pos: Position) -> bool {
-        if pos == Position::P {
-            return p.defense_skills.position == pos && p.pitcher().is_ok() && p.fielder().is_ok();
-        }
-        p.defense_skills.position != Position::P
-            && p.batter().is_ok()
-            && (pos == Position::DH
-                || (p.defense_skills.position == pos
-                    && p.fielder().is_ok()
-                    && (pos != Position::C || p.catcher().is_ok())))
-    }
-
     impl Bench {
         pub fn has_pending_covers(&self) -> bool {
             !self.covers.is_empty()
@@ -80,24 +68,7 @@ pub(crate) mod personnel {
             if (state.inning_tb == TB::Top) == home {
                 for (out, id, pos) in self.covers.drain(..) {
                     let defender = player(team, id)?;
-                    if out == id {
-                        // Staying in the game at a new position is not a re-entry.
-                        let lineup = if home {
-                            &mut state.home_lineup
-                        } else {
-                            &mut state.away_lineup
-                        };
-                        let order = lineup.replace_position_player(out, defender, pos)?;
-                        state.game_result.record_lineup_change(
-                            out,
-                            id,
-                            pos,
-                            order,
-                            state.count_seq,
-                        );
-                    } else {
-                        state.change_position_player(home, out, defender, pos)?;
-                    }
+                    state.resolve_pinch_role(home, out, defender, pos)?;
                 }
             }
             Ok(())
@@ -160,13 +131,13 @@ pub(crate) mod personnel {
                     .or(slot.fielding_position)
                     .unwrap_or(Position::DH);
                 for p in &unused {
-                    let cover = if eligible(p, pos) {
+                    let cover = if p.can_play(pos) {
                         None
-                    } else if !defense && eligible(p, Position::DH) {
+                    } else if !defense && p.can_play(Position::DH) {
                         let Some(cover) = reserved
                             .filter(|c| c.1 != slot.id)
                             .and_then(|c| player(team, c.1).ok())
-                            .or_else(|| unused.iter().copied().find(|q| eligible(q, pos)))
+                            .or_else(|| unused.iter().copied().find(|q| q.can_play(pos)))
                         else {
                             continue;
                         };
@@ -255,6 +226,55 @@ mod tests {
         shared::player::Position,
         test_support::{game_schedule, game_state, player},
     };
+
+    #[test]
+    fn secondary_shortstop_stays_in_the_same_slot_after_pinch_hitting() -> anyhow::Result<()> {
+        use crate::domain::{
+            shared::player::FielderType, strategy::position_player_usage::PositionPlayers,
+            test_support::fielder_info,
+        };
+        let mut s = game_state();
+        s.advance_half_inning()?;
+        s.count_seq = 2;
+        let mut away = game_schedule().away_team;
+        let mut hitter = player(31, Position::LF, None);
+        hitter.defense_skills.middle_infielder = Some(fielder_info(FielderType::MiddleInfielder));
+        hitter.offense_skills.batter.as_mut().unwrap().swing_power = 100.;
+        away.players.push(hitter);
+        let active = s.away_lineup.players.iter().find(|p| p.id == 6).unwrap();
+        let order = active.batting_order.unwrap();
+        let policy = PositionPlayers {
+            team: &away,
+            entering: &Default::default(),
+            pending: None,
+        };
+        let choice = policy.pinch_hit(&s.game_result, active).unwrap();
+        assert_eq!((choice.hitter.info.id, choice.defender.info.id), (31, 31));
+        let mut bench = Bench::default();
+        s.away_lineup.current_index = usize::from(order - 1);
+        bench.substitute(&mut s, &away, false, 6, 31)?;
+        s.count_seq = 4;
+        s.advance_half_inning()?;
+        bench.prepare_defense(&mut s, &away, false)?;
+        let entries: Vec<_> = s
+            .game_result
+            .player_entries
+            .iter()
+            .filter(|e| e.player_id == 31)
+            .collect();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            (entries[0].position, entries[0].end_count_seq),
+            (Position::PH, Some(3))
+        );
+        assert_eq!(
+            (entries[1].position, entries[1].start_count_seq),
+            (Position::SS, 4)
+        );
+        assert!(entries.iter().all(|e| e.batting_order == order));
+        assert_eq!(s.away_lineup.fielders().len(), 9);
+        Ok(())
+    }
 
     #[test]
     fn swaps_change_the_actual_batter_runner_pitcher_and_defense() -> anyhow::Result<()> {

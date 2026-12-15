@@ -38,7 +38,7 @@ pub(in crate::adapters::gui) fn LiveGame(
     let fixture = preview.fixture.clone();
     let selected = edits().unwrap_or_else(|| preview.recommended.clone());
     let missing_for = |ids: &BTreeSet<i64>| missing(preview.players.iter()
-        .filter(|p| p.available && ids.contains(&p.id)).map(|p| p.position));
+        .filter(|p| p.available && ids.contains(&p.id)).map(|p| p.roles));
     let missing_manual = missing_for(&selected);
     let manual_invalid = !missing_manual.is_empty() || selected.len() > LIMIT;
     let auto_invalid = !missing_for(&preview.recommended).is_empty();
@@ -267,8 +267,8 @@ fn substitutions(
                 button {class:"primary",id:format!("live-replace"),disabled:waiting || pair.is_none(),
                     onclick:move |_|if let Some((out,id))=pair{replace(out,id);},{tr("選手交代")}}
                 if let Some(c)=selected {
-                    if let Some(p)=&c.cover {
-                        span {{format!("{} · {} {}",tr("次の守備"),c.position,p.full_name())}}
+                    if !matches!(c.role, Role::Defense(_)) {
+                        span {{format!("{} · {} {}",tr("次の守備"),c.position,c.cover.as_ref().unwrap_or(&c.incoming).full_name())}}
                     }
                 }
             }
