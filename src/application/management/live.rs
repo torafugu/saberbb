@@ -18,6 +18,7 @@ use anyhow::{Context, Result, ensure};
 use chrono::NaiveDate;
 use rusqlite::OptionalExtension;
 use std::{
+    collections::BTreeSet,
     sync::{
         Arc,
         mpsc::{Receiver, RecvTimeoutError},
@@ -39,6 +40,81 @@ pub struct Fixture {
     pub park: String,
     season: u16,
     round: u16,
+}
+
+#[derive(Clone)]
+pub(crate) struct Candidate {
+    pub id: i64,
+    pub name: String,
+    pub position: crate::domain::shared::player::Position,
+    pub fatigue: f64,
+    pub available: bool,
+}
+
+pub(crate) struct Preview {
+    pub fixture: Fixture,
+    pub players: Vec<Candidate>,
+    pub recommended: BTreeSet<i64>,
+}
+
+pub(crate) fn preview(team: u16) -> Result<Option<Arc<Preview>>> {
+    use crate::domain::{
+        game_service::bench,
+        shared::{game::GameType, injury::apply_availability, player_form::apply_player_form},
+    };
+    use crate::repositories::game_repository::{GameRoundWriter, GameScheduleReader};
+    let Some(fixture) = next_game(team)? else {
+        return Ok(None);
+    };
+    let repo = &app_context().game_repository;
+    let mut game = repo
+        .pending_games(Some(fixture.id))?
+        .pop()
+        .context("Fixture changed")?;
+    let settings = repo.load_simulation_settings()?;
+    let history = bench::history(repo, &game)?;
+    if settings.player_form {
+        apply_player_form(&mut game, settings.scheduled_game_seed);
+    }
+    let injuries = if settings.player_injuries && !matches!(game.game_type, GameType::Exhibition) {
+        repo.load_player_injury_history(&game)?
+    } else {
+        Default::default()
+    };
+    let roster = if game.home_team.id == team {
+        &mut game.home_team
+    } else {
+        &mut game.away_team
+    };
+    let mut players: Vec<_> = roster
+        .players
+        .iter()
+        .map(|p| Candidate {
+            id: p.info.id,
+            name: p.info.full_name(),
+            position: p.defense_skills.position,
+            fatigue: bench::fatigue(p, &history),
+            available: true,
+        })
+        .collect();
+    apply_availability(roster, &injuries, game.planned_date);
+    for p in &mut players {
+        p.available = roster.players.iter().any(|q| q.info.id == p.id);
+    }
+    players.sort_by_key(|p| {
+        (
+            crate::domain::shared::player::Position::ALL
+                .iter()
+                .position(|pos| *pos == p.position),
+            p.id,
+        )
+    });
+    let recommended = bench::automatic(roster, &history, game.base_four_seam_speed);
+    Ok(Some(Arc::new(Preview {
+        fixture,
+        players,
+        recommended,
+    })))
 }
 
 pub fn next_game(team: u16) -> Result<Option<Fixture>> {
@@ -105,6 +181,7 @@ pub enum Finish {
 
 struct Session {
     team: u16,
+    selected: Option<BTreeSet<i64>>,
     bench: Bench,
     commands: Receiver<Command>,
     frames: UnboundedSender<Frame>,
@@ -120,6 +197,9 @@ struct Session {
 impl CountControl for Session {
     fn team_id(&self) -> u16 {
         self.team
+    }
+    fn selected_players(&self) -> Option<&BTreeSet<i64>> {
+        self.selected.as_ref()
     }
     fn delegated(&self) -> bool {
         // A manual PH/PR may have a reserved defender. Keep that reservation
@@ -202,6 +282,7 @@ impl CountControl for Session {
 pub fn play(
     fixture: Fixture,
     mode: Mode,
+    selected: Option<BTreeSet<i64>>,
     commands: Receiver<Command>,
     frames: UnboundedSender<Frame>,
     interval: Duration,
@@ -237,6 +318,7 @@ pub fn play(
     stat_cache::ensure_ready(&db)?;
     let mut session = Session {
         team: fixture.team,
+        selected: if mode == Mode::Manual { selected } else { None },
         bench: Bench::default(),
         commands,
         frames,

@@ -967,9 +967,30 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
     h.click("nav-9").await?;
     h.save(output,"live-schedule")?;
     anyhow::ensure!(h.html().contains("id=\"live-pause\"") && !h.html().contains("id=\"live-step\""));
+    let preview = live::preview(team)?.unwrap();
+    let schedule = h.html();
+    anyhow::ensure!(schedule.matches("id=\"bench-player-").count() == registered.len());
+    for id in &registered {
+        anyhow::ensure!(schedule.contains(&format!("id=\"bench-player-{id}\"")));
+    }
+    let arms = preview.players.iter().filter(|p|p.available && p.position == Position::P);
+    let alternate = arms.clone().find(|p|!preview.recommended.contains(&p.id));
+    if let Some(arm) = alternate {
+        anyhow::ensure!(schedule.contains("26 / 26"));
+        for p in arms.filter(|p|preview.recommended.contains(&p.id)) {
+            h.input(&format!("bench-player-{}",p.id),"change","false").await?;
+        }
+        anyhow::ensure!(h.html().split_once("id=\"live-manual\"").unwrap().1.split('>').next().unwrap().contains("disabled"));
+        h.input(&format!("bench-player-{}",arm.id),"change","true").await?;
+        h.save(output,"live-bench-manual")?;
+    }
     h.click("live-manual").await?;
     h.save(output,"live-opening")?;
     let opening = h.html();
+    if let Some(arm) = alternate {
+        anyhow::ensure!(opening.split_once("class=\"live-matchup\"").unwrap().1.split("</span>").next().unwrap().contains(&arm.name),
+            "manual play did not start the only selected pitcher");
+    }
     for marker in [
         "id=\"live-delegate\"", "data-count=\"0\"", "data-pitches=\"0\"", "id=\"live-step\"", "id=\"live-exit\"",
         "class=\"replay-field-diagram\"", "class=\"pitch-zone\"", "class=\"replay-history\"",
@@ -1084,12 +1105,14 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
     let (tx,rx) = std::sync::mpsc::channel();
     let (updates,mut frames) = tokio::sync::mpsc::unbounded_channel();
     tx.send(Command::Pause)?;
-    let worker = tokio::task::spawn_blocking(move || live::play(fixture,Mode::Auto,rx,updates,Duration::from_millis(5)));
+    let worker = tokio::task::spawn_blocking(move || live::play(fixture,Mode::Auto,None,rx,updates,Duration::from_millis(5)));
     let mut replacements = HashMap::new();
     let mut delegated = false;
     while let Some(frame) = frames.recv().await {
         anyhow::ensure!(!delegated, "intermediate update after delegation");
         if !frame.paused { continue; }
+        anyhow::ensure!(frame.game.home_team.players.len() <= 26 && frame.game.away_team.players.len() <= 26);
+        anyhow::ensure!(frame.choices.iter().all(|c|preview.recommended.contains(&c.incoming.id)));
         anyhow::ensure!(frame.notice.is_none(), "substitution failed: {:?}",frame.notice);
         let mut requests = Vec::new();
         for choice in &frame.choices {

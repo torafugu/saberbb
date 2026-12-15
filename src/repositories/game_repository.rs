@@ -527,10 +527,9 @@ impl ProcessedGameReader for SqlGameRepository {
     }
 }
 
-impl GameScheduleReader for SqlGameRepository {
-    #[tracing::instrument(skip(self), err)]
-    fn load_game_schedules_to_process(&self) -> Result<Vec<GameSchedule>, AppError> {
-        info!("load_game_schedules_to_process() started");
+impl SqlGameRepository {
+    // A managed team's next fixture can be beyond the current round after a bye.
+    pub(crate) fn pending_games(&self, fixture: Option<u32>) -> Result<Vec<GameSchedule>, AppError> {
         let weather = self.weather_column()?;
         let query = format!("SELECT
                             g.id AS game_id,
@@ -548,11 +547,7 @@ impl GameScheduleReader for SqlGameRepository {
                             COALESCE(l.max_inning, 12) AS max_inning,
                             COALESCE(l.base_four_seam_speed, 40.833) AS base_four_seam_speed
                             FROM game g
-                            INNER JOIN game_season s
-                    	        ON s.current_season = g.season
-						        AND s.current_round_seq = g.round_seq
-					        LEFT JOIN 
-                		        team t_away ON g.away_team_id = t_away.id
+                            LEFT JOIN team t_away ON g.away_team_id = t_away.id
             		        LEFT JOIN 
                 		        team t_home ON g.home_team_id = t_home.id
                             LEFT JOIN
@@ -560,10 +555,13 @@ impl GameScheduleReader for SqlGameRepository {
                             LEFT JOIN
                                 league l ON t_away.league_id = l.id
                             WHERE g.actual_date IS NULL AND {weather} IS NOT 'Rain'
+                              AND (g.id = ?1 OR (?1 IS NULL AND EXISTS (
+                                  SELECT 1 FROM game_season s WHERE s.current_season = g.season
+                                  AND s.current_round_seq = g.round_seq)))
                             ORDER BY g.planned_date, g.seq, g.id");
         let mut game_schedules = self
             .db_client
-            .query_rows::<GameSchedule>(&query, params![])?;
+            .query_rows::<GameSchedule>(&query, params![fixture])?;
 
         for game_schedule in &mut game_schedules {
             game_schedule.away_team.players = self.load_team_players(game_schedule.away_team.id)?;
@@ -578,6 +576,14 @@ impl GameScheduleReader for SqlGameRepository {
             game_schedule.home_team.manager=crate::repositories::batting_personnel_repository::load_team_manager(&conn,game_schedule.home_team.id).map_err(AppError::Internal)?;
         }
         Ok(game_schedules)
+    }
+}
+
+impl GameScheduleReader for SqlGameRepository {
+    #[tracing::instrument(skip(self), err)]
+    fn load_game_schedules_to_process(&self) -> Result<Vec<GameSchedule>, AppError> {
+        info!("load_game_schedules_to_process() started");
+        self.pending_games(None)
     }
 
     fn load_season_roster_swing_powers(&self, season: u16) -> Result<Vec<f64>, AppError> {
