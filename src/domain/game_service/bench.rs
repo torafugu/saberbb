@@ -1,5 +1,7 @@
 //! Game-day eligibility, including the starters. First-team registration is unchanged.
 use super::*;
+pub(crate) use crate::domain::shared::coverage::missing;
+use crate::domain::shared::coverage::{Roles, cover};
 use crate::domain::shared::{pitcher_fatigue::PitcherFatigue, player::Player, team::Team};
 use crate::domain::strategy::pitcher_evaluation::{PitcherAttributeRating, rotation_score};
 
@@ -64,7 +66,7 @@ pub(crate) fn automatic(team: &Team, history: &ReplayPregame, speed: f64) -> BTr
                 rotation_score(ability, id, &history.pitching_stats),
             ));
         } else {
-            bats.push((id, pos, form.score(strategy, p, pos)));
+            bats.push((id, Roles::new(p), form.score(strategy, p, pos)));
         }
     }
     arms.sort_by(|a, b| {
@@ -74,17 +76,13 @@ pub(crate) fn automatic(team: &Team, history: &ReplayPregame, speed: f64) -> BTr
     });
     bats.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
     let mut ids = BTreeSet::new();
-    // Reserve each required position, then a backup catcher and the best remaining bats.
-    for pos in Position::ALL
-        .into_iter()
-        .filter(|p| !matches!(p, Position::P | Position::DH))
-    {
-        if let Some((id, _, _)) = bats.iter().find(|b| b.1 == pos) {
-            ids.insert(*id);
-        }
+    // Cover the entire field with distinct players before filling spare slots.
+    let roles: Vec<_> = bats.iter().map(|b| b.1).collect();
+    for index in cover(&roles).into_iter().flatten() {
+        ids.insert(bats[index].0);
     }
-    if let Some((id, _, _)) = bats.iter().filter(|b| b.1 == Position::C).nth(1) {
-        ids.insert(*id);
+    for b in bats.iter().filter(|b| b.1.allows(Position::C)).take(2) {
+        ids.insert(b.0);
     }
     let arm_count = PITCHERS.max(LIMIT.saturating_sub(bats.len()));
     ids.extend(arms.iter().take(arm_count).map(|a| a.0));
@@ -95,18 +93,6 @@ pub(crate) fn automatic(team: &Team, history: &ReplayPregame, speed: f64) -> BTr
         ids.insert(id);
     }
     ids
-}
-
-pub(crate) fn missing(positions: impl Iterator<Item = Position>) -> Vec<Position> {
-    let positions: Vec<_> = positions.collect();
-    let mut missing: Vec<_> = Position::ALL
-        .into_iter()
-        .filter(|p| *p != Position::DH && !positions.contains(p))
-        .collect();
-    if missing.is_empty() && positions.iter().filter(|p| **p != Position::P).count() < 9 {
-        missing.push(Position::DH);
-    }
-    missing
 }
 
 pub(super) fn apply(
@@ -126,7 +112,7 @@ pub(super) fn apply(
                 "The selected roster changed. Reload the game."
             );
             ensure!(
-                missing(team.players.iter().map(|p| p.defense_skills.position)).is_empty(),
+                missing(team.players.iter().map(Roles::new)).is_empty(),
                 "Incomplete starting lineup"
             );
         } else if team.players.len() > LIMIT {
@@ -157,6 +143,47 @@ mod tests {
     }
 
     #[test]
+    fn secondary_positions_cover_distinct_slots_in_the_bench_and_lineup() {
+        use crate::domain::{
+            random_provider::FixedRng, shared::player::FielderType, test_support::fielder_info,
+        };
+        let mut team = roster();
+        team.players.retain(|p| p.info.id != 6);
+        assert_eq!(
+            missing(team.players.iter().map(Roles::new)),
+            vec![Position::SS]
+        );
+        let mut field = fielder_info(FielderType::MiddleInfielder);
+        field.throw_speed = 41.;
+        team.players
+            .last_mut()
+            .unwrap()
+            .defense_skills
+            .middle_infielder = Some(field);
+        let ids = automatic(&team, &ReplayPregame::default(), 40.833);
+        assert!(ids.contains(&31));
+        team.players.retain(|p| ids.contains(&p.info.id));
+        assert!(missing(team.players.iter().map(Roles::new)).is_empty());
+        let lineup = team.lineup(&mut FixedRng::new(0.)).unwrap();
+        let ss = lineup
+            .players
+            .iter()
+            .find(|p| p.fielding_position == Some(Position::SS))
+            .unwrap();
+        assert_eq!(ss.id, 31);
+        assert_eq!(ss.fielder.unwrap().throw_speed, 41.);
+        assert_eq!(
+            lineup
+                .players
+                .iter()
+                .map(|p| p.id)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            10
+        );
+    }
+
+    #[test]
     fn rested_pitchers_take_priority_even_with_a_worse_record() {
         let team = roster();
         let mut h = ReplayPregame::default();
@@ -183,7 +210,15 @@ mod tests {
             positions.clone().filter(|p| *p == Position::P).count(),
             PITCHERS
         );
-        assert!(missing(positions).is_empty());
+        assert!(
+            missing(
+                team.players
+                    .iter()
+                    .filter(|p| b.contains(&p.info.id))
+                    .map(Roles::new)
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -215,22 +250,23 @@ mod tests {
         let selected = automatic(&team, &ReplayPregame::default(), 40.833);
         assert_eq!(selected.len(), 26);
         assert!(selected.contains(&1));
-        assert_eq!(
-            missing(Position::ALL.into_iter().filter(|p| *p != Position::SS)),
-            vec![Position::SS]
-        );
-        assert_eq!(
-            missing(Position::ALL.into_iter().filter(|p| *p != Position::DH)),
-            vec![Position::DH]
-        );
-        assert!(
+        let check = |positions: Vec<Position>| {
             missing(
-                Position::ALL
+                positions
                     .into_iter()
-                    .filter(|p| *p != Position::DH)
-                    .chain([Position::C])
+                    .map(|pos| Roles::new(&player(1, pos, None))),
             )
-            .is_empty()
-        );
+        };
+        let without = |pos| {
+            Position::ALL
+                .into_iter()
+                .filter(|p| *p != pos)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(check(without(Position::SS)), vec![Position::SS]);
+        assert_eq!(check(without(Position::DH)), vec![Position::DH]);
+        let mut roles = without(Position::DH);
+        roles.push(Position::C);
+        assert!(check(roles).is_empty());
     }
 }

@@ -45,9 +45,12 @@ pub(super) fn panel(
                                         let id = p.id;
                                         let checked = selected.contains(&id);
                                         let fatigue = format!("{:.0}%",p.fatigue * 100.);
+                                        let positions = Position::ALL.into_iter()
+                                            .filter(|&pos| p.roles.allows(pos))
+                                            .map(|pos| pos.long().to_string()).collect::<Vec<_>>().join(" / ");
                                         let recommended = preview.recommended.clone();
                                         rsx! {
-                                            label { key:"{id}", class: if checked {"bench-row chosen"} else {"bench-row"},
+                                            label { key:"{id}", title:positions, class: if checked {"bench-row chosen"} else {"bench-row"},
                                                 input { id:format!("bench-player-{id}"), r#type:"checkbox", checked,
                                                     disabled: !p.available || (!checked && selected.len()>=LIMIT),
                                                     onchange:move |evt| {

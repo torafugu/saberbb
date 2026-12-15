@@ -165,40 +165,31 @@ pub(crate) fn apply_availability(team: &mut Team, injuries: &InjuryHistory, date
             p.info.id,
         )
     };
-    for position in Position::ALL.into_iter().filter(|pos| *pos != Position::DH) {
-        let at_position = |p: &&Player| p.defense_skills.position == position;
-        if !team.players.iter().filter(at_position).any(available)
-            && let Some(backup) = team
-                .players
-                .iter()
-                .filter(at_position)
-                .min_by_key(emergency_order)
-        {
-            keep.insert(backup.info.id);
-        }
-    }
-    let can_bat =
-        |p: &&Player| p.defense_skills.position != Position::P && p.offense_skills.batter.is_some();
-    let available_batters = team
+    use super::coverage::{Roles, cover};
+    // Only retain emergency players who increase the number of fillable slots.
+    let mut roles: Vec<_> = team
         .players
         .iter()
-        .filter(can_bat)
-        .filter(|p| available(p) || keep.contains(&p.info.id))
-        .count();
-    if available_batters < 9 {
-        let mut extras: Vec<_> = team
-            .players
-            .iter()
-            .filter(can_bat)
-            .filter(|p| !available(p) && !keep.contains(&p.info.id))
-            .collect();
+        .filter(|p| available(p))
+        .map(Roles::new)
+        .collect();
+    let mut filled = cover(&roles).iter().flatten().count();
+    if filled < Position::ALL.len() {
+        let mut extras: Vec<_> = team.players.iter().filter(|p| !available(p)).collect();
         extras.sort_by_key(emergency_order);
-        keep.extend(
-            extras
-                .into_iter()
-                .take(9 - available_batters)
-                .map(|p| p.info.id),
-        );
+        for player in extras {
+            roles.push(Roles::new(player));
+            let count = cover(&roles).iter().flatten().count();
+            if count > filled {
+                keep.insert(player.info.id);
+                filled = count;
+                if filled == Position::ALL.len() {
+                    break;
+                }
+            } else {
+                roles.pop();
+            }
+        }
     }
     team.players
         .retain(|p| available(p) || keep.contains(&p.info.id));

@@ -1,3 +1,4 @@
+pub(crate) mod coverage;
 pub mod batter_pitch_history;
 pub mod batting_timing_or;
 pub mod ball;

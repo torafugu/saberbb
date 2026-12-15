@@ -1,3 +1,4 @@
+use super::coverage;
 use super::player::Position;
 use crate::domain::random_provider::RandomProvider;
 use crate::domain::resolver::fielding_physics::FielderRiskTolerance;
@@ -10,7 +11,6 @@ use crate::domain::strategy::position_player_usage::{
     ManagerLineupStrategy, PositionPlayerPregame,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::sync::Arc;
 use validator::Validate;
 
@@ -62,64 +62,44 @@ impl Team {
                 manager.lineup_strategy
             });
 
-        let mut position_map = self.init_position_hashmap();
-
-        for player in &self.players {
-            position_map
-                .entry(player.defense_skills.position)
-                .or_insert_with(Vec::new)
-                .push(player);
-        }
-
-        let mut selected_player_ids = Vec::new();
-
-        for position in Position::ALL
-            .into_iter()
-            .filter(|position| *position != Position::DH)
-        {
-            let vec = position_map.remove(&position).unwrap_or_default();
-            if vec.is_empty() {
-                return Err(GameError::NoPlayerFor(position.to_string()));
+        let mut options = Vec::new();
+        for pos in Position::ALL {
+            let mut candidates: Vec<_> = self
+                .players
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.can_play(pos))
+                .filter(|(_, p)| pos != Position::P || starter.is_none_or(|id| p.info.id == id))
+                .map(|(i, _)| i)
+                .collect();
+            if pos == Position::P && starter.is_some() && candidates.is_empty() {
+                return Err(GameError::Lineup(
+                    "Starting pitcher is not on the roster".into(),
+                ));
             }
-
-            let selected = match starter.filter(|_| position == Position::P) {
-                Some(id) => vec
-                    .iter()
-                    .find(|player| player.info.id == id)
-                    .copied()
-                    .ok_or_else(|| {
-                        GameError::Lineup(format!("Starting pitcher {id} is not on the roster"))
-                    })?,
-                None => select_player(&vec, position, strategy, pregame, rng),
-            };
-            selected_player_ids.push(selected.info.id);
-
-            players.push(player_in_role(selected, position, None)?);
+            if let Some(history) = pregame.filter(|_| pos != Position::P) {
+                let rank = |i: usize| history.score(strategy, &self.players[i], pos);
+                candidates.sort_by(|&a, &b| {
+                    rank(b)
+                        .total_cmp(&rank(a))
+                        .then(self.players[a].info.id.cmp(&self.players[b].info.id))
+                });
+            } else if !candidates.is_empty() && !(pos == Position::P && starter.is_some()) {
+                let pick = rng.gen_range(0, candidates.len() - 1);
+                candidates.swap(0, pick);
+            }
+            // Prefer natural positions. A flexible player can move if that
+            // is the only way to complete the defense.
+            if pos != Position::DH || pregame.is_none() {
+                candidates.sort_by_key(|&i| self.players[i].defense_skills.position != pos);
+            }
+            options.push(candidates);
         }
-
-        let dedicated_dh_candidates = self
-            .players
-            .iter()
-            .filter(|player| player.defense_skills.position == Position::DH)
-            .collect::<Vec<_>>();
-        let bench_batter_candidates = self
-            .players
-            .iter()
-            .filter(|player| !selected_player_ids.contains(&player.info.id))
-            .filter(|player| player.defense_skills.position != Position::P)
-            .filter(|player| player.offense_skills.batter.is_some())
-            .collect::<Vec<_>>();
-        let dh_candidates = if pregame.is_some() || dedicated_dh_candidates.is_empty() {
-            bench_batter_candidates
-        } else {
-            dedicated_dh_candidates
-        };
-
-        if dh_candidates.is_empty() {
-            return Err(GameError::NoPlayerFor(Position::DH.to_string()));
+        let assigned = coverage::assign(&options, self.players.len());
+        for (position, index) in Position::ALL.into_iter().zip(assigned) {
+            let index = index.ok_or_else(|| GameError::NoPlayerFor(position.to_string()))?;
+            players.push(player_in_role(&self.players[index], position, None)?);
         }
-        let dh = select_player(&dh_candidates, Position::DH, strategy, pregame, rng);
-        players.push(player_in_role(dh, Position::DH, None)?);
 
         // Batting order continues to use swing speed.
         let mut batter_ids: Vec<(i64, f64)> = players
@@ -135,36 +115,6 @@ impl Team {
 
         Lineup::new(players)
     }
-
-    fn init_position_hashmap(&self) -> HashMap<Position, Vec<&Player>> {
-        let mut map: HashMap<Position, Vec<&Player>> = HashMap::new();
-        for position in Position::ALL {
-            map.entry(position).or_insert_with(Vec::new);
-        }
-        map
-    }
-}
-
-fn select_player<'a>(
-    candidates: &[&'a Player],
-    role: Position,
-    strategy: ManagerLineupStrategy,
-    pregame: Option<PositionPlayerPregame<'_>>,
-    rng: &mut dyn RandomProvider,
-) -> &'a Player {
-    if let Some(pregame) = pregame.filter(|_| role != Position::P) {
-        let score = |player: &Player| pregame.score(strategy, player, role);
-        return candidates
-            .iter()
-            .copied()
-            .max_by(|a, b| {
-                score(a)
-                    .total_cmp(&score(b))
-                    .then_with(|| b.info.id.cmp(&a.info.id))
-            })
-            .expect("lineup candidates were checked");
-    }
-    candidates[rng.gen_range(0, candidates.len() - 1)]
 }
 
 fn player_in_role(
@@ -174,16 +124,16 @@ fn player_in_role(
 ) -> Result<ActivePlayer, GameError> {
     let Some(polar_position) = FieldingPositions::default().get(position) else {
         return Ok(ActivePlayer {
-                id: player.info.id,
-                batting_order,
-                batter: Some(player.batter()?),
-                runner: player.runner(),
-                fielding_position: None,
-                fielder: None,
-                polar_position: None,
-                pitcher: None,
-                catcher: None,
-            });
+            id: player.info.id,
+            batting_order,
+            batter: Some(player.batter()?),
+            runner: player.runner(),
+            fielding_position: None,
+            fielder: None,
+            polar_position: None,
+            pitcher: None,
+            catcher: None,
+        });
     };
 
     Ok(ActivePlayer {
@@ -196,7 +146,7 @@ fn player_in_role(
         },
         runner: player.runner(),
         fielding_position: Some(position),
-        fielder: Some(player.fielder()?),
+        fielder: Some(player.fielder_at(position)?),
         polar_position: Some(polar_position),
         pitcher: if position == Position::P {
             Some(player.pitcher()?)
@@ -288,7 +238,7 @@ impl Lineup {
         *slot = ActivePlayer {
             id: player.info.id,
             runner: player.runner(),
-            fielder: Some(player.fielder()?),
+            fielder: Some(player.fielder_at(Position::P)?),
             pitcher: Some(player.pitcher()?),
             ..slot.clone()
         };
@@ -315,9 +265,7 @@ impl Lineup {
         replacement: &Player,
         role: Position,
     ) -> Result<u8, GameError> {
-        if !matches!(role, Position::DH | Position::PH | Position::PR)
-            && replacement.defense_skills.position != role
-        {
+        if !replacement.can_play(role) || role == Position::P {
             return Err(GameError::Lineup(format!(
                 "Player {} cannot play {role}",
                 replacement.info.id

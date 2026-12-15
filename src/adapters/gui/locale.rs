@@ -81,7 +81,7 @@ pub fn translate(source:&str,language:Language)->String {
         "ベンチ入り"=>"Game roster", "自動選出に戻す"=>"Reset to recommended roster",
         "疲労度"=>"Fatigue", "出場不可"=>"Unavailable", "手動進行に必要な守備位置"=>"Required positions for manual play",
         "手動進行はチェックした選手で開始します。自動進行は能力・実績・疲労度から選び直します。投手は疲労度を優先します。"=>"Manual play uses the checked players. Auto play selects by ability, results and fatigue, prioritizing rested pitchers.",
-        "登録"=>"Roster", "一軍"=>"First team", "二軍"=>"Farm team",
+        "本職"=>"Primary", "登録"=>"Roster", "一軍"=>"First team", "二軍"=>"Farm team",
         "一軍へ"=>"Promote", "二軍へ"=>"Demote", "再登録可能日"=>"Eligible from",
         "一軍の登録枠が満員です"=>"First team is full",
         "右"=>"R", "左"=>"L", "調子"=>"Form", "怪我"=>"Injury", "備考"=>"Notes",
