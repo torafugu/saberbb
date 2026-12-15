@@ -328,6 +328,7 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     }
     h.click("team-tab-roster").await?;
     let roster = viewing::players(team)?;
+    let active = viewing::registration(team, &roster)?.active;
     for (tab, positions) in [
         ("pitchers", &[Position::P][..]),
         ("catchers", &[Position::C][..]),
@@ -337,15 +338,20 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
         if tab != "pitchers" {
             h.click(&format!("position-tab-{tab}")).await?;
         }
-        let html = h.html();
-        for p in &roster {
-            anyhow::ensure!(
-                html.contains(&format!("id=\"roster-{}\"", p.info.id)) == positions.contains(&p.defense_skills.position),
-                "wrong roster membership for {} on {tab}", p.info.id
-            );
+        for first in [true, false] {
+            let html = h.html();
+            for p in &roster {
+                let expected = positions.contains(&p.defense_skills.position) && active.contains(&p.info.id) == first;
+                anyhow::ensure!(
+                    html.contains(&format!("id=\"roster-{}\"", p.info.id)) == expected,
+                    "wrong roster membership for {} on {tab}, first team = {first}", p.info.id
+                );
+            }
+            h.click(if first { "tier-tab-farm" } else { "tier-tab-first" }).await?;
         }
+        let html = h.html();
         anyhow::ensure!(!html.contains("class=\"manager\"") && !html.contains("class=\"panel player-detail\""), "stale detail on {tab}");
-        if let Some(player) = roster.iter().find(|p| positions.contains(&p.defense_skills.position)) {
+        if let Some(player) = roster.iter().find(|p| positions.contains(&p.defense_skills.position) && active.contains(&p.info.id)) {
             let id = format!("roster-{}", player.info.id);
             h.click(&id).await?;
             let detail = h.html();
@@ -932,12 +938,28 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
             html.split_once(&format!("id=\"roster-move-{id}\""))
                 .is_some_and(|(_, attrs)| attrs.split('>').next().unwrap().contains("disabled"))
         };
+        let first = h.html();
+        anyhow::ensure!(first.contains(&format!("id=\"roster-move-{out}\"")) && !first.contains(&format!("id=\"roster-{incoming}\"")));
+        anyhow::ensure!(!first.contains("基準日") && !first.contains("登録日") && !first.contains("31 / 31"));
+        h.click("tier-tab-farm").await?;
+        h.click("position-tab-catchers").await?;
+        h.click("position-tab-staff").await?;
+        anyhow::ensure!(h.html().contains("class=\"manager\""));
+        h.click("position-tab-pitchers").await?;
         anyhow::ensure!(disabled(&h.html(), incoming));
+        h.click("tier-tab-first").await?;
         h.click(&format!("roster-move-{out}")).await?;
+        anyhow::ensure!(!h.html().contains(&format!("id=\"roster-{out}\"")));
+        h.click("tier-tab-farm").await?;
         h.save(output, "live-registration")?;
         anyhow::ensure!(disabled(&h.html(), out) && !disabled(&h.html(), incoming));
-        anyhow::ensure!(h.html().contains(&(board.date + chrono::Days::new(10)).to_string()));
+        let farm = h.html();
+        let row = farm.split_once(&format!("id=\"roster-move-{out}\"")).unwrap().1.split("</tr>").next().unwrap();
+        anyhow::ensure!(row.contains("</button></td><td><small") && row.contains(&(board.date + chrono::Days::new(10)).to_string()));
         h.click(&format!("roster-move-{incoming}")).await?;
+        anyhow::ensure!(!h.html().contains(&format!("id=\"roster-{incoming}\"")));
+        h.click("tier-tab-first").await?;
+        anyhow::ensure!(h.html().contains(&format!("id=\"roster-{incoming}\"")));
         let updated = viewing::registration(team, &players)?;
         anyhow::ensure!(updated.active.contains(&incoming) && !updated.active.contains(&out));
     }
