@@ -231,7 +231,7 @@ impl Default for SimulationConfig {
             attack_angle: BattingAttributeAdjustment::default(),
             ignored_collision_power_retention: (),
             outfield_turn_max_sec: 0.6,
-            bat_transfer_scale: 1.0,
+            bat_transfer_scale: SCHEDULED_BAT_TRANSFER_SCALE,
             swing_execution: "mixture".into(),
             swing_timing_execution_compression_scale: Some(0.5),
             observe_pitch_timing: true,
@@ -273,6 +273,10 @@ impl SimulationConfig {
         .into_iter()
         .any(&has)
         {
+            // Attribute-based partial profiles predate the 0.99 calibration.
+            if !has("bat_transfer_scale") {
+                self.bat_transfer_scale = 1.0;
+            }
             return;
         }
         if !has("swing_timing_execution_compression_scale") {
@@ -294,7 +298,7 @@ impl SimulationConfig {
             self.bat_control_upper_timing_retention = SCHEDULED_TIMING_BAT_CONTROL_RETENTION;
         }
         if !has("bat_transfer_scale") {
-            self.bat_transfer_scale = SCHEDULED_BAT_TRANSFER_SCALE;
+            self.bat_transfer_scale = 0.98;
         }
         if !has("pitch_border_1_2") {
             self.pitch_border_1_2 = false;

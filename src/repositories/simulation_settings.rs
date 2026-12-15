@@ -105,6 +105,26 @@ mod tests {
     }
 
     #[test]
+    fn new_transfer_default_preserves_saved_profiles_and_raw_speed() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let fresh = SimulationConfig::default();
+        assert_eq!(fresh.bat_transfer_scale, 0.99);
+        assert_eq!(fresh.swing_speed_adjustment().apply(33.0), 33.0);
+        assert_eq!(fresh.swing_speed_adjustment().apply(36.0), 34.0);
+        for (profile, expected) in [
+            (r#"{"swing_speed_multiplier":1.0}"#, 1.0),
+            (r#"{"bat_transfer_scale":0.97}"#, 0.97),
+            (r#"{"bat_transfer_scale":1.0}"#, 1.0),
+        ] {
+            conn.execute("INSERT OR REPLACE INTO simulation_settings VALUES(1,?1)", [profile]).unwrap();
+            assert_eq!(load_or_import(&conn).unwrap().bat_transfer_scale, expected);
+        }
+        save(&conn, &fresh).unwrap();
+        assert_eq!(stored(&conn).unwrap(), Some(fresh));
+    }
+
+    #[test]
     fn saved_settings_are_local_to_one_database_and_validation_preserves_them() {
         let one = Connection::open_in_memory().unwrap();
         let two = Connection::open_in_memory().unwrap();

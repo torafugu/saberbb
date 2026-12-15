@@ -912,9 +912,11 @@ scheduled games.
 cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 7 --bat-transfer-comparison --bat-transfer-batter-id 627 > bat_transfer_2026.json
 ```
 
-Scheduled games use a bat-transfer scale of 0.98 by default. Set
-**Bat contribution to exit speed** in Balance Settings to apply a different scale to
-newly simulated scheduled games. The comparison
+New profiles use a bat-transfer scale of **0.99**. Existing database settings
+are preserved. To adopt this value without resetting other settings, open
+**Balance Settings → Swing speed → Advanced settings → Bat contribution to exit speed**,
+enter 0.99 and save. The swing-speed multiplier remains 1.0. This affects future
+games only. The comparison
 arms explicitly select 1.00, 0.99, and 0.98. The scale multiplies the bat term
 after contact evaluation. The pitch contribution, contact retention, and
 spin formulas use their regular-game settings.
@@ -1300,7 +1302,7 @@ cargo run --locked --release --example offense_season_check -- --season 2026 --g
 ```
 
 Both arms share the regular-game schedule, source pregame history,
-random seeds, and the scheduled bat transfer scale of 0.98. Scheduled
+random seeds, and the same scheduled bat transfer scale. Scheduled
 games first expand the outfield search by 2° per side, then allow additional
 airborne candidates beyond either filter as described in "Paired airborne
 candidate filters". Explicit angle comparisons isolate the original angle

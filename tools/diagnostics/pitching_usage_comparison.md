@@ -58,3 +58,21 @@ day shifts 15% of today's workload into a slower recovery component, plus half
 of entering fatigue above 20%, capped at a combined 60%. The slower component
 has 2.5 times the usual half-life. Injury risk uses the extra workload and a
 multiplier of 1 + 1.5 times that share. These are simulation assumptions.
+
+## Bat-side contribution to exit speed
+
+With `SABERBB_DB` pointing to the source database, run
+`python tools/diagnostics/pitching_usage_comparison.py --season 2026 --bat-transfer --seed 42 --jobs 3`.
+Each case changes only the bat-side contribution to exit speed (1.00, 0.99,
+0.98). The six batting attribute multipliers and pitching policy are shared
+across cases. The simulation uses the saved automatic role switch and manager
+policies, or modern defaults if settings have never been saved. As in the
+roster trials, individual assignments and registrations start empty.
+
+To test an additional upper-tail adjustment, append `--eye-cap 1.10` with a
+full saved batting profile. This fourth case uses 0.99 and caps batting eye
+after the multiplier and offset. Compare it to 0.99 alone. No changes are
+written to the source. Repeat with additional seeds. Inspect
+`splits.all.avg`, `splits.all.era`, `splits.all.hr`, `top_hr`, `top_avg`,
+`top_avg_id`, and `qualified_400`. The batting leader and .400 counts use
+unrounded averages and each team's completed regular games.
