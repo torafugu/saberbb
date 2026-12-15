@@ -371,3 +371,8 @@ td .table-cell-action { border: 0; background: transparent; }
 .bench-row input { accent-color:#146b60; width:16px; height:16px; margin:0; }
 .bench-row:has(input:disabled) { cursor:default; color:#73807b; }
 .bench-row:hover { background:#eaf4f1; }
+.replay-reserves h4 { margin:0; padding:8px; background:#e5efec; color:#21574f; }
+.replay-reserves .reserve-group th { position:static; font-size:12px; }
+.replay-reserves .reserve-group th:first-child { text-align:left; width:auto; padding-left:8px; }
+.replay-reserves td:first-child { color:#637970; font-size:12px; }
+.reserve-note { margin:0; padding:8px; font-size:12px; }

@@ -160,6 +160,9 @@ pub struct GameResult {
     pub innings: Vec<Inning>,
     pub away_total_point: u8,
     pub home_total_point: u8,
+    /// All selected players, including unused reserves, keyed by player ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_roster: BTreeMap<i64, (u16, Position)>,
     pub player_entries: Vec<PlayerGameEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub injuries: Vec<super::injury::PlayerInjury>,
@@ -189,6 +192,7 @@ impl GameResult {
             innings: Vec::new(),
             away_total_point: 0,
             home_total_point: 0,
+            game_roster: BTreeMap::new(),
             player_entries,
             injuries: Vec::new(),
             position_player_workloads: BTreeMap::new(),

@@ -1003,6 +1003,17 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
     for marker in ["id=\"live-pause\"", "id=\"replay-next\"", "data-play=", "class=\"live-result"] {
         anyhow::ensure!(!opening.contains(marker), "unexpected opening element {marker}");
     }
+    anyhow::ensure!(opening.matches("class=\"replay-reserves\"").count() == 2);
+    for p in &preview.players {
+        let starter = opening.contains(&format!("id=\"live-player-{team}-{}\"",p.id));
+        let reserve = opening.contains(&format!("id=\"reserve-player-{team}-{}\"",p.id));
+        let selected = if p.position == Position::P && alternate.is_some() {
+            alternate.is_some_and(|arm| arm.id == p.id)
+        } else {
+            preview.recommended.contains(&p.id)
+        };
+        anyhow::ensure!(!(starter && reserve) && (starter || reserve) == selected);
+    }
     // Exercise the real child DOM across opening, reuse and close/reopen.
     let mut window = None::<Harness>;
     for side in ["away", "home", "away"] {
@@ -1084,7 +1095,11 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
     let id = option(h.html(),"live-in")?;
     h.input("live-in","change",&id).await?;
     h.save(output,"live-substitution")?;
+    anyhow::ensure!(h.html().contains(&format!("id=\"reserve-player-{team}-{id}\"")));
     h.click("live-replace").await?;
+    for used in [&out, &id] {
+        anyhow::ensure!(!h.html().contains(&format!("id=\"reserve-player-{team}-{used}\"")));
+    }
     anyhow::ensure!(h.html().contains(&format!("id=\"live-player-{team}-{id}\"")) && !h.html().contains(&format!("id=\"live-player-{team}-{out}\"")), "lineup link did not follow substitution");
     tokio::time::sleep(Duration::from_millis(3100)).await;
     h.settle().await;
@@ -1150,6 +1165,9 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
         anyhow::ensure!(last.stats.season_average(&last.game, id, 0).is_none(), "future at-bats leaked into opening lineup");
         anyhow::ensure!(last.stats.season_average(&last.game, id, u16::MAX) == figures.season_average, "incorrect final AVG for {id}");
     }
+    for p in &preview.players {
+        anyhow::ensure!(last.stats.game_roster.contains_key(&p.id) == preview.recommended.contains(&p.id));
+    }
     println!("Saved live substitutions: {replacements:?}");
     anyhow::ensure!(live::next_game(team)?.map(|next| next.id) == next_id, "skipped a managed fixture");
     if let Some(next) = next_id {
@@ -1189,6 +1207,10 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
                 .filter_map(|row| row.split_once("</tr>").map(|(cells, _)| cells))
                 .collect()
         }
+        fn reserve_rows(html: &str) -> Vec<&str> {
+            html.split("id=\"reserve-player-").skip(1)
+                .filter_map(|row|row.split_once("</tr>").map(|(cells,_)|cells)).collect()
+        }
         let dom = VirtualDom::new_with_props(panel, next).with_root_context(windows.clone());
         let mut replay = Harness {dom, ids: HashMap::new()};
         let edits = replay.dom.rebuild_to_vec();
@@ -1197,13 +1219,23 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
         replay.click("game-tab-1").await?;
         replay.save(output,"replay-first")?;
         anyhow::ensure!(lineup_rows(&first_html).len() >= 18);
+        anyhow::ensure!(!reserve_rows(&first_html).is_empty());
+        anyhow::ensure!(reserve_rows(&replay.html()) == reserve_rows(&first_html), "opening reserves differ");
         anyhow::ensure!(lineup_rows(&replay.html()) == lineup_rows(&first_html), "first pitch lineup differs from live");
         let end = saved.innings.iter().map(|i| i.counts.len()).sum::<usize>() - 1;
         replay.input("replay-slider","input",&end.to_string()).await?;
         replay.save(output,"replay-final")?;
+        anyhow::ensure!(reserve_rows(&replay.html()) == reserve_rows(&final_html), "final reserves differ");
+        for e in &saved.player_entries {
+            anyhow::ensure!(!replay.html().contains(&format!("id=\"reserve-player-{}-{}\"",e.team_id,e.player.id)));
+        }
         anyhow::ensure!(lineup_rows(&replay.html()) == lineup_rows(&final_html), "final lineup differs from live");
         replay.input("replay-slider","input","0").await?;
         anyhow::ensure!(lineup_rows(&replay.html()) == lineup_rows(&first_html), "rewind retained later stats");
+        anyhow::ensure!(reserve_rows(&replay.html()) == reserve_rows(&first_html), "rewind lost reserves");
+        let reserve = reserve_rows(&first_html)[0].split('"').next().unwrap();
+        replay.click(&format!("reserve-player-{reserve}")).await?;
+        anyhow::ensure!(windows.0.borrow_mut().take().is_some(), "reserve profile did not open");
         let name = lineup_rows(&first_html)[0].split('"').next().unwrap();
         replay.click(&format!("live-player-{name}")).await?;
         anyhow::ensure!(windows.0.borrow_mut().take().is_some(), "replay profile did not open");

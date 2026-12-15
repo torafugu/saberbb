@@ -11,34 +11,16 @@ use std::collections::{BTreeMap, HashMap};
 pub(super) struct Pregame {
     pub(super) bases: BTreeMap<u16, [Option<i64>; 3]>,
     batting: Arc<BTreeMap<i64, (u32, u32)>>,
-    era: BTreeMap<i64, f64>,
+    era: Arc<BTreeMap<i64, f64>>,
 }
 
 impl Pregame {
     pub fn load(db: &DbClient, id: u32) -> Result<Self> {
         let c = db.get_conn()?;
-        let mut q = c.prepare(
-            "SELECT b.player_id,SUM(ab),SUM(single+double+triple+homerun)
-            FROM game_batting_stat_cache b JOIN game g ON g.id=b.game_id
-            JOIN game f ON f.season=g.season AND f.game_type=g.game_type
-            WHERE f.id=?1 AND g.actual_date<=f.planned_date GROUP BY b.player_id",
-        )?;
-        let batting = q
-            .query_map([id], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
-            .collect::<rusqlite::Result<_>>()?;
-        let mut q = c.prepare(
-            "SELECT p.player_id,27.0*SUM(earned_runs)/SUM(outs)
-            FROM game_pitching_stat_cache p JOIN game g ON g.id=p.game_id
-            JOIN game f ON f.season=g.season AND f.game_type=g.game_type
-            WHERE f.id=?1 AND g.actual_date<=f.planned_date GROUP BY p.player_id
-            HAVING SUM(outs)>0 AND SUM(unclassified_runs)=0",
-        )?;
-        let era = q
-            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
+        let rates = stat_cache::pregame_rates(&c, id, true)?;
         Ok(Self {
-            batting: Arc::new(batting),
-            era,
+            batting: rates.pregame_batting,
+            era: rates.pregame_era,
             bases: Default::default(),
         })
     }
@@ -67,6 +49,8 @@ impl Pregame {
         let info = |id: &i64| players.get(id).map(|(_, p)| (*p).clone());
         let mut stats = ReplayMatchups {
             pregame_batting: self.batting.clone(),
+            pregame_era: self.era.clone(),
+            game_roster: g.game_roster.clone(),
             ..Default::default()
         };
         let mut lines = self.batting.as_ref().clone();
