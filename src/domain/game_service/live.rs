@@ -4,6 +4,9 @@ use anyhow::Result;
 
 pub(crate) trait CountControl {
     fn team_id(&self) -> u16;
+    fn selected_players(&self) -> Option<&std::collections::BTreeSet<i64>> {
+        None
+    }
     /// Release this game to the scheduled engine once live lineup changes are settled.
     fn delegated(&self) -> bool {
         false

@@ -1,3 +1,4 @@
+pub(crate) mod bench;
 pub(crate) mod live;
 use live::CountControl;
 use crate::domain::shared::batter_pitch_history::PitchAdaptationMode;
@@ -196,10 +197,6 @@ impl ScheduledGameSimulation {
         control: Option<&mut dyn CountControl>,
     ) -> Result<GameResult> {
         let pregame = ReplayPregame {
-            pitcher_loads: repo.load_pitcher_workload(&schedule)?,
-            pitching_stats: repo.load_pitcher_season_stats(&schedule)?,
-            position_fatigue: repo.load_position_player_fatigue(&schedule)?,
-            batting_form: repo.load_recent_batting_form(&schedule)?,
             batting_timing_or_reference: if self.settings.uses_roster_batting_correction()
                 || (self.settings.batting_timing_or_correction
                     && matches!(schedule.game_type, GameType::Regular))
@@ -208,6 +205,7 @@ impl ScheduledGameSimulation {
             } else {
                 None
             },
+            ..bench::history(repo, &schedule)?
         };
         if self.settings.player_form {
             apply_player_form(&mut schedule, self.settings.scheduled_game_seed);
@@ -271,6 +269,7 @@ impl ScheduledGameSimulation {
         control: Option<&mut dyn CountControl>,
     ) -> Result<GameResult> {
         let settings = &self.settings;
+        bench::apply(&mut schedule, pregame, control.as_deref())?;
         // Match the comparison stream for seeded games. For unseeded games,
         // sample a copy so the forecast never advances the gameplay RNG.
         let forecast_seed = match settings.scheduled_game_seed {

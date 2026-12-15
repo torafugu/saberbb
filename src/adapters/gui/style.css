@@ -357,3 +357,17 @@ td .table-cell-action { border: 0; background: transparent; }
 .tabs.roster-tabs { column-gap:24px; }
 .roster-positions,.roster-tiers { display:flex; gap:7px; }
 .roster-positions { flex-wrap:wrap; }
+.game-bench { background:white; border:1px solid #d5dedc; border-radius:10px; padding:14px 16px; }
+.bench-heading { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+.bench-heading h3 { margin:0; }
+.bench-heading strong { color:#146b60; font-size:18px; }
+.bench-heading button { margin-left:auto; }
+.game-bench [role=alert] { color:#ad381c; }
+.bench-groups { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(235px,100%),1fr)); gap:14px; }
+.bench-groups h4 { display:flex; justify-content:space-between; align-items:center; margin:0; padding:8px 10px; background:#e6efed; border-radius:6px 6px 0 0; }
+.bench-groups h4 span,.bench-row small { font-size:12px; color:#526660; font-weight:400; }
+.bench-row { display:grid; align-items:center; grid-template-columns:18px 2em 1fr auto; gap:5px; padding:6px 9px; border-bottom:1px solid #edf1f0; cursor:pointer; }
+.bench-row.chosen { background:#f4faf8; }
+.bench-row input { accent-color:#146b60; width:16px; height:16px; margin:0; }
+.bench-row:has(input:disabled) { cursor:default; color:#73807b; }
+.bench-row:hover { background:#eaf4f1; }

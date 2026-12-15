@@ -1,0 +1,236 @@
+//! Game-day eligibility, including the starters. First-team registration is unchanged.
+use super::*;
+use crate::domain::shared::{pitcher_fatigue::PitcherFatigue, player::Player, team::Team};
+use crate::domain::strategy::pitcher_evaluation::{PitcherAttributeRating, rotation_score};
+
+pub(crate) const LIMIT: usize = 26;
+const PITCHERS: usize = 10;
+
+pub(crate) fn history(
+    repo: &impl GameScheduleReader,
+    game: &GameSchedule,
+) -> Result<ReplayPregame> {
+    Ok(ReplayPregame {
+        pitcher_loads: repo.load_pitcher_workload(game)?,
+        pitching_stats: repo.load_pitcher_season_stats(game)?,
+        position_fatigue: repo.load_position_player_fatigue(game)?,
+        batting_form: repo.load_recent_batting_form(game)?,
+        ..Default::default()
+    })
+}
+
+pub(crate) fn fatigue(p: &Player, history: &ReplayPregame) -> f64 {
+    let id = &p.info.id;
+    if let Some(pitcher) = &p.defense_skills.pitcher {
+        history.pitcher_loads.get(id).copied().unwrap_or_default()
+            / PitcherFatigue::reference_pitches(pitcher.stamina)
+    } else {
+        history
+            .position_fatigue
+            .get(id)
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
+pub(crate) fn automatic(team: &Team, history: &ReplayPregame, speed: f64) -> BTreeSet<i64> {
+    if team.players.len() <= LIMIT {
+        return team.players.iter().map(|p| p.info.id).collect();
+    }
+    let mut arms = Vec::new();
+    let mut bats = Vec::new();
+    let form = PositionPlayerPregame {
+        fatigue: &history.position_fatigue,
+        batting_form: Some(&history.batting_form),
+    };
+    let strategy = team
+        .manager
+        .as_ref()
+        .map(|m| m.lineup_strategy)
+        .unwrap_or_default();
+    for p in &team.players {
+        let pos = p.defense_skills.position;
+        let id = p.info.id;
+        if pos == Position::P {
+            let ability = p
+                .defense_skills
+                .pitcher
+                .as_ref()
+                .and_then(|pitcher| PitcherAttributeRating::measure(pitcher, speed))
+                .map_or(0., |r| PitcherAttributeWeights::default().score(r));
+            arms.push((
+                id,
+                fatigue(p, history),
+                rotation_score(ability, id, &history.pitching_stats),
+            ));
+        } else {
+            bats.push((id, pos, form.score(strategy, p, pos)));
+        }
+    }
+    arms.sort_by(|a, b| {
+        a.1.total_cmp(&b.1)
+            .then(b.2.total_cmp(&a.2))
+            .then(a.0.cmp(&b.0))
+    });
+    bats.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
+    let mut ids = BTreeSet::new();
+    // Reserve each required position, then a backup catcher and the best remaining bats.
+    for pos in Position::ALL
+        .into_iter()
+        .filter(|p| !matches!(p, Position::P | Position::DH))
+    {
+        if let Some((id, _, _)) = bats.iter().find(|b| b.1 == pos) {
+            ids.insert(*id);
+        }
+    }
+    if let Some((id, _, _)) = bats.iter().filter(|b| b.1 == Position::C).nth(1) {
+        ids.insert(*id);
+    }
+    let arm_count = PITCHERS.max(LIMIT.saturating_sub(bats.len()));
+    ids.extend(arms.iter().take(arm_count).map(|a| a.0));
+    for (id, _, _) in bats {
+        if ids.len() == LIMIT {
+            break;
+        }
+        ids.insert(id);
+    }
+    ids
+}
+
+pub(crate) fn missing(positions: impl Iterator<Item = Position>) -> Vec<Position> {
+    let positions: Vec<_> = positions.collect();
+    let mut missing: Vec<_> = Position::ALL
+        .into_iter()
+        .filter(|p| *p != Position::DH && !positions.contains(p))
+        .collect();
+    if missing.is_empty() && positions.iter().filter(|p| **p != Position::P).count() < 9 {
+        missing.push(Position::DH);
+    }
+    missing
+}
+
+pub(super) fn apply(
+    game: &mut GameSchedule,
+    history: &ReplayPregame,
+    control: Option<&dyn CountControl>,
+) -> Result<()> {
+    for team in [&mut game.away_team, &mut game.home_team] {
+        if let Some(ids) = control
+            .filter(|c| c.team_id() == team.id)
+            .and_then(|c| c.selected_players())
+        {
+            ensure!(ids.len() <= LIMIT, "Too many players selected");
+            team.players.retain(|p| ids.contains(&p.info.id));
+            ensure!(
+                team.players.len() == ids.len(),
+                "The selected roster changed. Reload the game."
+            );
+            ensure!(
+                missing(team.players.iter().map(|p| p.defense_skills.position)).is_empty(),
+                "Incomplete starting lineup"
+            );
+        } else if team.players.len() > LIMIT {
+            let ids = automatic(team, history, game.base_four_seam_speed);
+            team.players.retain(|p| ids.contains(&p.info.id));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{
+        shared::stats::SeasonPitchingLine,
+        test_support::{player, team},
+    };
+
+    fn roster() -> Team {
+        let mut roster = team(1, "Home", 1);
+        roster
+            .players
+            .extend((11..=23).map(|id| player(id, Position::P, None)));
+        roster
+            .players
+            .extend((24..=31).map(|id| player(id, Position::LF, None)));
+        roster
+    }
+
+    #[test]
+    fn rested_pitchers_take_priority_even_with_a_worse_record() {
+        let team = roster();
+        let mut h = ReplayPregame::default();
+        h.pitching_stats.season_total = SeasonPitchingLine {
+            outs: 270,
+            runs: 50,
+        };
+        h.pitching_stats
+            .pitchers
+            .insert(23, SeasonPitchingLine { outs: 180, runs: 0 });
+        let a = automatic(&team, &h, 40.833);
+        assert_eq!(a.len(), LIMIT);
+        assert!(a.contains(&23));
+        h.pitcher_loads.insert(23, 80.);
+        let b = automatic(&team, &h, 40.833);
+        assert!(!b.contains(&23));
+        assert_eq!(b.len(), LIMIT);
+        let positions = team
+            .players
+            .iter()
+            .filter(|p| b.contains(&p.info.id))
+            .map(|p| p.defense_skills.position);
+        assert_eq!(
+            positions.clone().filter(|p| *p == Position::P).count(),
+            PITCHERS
+        );
+        assert!(missing(positions).is_empty());
+    }
+
+    #[test]
+    fn fielders_combine_recent_results_ability_and_fatigue() {
+        let mut team = roster();
+        let mut h = ReplayPregame::default();
+        assert!(!automatic(&team, &h, 40.833).contains(&31));
+        h.batting_form.insert(31, 0.3);
+        assert!(automatic(&team, &h, 40.833).contains(&31));
+        h.position_fatigue.insert(31, 0.9);
+        assert!(!automatic(&team, &h, 40.833).contains(&31));
+        team.players
+            .last_mut()
+            .unwrap()
+            .offense_skills
+            .batter
+            .as_mut()
+            .unwrap()
+            .swing_power = 2.;
+        assert!(automatic(&team, &ReplayPregame::default(), 40.833).contains(&31));
+    }
+
+    #[test]
+    fn spare_slots_and_required_positions() {
+        let mut team = roster();
+        team.players.retain(|p| p.info.id <= 10 || p.info.id >= 24);
+        team.players
+            .extend((32..=45).map(|id| player(id, Position::C, None)));
+        let selected = automatic(&team, &ReplayPregame::default(), 40.833);
+        assert_eq!(selected.len(), 26);
+        assert!(selected.contains(&1));
+        assert_eq!(
+            missing(Position::ALL.into_iter().filter(|p| *p != Position::SS)),
+            vec![Position::SS]
+        );
+        assert_eq!(
+            missing(Position::ALL.into_iter().filter(|p| *p != Position::DH)),
+            vec![Position::DH]
+        );
+        assert!(
+            missing(
+                Position::ALL
+                    .into_iter()
+                    .filter(|p| *p != Position::DH)
+                    .chain([Position::C])
+            )
+            .is_empty()
+        );
+    }
+}

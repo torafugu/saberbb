@@ -19,7 +19,7 @@ const REFERENCE_SPIN_RPM: f64 = 2300.0;
 const PRIOR_OUTS: f64 = 90.0;
 const OPENING_RUNS_PER_OUT: f64 = 4.5 / 27.0;
 
-pub(super) fn rotation_score(prior: f64, player_id: i64, season: &SeasonPitchingStats) -> f64 {
+pub(crate) fn rotation_score(prior: f64, player_id: i64, season: &SeasonPitchingStats) -> f64 {
     let Some(line) = season.pitchers.get(&player_id) else {
         return prior;
     };

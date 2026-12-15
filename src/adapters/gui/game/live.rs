@@ -2,7 +2,9 @@ use super::*;
 use crate::application::management::live::{self, Command, Finish, Frame, Mode};
 use crate::domain::game_service::live::personnel::{OptionForSlot, Role};
 use crate::domain::shared::player::Position;
-use std::{sync::mpsc, time::Duration};
+use std::{collections::BTreeSet, sync::mpsc, time::Duration};
+use crate::domain::game_service::bench::{LIMIT, missing};
+mod selection;
 
 const INTERVAL: Duration = Duration::from_secs(3);
 
@@ -12,7 +14,7 @@ pub(in crate::adapters::gui) fn LiveGame(
     mut active: Signal<bool>,
     mut dirty: Signal<bool>,
 ) -> Element {
-    let mut upcoming = use_resource(move || blocking(move || live::next_game(team)));
+    let mut upcoming = use_resource(move || blocking(move || live::preview(team)));
     let mut manual = use_signal(|| false);
     let mut reviewing = use_signal(|| false);
     let mut commands = use_signal(|| None::<mpsc::Sender<Command>>);
@@ -24,7 +26,8 @@ pub(in crate::adapters::gui) fn LiveGame(
     let mut confirm = use_signal(|| false);
     let mut outgoing = use_signal(|| None::<i64>);
     let mut incoming = use_signal(|| None::<i64>);
-    let fixture = match upcoming.read().as_ref() {
+    let mut edits = use_signal(|| None::<BTreeSet<i64>>);
+    let preview = match upcoming.read().as_ref() {
         Some(Ok(Some(game))) => game.clone(),
         Some(Ok(None)) => {
             return rsx! {p {class:"empty",{tr("担当チームの試合予定がありません。管理画面でスケジュールを作成してください。")}}};
@@ -32,6 +35,13 @@ pub(in crate::adapters::gui) fn LiveGame(
         Some(Err(e)) => return rsx! {ErrorPanel {message:e.clone()}},
         None => return rsx! {p {class:"loading",{tr("試合予定を読み込み中…")}}},
     };
+    let fixture = preview.fixture.clone();
+    let selected = edits().unwrap_or_else(|| preview.recommended.clone());
+    let missing_for = |ids: &BTreeSet<i64>| missing(preview.players.iter()
+        .filter(|p| p.available && ids.contains(&p.id)).map(|p| p.position));
+    let missing_manual = missing_for(&selected);
+    let manual_invalid = !missing_manual.is_empty() || selected.len() > LIMIT;
+    let auto_invalid = !missing_for(&preview.recommended).is_empty();
     let mut send = move |cmd| {
         let delegate = matches!(cmd, Command::Delegate);
         if !waiting()
@@ -54,6 +64,7 @@ pub(in crate::adapters::gui) fn LiveGame(
         "{}  ·  {} vs {}  ·  {}",
         fixture.date, fixture.away, fixture.home, fixture.park
     );
+    let picks = selected.clone();
     let mut start = move |mode| {
         if waiting() {
             return;
@@ -71,6 +82,7 @@ pub(in crate::adapters::gui) fn LiveGame(
             return;
         }
         let game = fixture.clone();
+        let chosen = (mode == Mode::Manual).then(|| picks.clone());
         let (tx, rx) = mpsc::channel();
         let (updates, mut frames) = tokio::sync::mpsc::unbounded_channel();
         commands.set(Some(tx));
@@ -79,7 +91,7 @@ pub(in crate::adapters::gui) fn LiveGame(
         dirty.set(true);
         spawn(async move {
             let worker =
-                tokio::task::spawn_blocking(move || live::play(game, mode, rx, updates, INTERVAL));
+                tokio::task::spawn_blocking(move || live::play(game, mode, chosen, rx, updates, INTERVAL));
             while let Some(frame) = frames.recv().await {
                 reviewing.set(false);
                 current.set(Some(Arc::new(frame)));
@@ -121,13 +133,15 @@ pub(in crate::adapters::gui) fn LiveGame(
                     finished.set(None);
                     error.set(None);
                     manual.set(false);
+                    edits.set(None);
+                    upcoming.clear();
                     upcoming.restart();
                 }, {tr("試合予定を確認")}}
             } else {
                 button {id:format!("live-play"),class:if !manual() {"primary"},aria_pressed:!manual(),
-                    disabled:waiting() || (active() && !paused),onclick:move |_|auto(Mode::Auto),{tr("自動進行")}}
+                    disabled:waiting() || (active() && !paused) || (!active() && auto_invalid),onclick:move |_|auto(Mode::Auto),{tr("自動進行")}}
                 button {id:format!("live-manual"),class:if manual() {"primary"},aria_pressed:manual(),
-                    disabled:waiting() || manual(),onclick:move |_|start(Mode::Manual),{tr("手動進行")}}
+                    disabled:waiting() || manual() || (!active() && manual_invalid),onclick:move |_|start(Mode::Manual),{tr("手動進行")}}
                 if manual() {
                     button {id:format!("live-step"),disabled:waiting() || (active() && !paused),
                         onclick:move |_|send(Command::Advance(Mode::Manual)),{tr("進む")}}
@@ -145,6 +159,7 @@ pub(in crate::adapters::gui) fn LiveGame(
             }
         }
         if !active() && finished().is_none() {
+            {selection::panel(&preview, &selected, &missing_manual, edits)}
             p {class:"muted",{tr("自動進行は3秒ごとに1カウント進みます。手動進行は「進む」で1球ずつ進みます。停止中は担当チームの選手を交代できます。")}}
             p {class:"muted",{tr("当日までの他の試合は自動で処理します。試合結果は終了時に保存されます。")}}
         }
