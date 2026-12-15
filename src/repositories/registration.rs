@@ -3,7 +3,7 @@ use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::HashSet;
 
-// Teams without manual changes use a deterministic selection, including on old databases.
+// Teams without changes use a deterministic selection, including on old databases.
 pub(crate) fn active_ids(conn: &Connection, team: u16, players: &[Player]) -> Result<HashSet<i64>> {
     if conn.table_exists(None, "team_registration")? {
         let mut statement =
@@ -25,12 +25,108 @@ pub(crate) fn active_ids(conn: &Connection, team: u16, players: &[Player]) -> Re
     Ok(initial(players))
 }
 
+use crate::domain::{
+    registration::automatic::Registration,
+    shared::{game::GameResult, team::Team},
+};
+use chrono::{Days, NaiveDate};
+
+const HISTORY: &str = include_str!("../../migrations/ddl/registration_history.sql");
+
+pub(super) fn snapshot(conn: &Connection, team: &Team, date: NaiveDate) -> Result<Registration> {
+    let mut state = Registration {
+        team: team.id,
+        active: active_ids(conn, team.id, &team.players)?,
+        ..Default::default()
+    };
+    if conn.table_exists(None, "team_registration")? {
+        state.locked = conn
+            .prepare("SELECT player_id FROM team_registration WHERE team_id=?1 AND eligible_on>?2")?
+            .query_map((team.id, date), |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+    }
+    if conn.table_exists(None, "registration_history")? {
+        let mut stmt = conn.prepare(
+            "SELECT player_id, moved_on, reason FROM registration_history
+            WHERE team_id=?1 AND moved_on>date(?2,'-10 days') AND moved_on<=?2 AND active=1",
+        )?;
+        let mut rows = stmt.query((team.id, date))?;
+        while let Some(row) = rows.next()? {
+            state.recent.insert(row.get(0)?);
+            let moved: NaiveDate = row.get(1)?;
+            state.resting |= (date - moved).num_days() < 7
+                && matches!(row.get_ref(2)?.as_str()?, "performance" | "fatigue");
+        }
+    }
+    Ok(state)
+}
+
+fn record(
+    conn: &Connection,
+    team: u16,
+    date: NaiveDate,
+    game: Option<u32>,
+    id: i64,
+    promote: bool,
+    reason: &str,
+) -> Result<()> {
+    let eligible = (!promote).then(|| date + Days::new(10));
+    conn.execute("INSERT INTO team_registration(team_id,player_id,active,eligible_on) VALUES(?1,?2,?3,?4)
+        ON CONFLICT(team_id,player_id) DO UPDATE SET active=excluded.active,eligible_on=excluded.eligible_on",
+        (team,id,promote,eligible))?;
+    conn.execute("INSERT INTO registration_history(moved_on,game_id,team_id,player_id,active,eligible_on,reason)
+        VALUES(?1,?2,?3,?4,?5,?6,?7)",(date,game,team,id,promote,eligible,reason))?;
+    Ok(())
+}
+
+pub(super) fn save_plan(
+    tx: &rusqlite::Transaction,
+    game: &GameResult,
+    plan: &Registration,
+) -> Result<()> {
+    if !tx.table_exists(None, "team_registration")? {
+        tx.execute_batch(include_str!(
+            "../../migrations/ddl/team_registration_table.sql"
+        ))?;
+    }
+    tx.execute_batch(HISTORY)?;
+    // Materialize the initial selection only on the first actual change.
+    if !tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM team_registration WHERE team_id=?1)",
+        [plan.team],
+        |r| r.get::<_, bool>(0),
+    )? {
+        tx.execute(
+            "INSERT INTO team_registration(team_id,player_id,active)
+            SELECT team_id,id,0 FROM player_info WHERE team_id=?1",
+            [plan.team],
+        )?;
+        let mut activate =
+            tx.prepare("UPDATE team_registration SET active=1 WHERE team_id=?1 AND player_id=?2")?;
+        for &id in &plan.active {
+            activate.execute((plan.team, id))?;
+        }
+    }
+    for &(id, promote, reason) in &plan.moves {
+        record(
+            tx,
+            plan.team,
+            game.actual_date,
+            Some(game.id),
+            id,
+            promote,
+            reason,
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(feature = "gui")]
 pub(crate) mod moves {
     use super::*;
     use crate::domain::{registration::LIMIT, shared::player::Position};
     use anyhow::ensure;
-    use chrono::{Days, NaiveDate};
+    use chrono::NaiveDate;
     use rusqlite::TransactionBehavior;
     use std::collections::HashMap;
 
@@ -146,15 +242,8 @@ pub(crate) mod moves {
                 insert.execute((team, p.info.id, roster.active.contains(&p.info.id)))?;
             }
         }
-        let eligible = if promote {
-            None
-        } else {
-            Some(roster.date + Days::new(10))
-        };
-        tx.execute(
-            "UPDATE team_registration SET active=?3, eligible_on=?4 WHERE team_id=?1 AND player_id=?2",
-            (team,id,promote,eligible),
-        )?;
+        tx.execute_batch(HISTORY)?;
+        record(&tx, team, roster.date, None, id, promote, "manual")?;
         tx.commit()?;
         Ok(())
     }
@@ -210,6 +299,7 @@ mod tests {
         )?;
         change(&mut db, 1, &players, 1, true)?;
         let state = board(&db, 1, &players)?;
+        assert_eq!(db.query_row("SELECT count(*) FROM registration_history WHERE game_id IS NULL AND reason='manual'",[],|r|r.get::<_,i64>(0))?,4);
         assert_eq!(state.active.len(), 31);
         assert!(state.active.contains(&1) && state.active.contains(&32));
         assert!(!state.active.contains(&2) && state.locked.is_empty());
@@ -224,6 +314,49 @@ mod tests {
         assert!(board(&db, 1, &players)?.missing.contains(&Position::SS));
         change(&mut db, 1, &players, 2, true)?;
         assert!(!board(&db, 1, &players)?.missing.contains(&Position::SS));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod automatic_tests {
+    use super::*;
+    use crate::domain::{
+        shared::player::Position,
+        test_support::{player, team, test_date},
+    };
+
+    #[test]
+    fn automatic_changes_are_atomic_and_follow_the_calendar() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE player_info(id INTEGER PRIMARY KEY, team_id INTEGER)")?;
+        let mut club = team(1, "AAA", 1);
+        club.players
+            .extend((11..=32).map(|id| player(id, Position::LF, None)));
+        for p in &club.players {
+            db.execute("INSERT INTO player_info VALUES(?1,1)", [p.info.id])?;
+        }
+        let date = test_date();
+        let mut plan = snapshot(&db, &club, date)?;
+        assert!(plan.active.remove(&11));
+        assert!(plan.active.insert(32));
+        plan.moves = vec![(11, false, "performance"), (32, true, "performance")];
+        let game = GameResult::new(42, date, &[], &[]);
+        let tx = db.transaction()?;
+        save_plan(&tx, &game, &plan)?;
+        tx.rollback()?;
+        assert!(!db.table_exists(None, "registration_history")?);
+        assert!(snapshot(&db, &club, date)?.active.contains(&11));
+        let tx = db.transaction()?;
+        save_plan(&tx, &game, &plan)?;
+        tx.commit()?;
+        let next = |days| snapshot(&db, &club, date + Days::new(days));
+        assert_eq!(next(1)?.active, plan.active);
+        assert!(next(6)?.resting && !next(7)?.resting);
+        assert!(next(9)?.locked.contains(&11));
+        assert!(next(9)?.recent.contains(&32));
+        assert!(next(10)?.locked.is_empty() && next(10)?.recent.is_empty());
+        assert_eq!(db.query_row("SELECT count(*) FROM registration_history WHERE game_id=42 AND reason='performance'",[],|r|r.get::<_,i64>(0))?,2);
         Ok(())
     }
 }

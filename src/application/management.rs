@@ -66,6 +66,9 @@ pub fn delete_games() -> Result<()> {
 }
 
 fn reset_game_data(conn: &rusqlite::Connection, year: i32) -> Result<()> {
+    if conn.table_exists(None, "registration_history")? {
+        conn.execute("DELETE FROM registration_history", [])?;
+    }
     if conn.table_exists(None, "team_registration")? {
         conn.execute("UPDATE team_registration SET eligible_on=NULL", [])?;
     }
@@ -111,6 +114,9 @@ pub fn delete_players_and_managers() -> Result<()> {
 }
 
 fn clear_personnel(tx: &rusqlite::Connection) -> Result<()> {
+    if tx.table_exists(None, "registration_history")? {
+        tx.execute("DELETE FROM registration_history", [])?;
+    }
     if tx.table_exists(None, "team_registration")? {
         tx.execute("DELETE FROM team_registration", [])?;
     }

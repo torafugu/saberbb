@@ -35,7 +35,7 @@ use crate::domain::strategy::position_player_usage::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use crate::domain::strategy::batting_strategy::BattingStrategySettings;
-use crate::repositories::game_repository::{GameRoundRepository, GameScheduleReader, ReplayPregame};
+use crate::repositories::game_repository::{GameRoundRepository, GameScheduleReader, Registration, ReplayPregame};
 use crate::t;
 use anyhow::{Context, Result, ensure};
 use tracing::info;
@@ -184,7 +184,7 @@ impl ScheduledGameSimulation {
         pitch_budget: Option<u32>,
         record_contact_states: bool,
     ) -> Result<GameResult> {
-        self.simulate_controlled(repo, schedule, rng, pitch_budget, record_contact_states, None)
+        self.simulate_controlled(repo, schedule, rng, pitch_budget, record_contact_states, None, None)
     }
 
     fn simulate_controlled(
@@ -195,7 +195,17 @@ impl ScheduledGameSimulation {
         pitch_budget: Option<u32>,
         record_contact_states: bool,
         control: Option<&mut dyn CountControl>,
+        mut plans: Option<&mut Vec<Registration>>,
     ) -> Result<GameResult> {
+        // Load each day's registration before applying temporary changes in form.
+        let registrations = if plans.is_some() {
+            [
+                repo.registration_before_game(&schedule.away_team, schedule.planned_date)?,
+                repo.registration_before_game(&schedule.home_team, schedule.planned_date)?,
+            ]
+        } else {
+            [None, None]
+        };
         let pregame = ReplayPregame {
             batting_timing_or_reference: if self.settings.uses_roster_batting_correction()
                 || (self.settings.batting_timing_or_correction
@@ -210,13 +220,29 @@ impl ScheduledGameSimulation {
         if self.settings.player_form {
             apply_player_form(&mut schedule, self.settings.scheduled_game_seed);
         }
-        if !self.settings.player_injuries || matches!(schedule.game_type, GameType::Exhibition) {
+        let exhibition = matches!(schedule.game_type, GameType::Exhibition);
+        let injuries = if self.settings.player_injuries && !exhibition {
+            repo.load_player_injury_history(&schedule)?
+        } else {
+            Default::default()
+        };
+        let teams = [&mut schedule.away_team, &mut schedule.home_team];
+        for (team, registration) in teams.into_iter().zip(registrations) {
+            let Some(mut state) = registration else { continue };
+            if !exhibition && control.as_ref().is_none_or(|c| c.team_id() != team.id) {
+                state.review(team, schedule.planned_date, &injuries, &pregame);
+            }
+            team.players.retain(|p| state.active.contains(&p.info.id));
+            if !state.moves.is_empty() && let Some(out) = &mut plans {
+                out.push(state);
+            }
+        }
+        if !self.settings.player_injuries || exhibition {
             return self.simulate_prepared(
                 schedule, rng, pitch_budget, record_contact_states, &pregame, control,
             );
         }
 
-        let injuries = repo.load_player_injury_history(&schedule)?;
         apply_availability(&mut schedule.away_team, &injuries, schedule.planned_date);
         apply_availability(&mut schedule.home_team, &injuries, schedule.planned_date);
         let teams = [schedule.away_team.clone(), schedule.home_team.clone()];
@@ -428,7 +454,7 @@ impl<R: GameRoundRepository> GameService<R> {
 
         let mut game_schedules = self
             .repo
-            .load_game_schedules_to_process()
+            .load_round_candidates()
             .context(t!("error", "function" => "load_game_schedules_to_process"))?;
 
         let mut complete_round = true;
@@ -479,6 +505,7 @@ impl<R: GameRoundRepository> GameService<R> {
             } else {
                 None
             };
+            let mut plans = Vec::new();
             let result = simulation.simulate_controlled(
                 &self.repo,
                 game_schedule,
@@ -486,8 +513,9 @@ impl<R: GameRoundRepository> GameService<R> {
                 None,
                 record_contact_states,
                 control,
+                Some(&mut plans),
             )?;
-            if let Err(e) = self.repo.update_game_result(&result) {
+            if let Err(e) = self.repo.save_round_game(&result, &plans) {
                 eprintln!("{}:{}", t!("error", "function" => "save_game_result"), e);
                 return Err(e.into());
             }
@@ -904,6 +932,7 @@ mod tests {
         settings: SimulationConfig,
         schedules: Vec<GameSchedule>,
         injury_history: InjuryHistory,
+        review_vacancies: bool,
         load_error: bool,
         save_error_at: Option<usize>,
         update_error: bool,
@@ -918,6 +947,7 @@ mod tests {
                 settings: SimulationConfig { scheduled_game_seed: Some(42), ..Default::default() },
                 schedules,
                 injury_history: InjuryHistory::new(),
+                review_vacancies: false,
                 load_error: false,
                 save_error_at: None,
                 update_error: false,
@@ -963,6 +993,14 @@ mod tests {
     }
 
     impl GameScheduleReader for RecordingRepo {
+        fn registration_before_game(&self, team: &Team, _: NaiveDate) -> Result<Option<Registration>> {
+            Ok(self.review_vacancies.then(|| Registration {
+                team: team.id,
+                active: team.players.iter().take(10).map(|p| p.info.id).collect(),
+                ..Default::default()
+            }))
+        }
+
         fn load_game_schedules_to_process(
             &self,
         ) -> std::result::Result<Vec<GameSchedule>, AppError> {
@@ -1781,6 +1819,36 @@ mod tests {
         let disabled = run(false);
         assert!(disabled.player_entries.iter().any(|p| p.player_id == 2 && p.position == Position::C));
         assert!(disabled.injuries.is_empty());
+    }
+
+    #[test]
+    fn delegation_keeps_user_registration_but_batch_handles_both_teams() -> Result<()> {
+        struct Delegated;
+        impl CountControl for Delegated {
+            fn team_id(&self) -> u16 { 1 }
+            fn delegated(&self) -> bool { true }
+            fn before_count(&mut self, _: &mut GameState, _: &GameSchedule) -> Result<()> {
+                Ok(())
+            }
+        }
+        let mut game = schedule(1);
+        game.away_team.players.push(player(11));
+        game.home_team.players.push(player(111));
+        let mut repo = RecordingRepo::new(vec![]);
+        repo.review_vacancies = true;
+        let simulation = ScheduledGameSimulation::new(repo.settings.clone())?;
+        for live in [true, false] {
+            let mut control = Delegated;
+            let mut plans = Vec::new();
+            let result = simulation.simulate_controlled(
+                &repo, game.clone(), Box::new(RealRng::from_seed(42)), None, false,
+                live.then_some(&mut control as &mut dyn CountControl), Some(&mut plans),
+            )?;
+            assert_eq!(plans.len(), if live { 1 } else { 2 });
+            assert_eq!(result.game_roster.contains_key(&11), !live);
+            assert!(result.game_roster.contains_key(&111));
+        }
+        Ok(())
     }
 
     #[test]
