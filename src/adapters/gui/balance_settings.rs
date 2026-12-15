@@ -476,7 +476,15 @@ pub(super) fn BalanceFields(draft: Signal<Draft>, disabled: bool, laboratory: bo
                             }
                             if !attribute.details.is_empty() {
                                 details {
-                                    summary { {bilingual("詳細設定".into(), "Advanced settings".into())} }
+                                    summary {
+                                        {bilingual("詳細設定".into(), "Advanced settings".into())}
+                                        if attribute.details[0].key == "bat_transfer_scale" {
+                                            {bilingual(
+                                                format!("（打球への寄与倍率 {}）", draft.read()["bat_transfer_scale"]),
+                                                format!(" (bat contribution {})", draft.read()["bat_transfer_scale"]),
+                                            )}
+                                        }
+                                    }
                                     div { class: "balance-fields",
                                         for field in attribute.details {
                                             SettingField {key: "{field.key}", field: *field, draft}

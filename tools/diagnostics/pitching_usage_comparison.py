@@ -147,6 +147,40 @@ def summarize(path, season):
                         for k, r in groups.items()})
 
 
+def batting_trial(db, case):
+    """Override only the requested batting parameters on a disposable copy."""
+    schema = Path(__file__).resolve().parents[2] / "migrations/ddl/simulation_settings.sql"
+    db.executescript(schema.read_text())
+    row = db.execute("SELECT settings_json FROM simulation_settings WHERE id=1").fetchone()
+    # Mark an empty DB as a modern profile so legacy defaults are not imported.
+    config = json.loads(row[0]) if row else {"swing_speed_multiplier": 1.0}
+    scale, _, cap = case.partition("_eye_")
+    config["bat_transfer_scale"] = float(scale)
+    if cap:
+        if "batting_eye" not in config:
+            raise ValueError("Save a full batting profile before testing an eye cap")
+        config["batting_eye"]["cap"] = float(cap)
+    db.execute("INSERT OR REPLACE INTO simulation_settings VALUES(1,?)", (json.dumps(config),))
+    return "E" if config.get("pitcher_roles") else "D"
+
+
+def batting_leaders(path):
+    with reader(path) as db:
+        rows = db.execute("""
+            WITH teams AS (
+                SELECT away_team_id AS team FROM game WHERE actual_date IS NOT NULL
+                UNION ALL SELECT home_team_id FROM game WHERE actual_date IS NOT NULL
+            ), games AS (SELECT team,count(*) AS n FROM teams GROUP BY team)
+            SELECT player_id,sum(pa),sum(ab),sum(single+double+triple+homerun),sum(homerun),n
+            FROM game_batting_stat_cache b JOIN player_info p ON p.id=b.player_id
+            JOIN games ON games.team=p.team_id GROUP BY player_id ORDER BY player_id""").fetchall()
+    qualified = [(hits / ab, pid) for pid, pa, ab, hits, _, n in rows
+                 if ab and pa >= (31 * n + 5) // 10]
+    best, leader = max(qualified, default=(None, None))
+    return dict(top_avg=best, top_avg_id=leader, qualified_400=sum(avg >= .4 for avg, _ in qualified),
+                top_hr=max((row[4] for row in rows), default=0))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--season", type=int, required=True)
@@ -156,7 +190,13 @@ def main():
     mode.add_argument("--observed-only", action="store_true")
     mode.add_argument("--policies", action="store_true",
                       help="Compare WinNow, Balanced and Protect with automatic roles")
+    mode.add_argument("--bat-transfer", action="store_true",
+                      help="Compare 1.00, 0.99 and 0.98 with the same pitching policy")
+    parser.add_argument("--eye-cap", type=float,
+                        help="Add a separate 0.99 case with this adjusted batting-eye cap")
     args = parser.parse_args()
+    if args.eye_cap is not None and (not args.bat_transfer or not float("-inf") < args.eye_cap < float("inf")):
+        parser.error("--eye-cap requires --bat-transfer and a finite number")
     if not os.getenv("SABERBB_DB", "").strip():
         parser.error("Set SABERBB_DB to the source database")
     source = Path(os.environ["SABERBB_DB"]).expanduser().resolve()
@@ -179,13 +219,23 @@ def main():
                 with closing(sqlite3.connect(path)) as db, db:
                     db.executescript((root / "migrations/ddl/bullpen_policy.sql").read_text())
                     db.execute("INSERT OR REPLACE INTO bullpen_policy SELECT team_id,manager_id,? FROM team_manager", (case,))
-            process(binary, path, args.seed, "E" if args.policies else case)
+            trial = "E" if args.policies else case
+            if args.bat_transfer:
+                with closing(sqlite3.connect(path)) as db, db:
+                    trial = batting_trial(db, case)
+            process(binary, path, args.seed, trial)
             result = summarize(path, args.season)
+            if args.bat_transfer:
+                result.update(batting_leaders(path))
             path.unlink()
             return case, result
 
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             cases = ["WinNow", "Balanced", "Protect"] if args.policies else "ABCDE"
+            if args.bat_transfer:
+                cases = ["1.00", "0.99", "0.98"]
+                if args.eye_cap is not None:
+                    cases.append(f"0.99_eye_{args.eye_cap}")
             results = dict(pool.map(run, cases))
         print(json.dumps(dict(season=args.season, seed=args.seed, cases=results), indent=2))
 
