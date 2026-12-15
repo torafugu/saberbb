@@ -606,3 +606,9 @@ pub(crate) fn registration(team: u16, players: &[Player]) -> Result<crate::repos
     let conn = SqlDb::new()?.get_conn()?;
     crate::repositories::registration::moves::board(&conn, team, players)
 }
+
+#[cfg(feature = "gui")]
+pub(crate) fn notices() -> Result<Vec<crate::repositories::registration::notices::Notice>> {
+    let conn = SqlDb::new()?.get_conn()?;
+    Ok(crate::repositories::registration::notices::list(&conn)?)
+}

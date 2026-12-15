@@ -1,0 +1,72 @@
+//! All clubs, including manual moves without a game and dates before opening day.
+use crate::domain::shared::player::Position;
+use chrono::NaiveDate;
+use rusqlite::Connection;
+
+pub(crate) struct Notice {
+    pub id: i64,
+    pub date: NaiveDate,
+    pub team: String,
+    pub first: String,
+    pub last: String,
+    pub position: Option<Position>,
+    pub active: bool,
+    pub eligible: Option<NaiveDate>,
+    pub reason: String,
+}
+
+pub(crate) fn list(conn: &Connection) -> rusqlite::Result<Vec<Notice>> {
+    if !conn.table_exists(None, "registration_history")? {
+        return Ok(Vec::new());
+    }
+    conn.prepare(
+        "SELECT h.id, h.moved_on, COALESCE(t.name, '#' || h.team_id),
+                COALESCE(p.first_name,''), COALESCE(p.last_name,'#' || h.player_id),
+                d.position, h.active, h.eligible_on, h.reason
+         FROM registration_history h
+         LEFT JOIN team t ON t.id=h.team_id
+         LEFT JOIN player_info p ON p.id=h.player_id
+         LEFT JOIN defense_skills d ON d.player_id=h.player_id
+         ORDER BY h.moved_on DESC, h.id DESC",
+    )?
+    .query_map([], |r| {
+        Ok(Notice {
+            id: r.get(0)?,
+            date: r.get(1)?,
+            team: r.get(2)?,
+            first: r.get(3)?,
+            last: r.get(4)?,
+            position: r.get(5)?,
+            active: r.get(6)?,
+            eligible: r.get(7)?,
+            reason: r.get(8)?,
+        })
+    })?
+    .collect()
+}
+
+#[test]
+fn all_clubs_and_manual_moves_in_newest_first_order() -> rusqlite::Result<()> {
+    let db = Connection::open_in_memory()?;
+    assert!(list(&db)?.is_empty());
+    assert!(!db.table_exists(None, "registration_history")?);
+    db.execute_batch(super::HISTORY)?;
+    db.execute_batch(
+        "CREATE TABLE team(id INTEGER, name TEXT);
+        CREATE TABLE player_info(id INTEGER, first_name TEXT, last_name TEXT);
+        CREATE TABLE defense_skills(player_id INTEGER,position TEXT);
+        INSERT INTO team VALUES(1,'A'),(2,'B');
+        INSERT INTO player_info VALUES(7,'太郎','山田');
+        INSERT INTO registration_history VALUES
+        (1,'2026-05-01',NULL,1,7,0,'2026-05-11','manual'),
+        (2,'2026-04-30',5,2,10,1,NULL,'injury'),
+        (3,'2026-05-01',NULL,1,9,1,NULL,'manual');",
+    )?;
+    let rows = list(&db)?;
+    assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [3, 1, 2]);
+    assert_eq!(rows[1].last, "山田");
+    assert_eq!(rows[1].eligible.unwrap().to_string(), "2026-05-11");
+    assert_eq!(rows[2].team, "B");
+    assert!(rows[2].active && rows[2].eligible.is_none());
+    Ok(())
+}

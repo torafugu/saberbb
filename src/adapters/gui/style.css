@@ -376,3 +376,9 @@ td .table-cell-action { border: 0; background: transparent; }
 .replay-reserves .reserve-group th:first-child { text-align:left; width:auto; padding-left:8px; }
 .replay-reserves td:first-child { color:#637970; font-size:12px; }
 .reserve-note { margin:0; padding:8px; font-size:12px; }
+
+.sidebar { overflow-y:auto }
+.notice-table th,.notice-table td { text-align:left; white-space:nowrap }
+.notice-table .notice-up { font-weight:700; color:#087564 }
+.notice-table .notice-down { font-weight:700; color:#99462b }
+.notice-empty { padding:16px 20px; color:#526761 }

@@ -26,7 +26,7 @@ pub const CONTACT_THICKNESS_LIMIT_M: f64 = 0.070;
 /// Trial setting: change to 1.0 for the unscaled control; recorded on every swing.
 pub const CONTACT_TIMING_POSITION_SCALE: f64 = 0.75;
 /// Fraction of the bat-side exit-speed contribution used in scheduled games.
-pub const SCHEDULED_BAT_TRANSFER_SCALE: f64 = 0.99;
+pub const SCHEDULED_BAT_TRANSFER_SCALE: f64 = 0.98;
 /// Default fraction of spatial pitch correction above 50% kept in scheduled games.
 pub const SCHEDULED_SPATIAL_BAT_CONTROL_RETENTION: f64 = 0.75;
 /// Default fraction of timing correction above 50% kept in scheduled games.

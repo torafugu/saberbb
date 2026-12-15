@@ -912,10 +912,10 @@ scheduled games.
 cargo run --locked --release --example offense_season_check -- --season 2026 --games 360 --seeds 7 --bat-transfer-comparison --bat-transfer-batter-id 627 > bat_transfer_2026.json
 ```
 
-New profiles use a bat-transfer scale of **0.99**. Existing database settings
+New profiles use **1.0** in the GUI and lab (absolute bat coefficient **0.98**). Existing database settings
 are preserved. To adopt this value without resetting other settings, open
 **Balance Settings → Swing speed → Advanced settings → Bat contribution to exit speed**,
-enter 0.99 and save. The swing-speed multiplier remains 1.0. This affects future
+enter 1.0 and save. The swing-speed multiplier remains 1.0. Stored settings, logs and diagnostics use the absolute coefficient. This affects future
 games only. The comparison
 arms explicitly select 1.00, 0.99, and 0.98. The scale multiplies the bat term
 after contact evaluation. The pitch contribution, contact retention, and

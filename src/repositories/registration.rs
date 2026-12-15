@@ -360,3 +360,6 @@ mod automatic_tests {
         Ok(())
     }
 }
+
+#[cfg(feature = "gui")]
+pub(crate) mod notices;
