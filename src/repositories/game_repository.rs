@@ -421,6 +421,18 @@ impl GameResultWriter for SqlGameRepository {
                 tx.execute_batch("ALTER TABLE count ADD COLUMN fielding_positions TEXT")?;
             }
             update_game_result_header(&self.db_client, tx, game)?;
+            if !tx.table_exists(None, "game_roster")? {
+                tx.execute_batch(include_str!("../../migrations/ddl/game_roster_table.sql"))?;
+            }
+            tx.execute("DELETE FROM game_roster WHERE game_id=?1", [game.id])?;
+            {
+                let mut insert = tx.prepare(
+                    "INSERT INTO game_roster(game_id,team_id,player_id,position) VALUES(?1,?2,?3,?4)"
+                )?;
+                for (&id, &(team, position)) in &game.game_roster {
+                    insert.execute((game.id, team, id, position))?;
+                }
+            }
             super::batting_stat_cache::ensure_catcher_pitch_columns(tx)?;
             super::fielding_scoring::ensure_schema(tx)?;
 
@@ -2574,6 +2586,7 @@ mod tests {
             crate::domain::shared::stadium::Base::Second.polar_position(),
         );
         let game = GameResult {
+            game_roster: Default::default(),
             position_player_workloads: Default::default(),
             injuries: Vec::new(),
             id: 1,
@@ -2771,6 +2784,7 @@ mod tests {
             ..filtered
         };
         let mut game = GameResult {
+            game_roster: Default::default(),
             position_player_workloads: Default::default(),
             injuries: Vec::new(),
             id: 1,
@@ -3002,6 +3016,7 @@ mod tests {
         seed_players(&repo);
         seed_game(&repo, 1, 2026, 1, 1, None);
         let mut game = GameResult {
+            game_roster: Default::default(),
             position_player_workloads: Default::default(),
             injuries: Vec::new(),
             id: 1,
@@ -3100,6 +3115,7 @@ mod tests {
         seed_game(&repo, 1, 2026, 1, 1, None);
         let ended_history = PlayerGameEntry::new(1, Some(3), Position::P, 0, 1);
         let game = GameResult {
+            game_roster: Default::default(),
             position_player_workloads: Default::default(),
             injuries: Vec::new(),
             id: 1,
@@ -3162,6 +3178,7 @@ mod tests {
         seed_players(&repo);
         seed_game(&repo, 1, 2026, 1, 1, None);
         let game = GameResult {
+            game_roster: Default::default(),
             position_player_workloads: Default::default(),
             injuries: Vec::new(),
             id: 1,
@@ -3335,6 +3352,7 @@ mod tests {
             out: 0,
         };
         let game = GameResult {
+            game_roster: Default::default(),
             position_player_workloads: Default::default(),
             injuries: Vec::new(),
             id: 1,

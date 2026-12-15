@@ -346,7 +346,7 @@ pub fn translate(source:&str,language:Language)->String {
         "代走" => "Pinch runner",
         "投手交代" => "Pitching change",
         "交代する選手" => "Player to replace",
-        "控え選手" => "Bench player",
+        "控え選手" => "Reserves", "ベンチ入り記録なし" => "Game roster unavailable",
         "選手交代" => "Substitute",
         "次の対戦" => "Up next",
         "次の守備" => "Next defense",

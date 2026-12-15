@@ -11,7 +11,7 @@ use std::sync::Mutex;
 // another writer that times out while the first backfill is still running.
 static CACHE_BUILD: Mutex<()> = Mutex::new(());
 #[cfg(feature = "gui")]
-pub(crate) use batting_stat_cache::{ReplayFigures, ScoredAppearance};
+pub(crate) use batting_stat_cache::{pregame_rates, ReplayFigures, ScoredAppearance};
 const CACHE_VERSION: u32 = 14;
 
 pub fn ensure_schema(conn:&Connection)->Result<()> {
@@ -202,6 +202,33 @@ mod tests {
         assert_eq!((next.season_at_bats, next.season_hits, next.era), (2, 1, Some(27.0)));
         let second = load_replay_matchups(&conn, 2).unwrap();
         assert_eq!((second.plays[&1].season_at_bats, second.plays[&1].season_hits), (3, 2));
+    }
+
+    #[test]
+    fn unused_reserves_have_only_pregame_rates_and_legacy_games_have_no_roster() {
+        let conn = fixture();
+        conn.execute_batch("
+            ALTER TABLE game ADD COLUMN season INTEGER DEFAULT 2026;
+            ALTER TABLE game ADD COLUMN seq INTEGER DEFAULT 1;
+            ALTER TABLE game ADD COLUMN game_type TEXT DEFAULT 'Regular';
+            ALTER TABLE player_info ADD COLUMN throw_side TEXT;
+            UPDATE count SET out=seq-1 WHERE game_id=1;
+        ").unwrap();
+        refresh_game(&conn, 1).unwrap();
+        refresh_game(&conn, 2).unwrap();
+        assert!(load_replay_matchups(&conn, 1).unwrap().game_roster.is_empty());
+        conn.execute_batch(include_str!("../../migrations/ddl/game_roster_table.sql")).unwrap();
+        conn.execute_batch("
+            INSERT INTO game_roster VALUES (2,2,42,'P'),(2,1,43,'SS');
+            UPDATE game_pitching_stat_cache SET player_id=42,outs=6,earned_runs=1,unclassified_runs=0 WHERE game_id=1;
+            UPDATE game_batting_stat_cache SET player_id=43 WHERE game_id=1 AND player_id=1;
+        ").unwrap();
+        let replay = load_replay_matchups(&conn, 2).unwrap();
+        assert_eq!(replay.game_roster[&42], (2, crate::domain::shared::player::Position::P));
+        assert_eq!(replay.pregame_era[&42], 4.5);
+        assert_eq!(replay.pregame_batting[&43], (2,1));
+        assert!(!replay.pregame_era.contains_key(&10));
+        assert!(!replay.pregame_batting.contains_key(&1));
     }
 
     #[test]

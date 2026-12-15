@@ -69,6 +69,9 @@ fn reset_game_data(conn: &rusqlite::Connection, year: i32) -> Result<()> {
     if conn.table_exists(None, "team_registration")? {
         conn.execute("UPDATE team_registration SET eligible_on=NULL", [])?;
     }
+    if conn.table_exists(None, "game_roster")? {
+        conn.execute("DELETE FROM game_roster", [])?;
+    }
     for table in GAME_DATA_TABLES {
         conn.execute(&format!("DELETE FROM {table}"), [])
             .with_context(|| format!("failed to delete {table} rows"))?;

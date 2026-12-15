@@ -652,6 +652,11 @@ fn simulate_staffed_game(
         [away.starter(), home.starter()],
         pregame,
     )?;
+    for team in [&schedule.away_team, &schedule.home_team] {
+        state.game_result.game_roster.extend(team.players.iter().map(|p| {
+            (p.info.id, (team.id, p.defense_skills.position))
+        }));
+    }
     if position_player_execution_fatigue
         && let Some(history) = pregame
     {

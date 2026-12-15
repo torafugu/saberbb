@@ -4,7 +4,7 @@ use crate::domain::resolver::running_resolver::loose_pitch_advances_runner;
 use crate::domain::shared::{
     ball::BallLocation,
     game::{GameSchedule, GameType, PitchResult},
-    player::RL,
+    player::{Position, RL},
 };
 use anyhow::Result;
 use chrono::Days;
@@ -650,6 +650,8 @@ pub(crate) struct FinalBattingFigures {
 /// Cumulative batting and pitching figures after each recorded play.
 #[derive(Default)]
 pub(crate) struct ReplayMatchups {
+    pub game_roster: BTreeMap<i64, (u16, Position)>,
+    pub pregame_era: std::sync::Arc<BTreeMap<i64, f64>>,
     pub pregame_batting: std::sync::Arc<BTreeMap<i64, (u32, u32)>>,
     pub batters: BTreeMap<i64, FinalBattingFigures>,
     pub throws: BTreeMap<i64, RL>,
@@ -664,17 +666,41 @@ pub(crate) struct ReplayFigures {
     pub season_hits: u32,
 }
 
-pub(crate) fn load_replay_matchups(conn: &Connection, game: u32) -> Result<ReplayMatchups> {
-    let mut query = conn.prepare(
-        "SELECT b.player_id, SUM(b.ab), SUM(b.single+b.double+b.triple+b.homerun)
-         FROM game current JOIN game g ON g.season=current.season AND g.game_type=current.game_type
-         JOIN game_batting_stat_cache b ON b.game_id=g.id
-         WHERE current.id=?1 AND g.actual_date!='1900-01-01'
-           AND (g.actual_date,COALESCE(g.seq,0),g.id)<(current.actual_date,COALESCE(current.seq,0),current.id)
-           AND b.player_id IN (SELECT player_id FROM player_game_entry WHERE game_id=?1)
-         GROUP BY b.player_id")?;
-    let prior = query.query_map([game], |r| Ok((r.get::<_, i64>(0)?, (r.get::<_, u32>(1)?, r.get::<_, u32>(2)?))))?
+/// Reserves have no appearances yet. Use the same season cutoff in the
+/// pregame screen and saved replay, including the order of doubleheaders.
+pub(crate) fn pregame_rates(conn: &Connection, game: u32, live: bool) -> Result<ReplayMatchups> {
+    let date = if live { "f.planned_date" } else { "f.actual_date" };
+    let cutoff = format!(
+        "JOIN game g ON g.id=b.game_id
+         JOIN game f ON f.season=g.season AND f.game_type=g.game_type
+         WHERE f.id=?1 AND g.actual_date!='1900-01-01'
+           AND (g.actual_date,COALESCE(g.seq,0),g.id)<({date},COALESCE(f.seq,0),f.id)
+         GROUP BY b.player_id"
+    );
+    let mut batting = conn.prepare(&format!(
+        "SELECT b.player_id,SUM(ab),SUM(single+double+triple+homerun)
+         FROM game_batting_stat_cache b {cutoff}"
+    ))?;
+    let prior = batting.query_map([game], |r| Ok((r.get(0)?, (r.get(1)?,r.get(2)?))))?
         .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+    let mut pitching = conn.prepare(&format!(
+        "SELECT b.player_id,27.0*SUM(earned_runs)/SUM(outs)
+         FROM game_pitching_stat_cache b {cutoff}
+         HAVING SUM(outs)>0 AND SUM(unclassified_runs)=0"
+    ))?;
+    let era = pitching.query_map([game], |r| Ok((r.get(0)?,r.get(1)?)))?
+        .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+    Ok(ReplayMatchups { pregame_batting: prior.into(), pregame_era: era.into(), ..Default::default() })
+}
+
+pub(crate) fn load_replay_matchups(conn: &Connection, game: u32) -> Result<ReplayMatchups> {
+    let mut stats = pregame_rates(conn, game, false)?;
+    if conn.table_exists(None, "game_roster")? {
+        let mut roster = conn.prepare("SELECT player_id,team_id,position FROM game_roster WHERE game_id=?1")?;
+        stats.game_roster = roster.query_map([game], |r| Ok((r.get(0)?, (r.get(1)?,r.get(2)?))))?
+            .collect::<rusqlite::Result<_>>()?;
+    }
+    let prior = &stats.pregame_batting;
     let mut hands = conn.prepare("SELECT id,throw_side FROM player_info
         WHERE id IN (SELECT player_id FROM player_game_entry WHERE game_id=?1)")?;
     let throws = hands.query_map([game], |r| Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
@@ -701,5 +727,5 @@ pub(crate) fn load_replay_matchups(conn: &Connection, game: u32) -> Result<Repla
             home_runs: line.homerun,
         })
     }).collect();
-    Ok(ReplayMatchups { throws, plays, batters, pregame_batting: prior.into() })
+    Ok(ReplayMatchups { throws, plays, batters, ..stats })
 }
