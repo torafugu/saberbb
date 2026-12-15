@@ -31,5 +31,6 @@ pub mod simulation_settings;
 #[cfg(feature = "gui")]
 pub(crate) mod game_mode;
 pub(crate) mod pitcher_roles;
+pub(crate) mod bullpen;
 
 pub mod player_injuries;

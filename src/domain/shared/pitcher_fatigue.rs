@@ -10,6 +10,8 @@ pub struct PitcherFatigue {
     pub pitches: u32,
     #[serde(default)]
     pub pickoffs: u32,
+    #[serde(default)]
+    pub warmup: u8,
     pub reference_pitches: f64,
 }
 
@@ -40,6 +42,7 @@ impl PitcherFatigue {
     pub fn leaving_ratio(&self) -> f64 {
         // One pitch consumes 1 / reference_pitches of a fresh pitcher's capacity.
         (self.entering_load
+            + f64::from(self.warmup)
             + f64::from(self.pitches)
             + f64::from(self.pickoffs) * PICKOFF_PITCH_EQUIVALENTS)
             / self.reference_pitches
@@ -81,6 +84,7 @@ mod tests {
                 PitcherFatigue {
                     entering_load,
                     pitches,
+                    warmup: 0,
                     pickoffs: 0,
                     reference_pitches,
                 }

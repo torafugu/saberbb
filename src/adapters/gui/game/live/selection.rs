@@ -62,7 +62,8 @@ pub(super) fn panel(
                                                     }
                                                 }
                                                 span { class:"muted", {p.position.to_string()} }
-                                                span { "{p.name}" if let Some(role) = p.role { "　" {crate::adapters::gui::locale::pitcher_role(role)} } }
+                                                span { "{p.name}" if let Some(role) = p.role { "　" {crate::adapters::gui::locale::pitcher_role(role)}
+                                                    if p.streak>0 { " " {bilingual(format!("直近{}日登板",p.streak),format!("{} straight",p.streak))} } } }
                                                 small { if p.available { "{fatigue}" } else { {tr("出場不可")} } }
                                             }
                                         }

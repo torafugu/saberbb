@@ -14,6 +14,7 @@ pub(crate) fn history(
     game: &GameSchedule,
 ) -> Result<ReplayPregame> {
     Ok(ReplayPregame {
+        bullpen: repo.bullpen_history(game)?,
         pitcher_roles: repo.pitcher_roles(game)?,
         pitcher_loads: repo.load_pitcher_workload(game)?,
         pitching_stats: repo.load_pitcher_season_stats(game)?,
@@ -45,7 +46,7 @@ pub(crate) fn plan(team: &Team, history: &ReplayPregame, speed: f64) -> Plan {
         PitcherAttributeWeights::default(),
         &history.pitching_stats,
     )
-    .plan(&history.pitcher_roles)
+    .plan(team, &history.pitcher_roles, &history.bullpen)
 }
 
 #[cfg(test)]
@@ -109,9 +110,30 @@ pub(crate) fn select(
     }
     let arm_count = if let Some(plan) = plan {
         arms.retain(|a| {
-            Some(a.0) == plan.starter || plan.roles.get(&a.0) != Some(&PitcherRole::Starter)
+            Some(a.0) == plan.starter
+                || plan
+                    .roles
+                    .get(&a.0)
+                    .is_some_and(|r| *r != PitcherRole::Starter)
         });
-        arms.sort_by_key(|a| Some(a.0) != plan.starter);
+        // When more than eight relievers are available, keep specialists
+        // unless resting them, then rank comparable arms by performance.
+        arms.sort_by(|a, b| {
+            let rank = |id, fatigue| {
+                let u = &plan.usage[&id];
+                let tier = plan.policy.tier(fatigue, u.streak, false);
+                (
+                    Some(id) != plan.starter,
+                    tier >= 3,
+                    !matches!(u.role, PitcherRole::Setup | PitcherRole::Closer),
+                    tier,
+                )
+            };
+            rank(a.0, a.1)
+                .cmp(&rank(b.0, b.1))
+                .then(b.2.total_cmp(&a.2))
+                .then(a.0.cmp(&b.0))
+        });
         9
     } else {
         PITCHERS
@@ -379,5 +401,34 @@ mod tests {
                 .reliever_for(21, &BTreeMap::from([(21, 10.)]), 9, 1, true)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn auto_roles_keep_weekly_incumbents_and_replace_vacancies() {
+        use PitcherRole::*;
+        let mut team = roster();
+        let mut h = ReplayPregame::default();
+        let monday = chrono::NaiveDate::from_ymd_opt(2026, 4, 6).unwrap();
+        h.bullpen.today = monday.succ_opt().unwrap();
+        h.bullpen.previous.insert(23, (monday, Starter));
+        h.bullpen.previous.insert(22, (monday, Closer));
+        let a = plan(&team, &h, 40.833);
+        assert_eq!(a.roles[&23], Starter);
+        assert_eq!(a.roles[&22], Closer);
+        for (role, count) in [
+            (Starter, 6),
+            (Long, 1),
+            (Middle, 3),
+            (Setup, 2),
+            (Closer, 1),
+            (MopUp, 1),
+        ] {
+            assert_eq!(a.roles.values().filter(|&&r| r == role).count(), count);
+        }
+        team.players.retain(|p| p.info.id != 22);
+        let b = plan(&team, &h, 40.833);
+        assert!(b.roles.values().any(|&r| r == Closer));
+        h.pitcher_roles.insert(23, Middle);
+        assert_eq!(plan(&team, &h, 40.833).roles[&23], Middle);
     }
 }

@@ -127,6 +127,7 @@ pub(super) fn load_game(conn: &Connection, game: u32) -> Result<BTreeMap<i64, Pi
             entering_load: 0.0,
             pitches,
             pickoffs: row.get(7)?,
+            warmup: 0,
             reference_pitches,
         });
         if let Some(previous_date) = row.get::<_, Option<NaiveDate>>(5)? {
@@ -138,6 +139,17 @@ pub(super) fn load_game(conn: &Connection, game: u32) -> Result<BTreeMap<i64, Pi
                 row.get(6)?,
                 reference_pitches,
             );
+        }
+    }
+    if conn.table_exists(None, "game_bullpen")? {
+        let mut q =
+            conn.prepare("SELECT player_id,entering,warmup FROM game_bullpen WHERE game_id=?1")?;
+        let mut rows = q.query([game])?;
+        while let Some(row) = rows.next()? {
+            if let Some(f) = fatigue.get_mut(&row.get::<_, i64>(0)?) {
+                f.entering_load = row.get(1)?;
+                f.warmup = row.get(2)?;
+            }
         }
     }
     Ok(fatigue)
@@ -180,10 +192,44 @@ pub(super) fn load_before_game(
             current_reference,
         );
     }
+    if conn.table_exists(None, "game_bullpen")? {
+        // Include unused relievers. Official pitches have already decayed above.
+        let mut q = conn.prepare_cached(
+            "SELECT b.player_id,g.actual_date,b.reference_pitches,b.warmup,b.slow_share,
+            COALESCE(w.pitches,0),COALESCE(w.pickoffs,0),COALESCE(s.stamina,0.)
+            FROM game_bullpen b JOIN game g ON g.id=b.game_id JOIN player_info p ON p.id=b.player_id
+            LEFT JOIN game_pitcher_workload w ON w.game_id=b.game_id AND w.player_id=b.player_id
+            LEFT JOIN pitcher_info s ON s.player_id=b.player_id
+            WHERE p.team_id IN (?1,?2) AND (b.warmup>0 OR b.slow_share>0)
+            AND (g.actual_date,COALESCE(g.seq,0),g.id)<(?3,?4,?5)",
+        )?;
+        let mut rows = q.query((
+            game.away_team.id,
+            game.home_team.id,
+            game.planned_date,
+            game.seq,
+            game.id,
+        ))?;
+        while let Some(row) = rows.next()? {
+            let days = (game.planned_date - row.get::<_, NaiveDate>(1)?).num_days();
+            let extra = crate::domain::strategy::bullpen::extra_ratio(
+                days,
+                row.get(2)?,
+                pitch_equivalents(row.get(5)?, row.get(6)?),
+                row.get(3)?,
+                row.get(4)?,
+            );
+            *loads.entry(row.get(0)?).or_default() +=
+                extra * PitcherFatigue::reference_pitches(row.get(7)?);
+        }
+    }
     Ok(loads)
 }
 
 pub fn clear(conn: &Connection) -> Result<()> {
+    if conn.table_exists(None, "game_bullpen")? {
+        conn.execute("DELETE FROM game_bullpen", [])?;
+    }
     if table_exists(conn)? {
         conn.execute("DELETE FROM game_pitcher_workload", [])?;
     }

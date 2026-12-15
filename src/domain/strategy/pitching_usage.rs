@@ -1,4 +1,5 @@
 //! Select pitchers using pregame workload, in-game pitches and an ability evaluation.
+use super::bullpen::{History, Policy, Usage};
 use super::pitcher_evaluation::{PitcherAttributeRating, PitcherAttributeWeights, rotation_score};
 use crate::domain::shared::{
     pitcher_fatigue::{PitchExecutionFatigue, PitcherFatigue},
@@ -6,15 +7,27 @@ use crate::domain::shared::{
     stats::SeasonPitchingStats,
     team::Team,
 };
+use chrono::Datelike;
 use std::collections::BTreeMap;
 
 pub(crate) const MAX_ROTATION_SIZE: usize = 5;
 pub(crate) const RELIEF_FATIGUE_THRESHOLD: f64 = 1.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, strum_macros::AsRefStr, strum_macros::EnumString)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    strum_macros::AsRefStr,
+    strum_macros::EnumString,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub enum PitcherRole {
     Starter,
     Middle,
+    Long,
     Setup,
     Closer,
     MopUp,
@@ -24,6 +37,9 @@ pub enum PitcherRole {
 pub(crate) struct Plan {
     pub starter: Option<i64>,
     pub roles: BTreeMap<i64, PitcherRole>,
+    pub usage: BTreeMap<i64, Usage>,
+    pub policy: Policy,
+    manual: std::collections::BTreeSet<i64>,
 }
 
 struct Candidate<'a> {
@@ -31,6 +47,7 @@ struct Candidate<'a> {
     fatigue: PitcherFatigue,
     ability_score: f64,
     rotation_score: f64,
+    relief_score: f64,
 }
 
 impl Candidate<'_> {
@@ -75,11 +92,13 @@ impl<'a> PitchingStaff<'a> {
                 Some(Candidate {
                     player,
                     ability_score,
+                    relief_score: rotation_score(ability_score, player.info.id, season),
                     rotation_score: rotation_score(prior, player.info.id, season),
                     fatigue: PitcherFatigue {
                         entering_load: loads.get(&player.info.id).copied().unwrap_or_default(),
                         reference_pitches,
                         pitches: 0,
+                        warmup: 0,
                         pickoffs: 0,
                     },
                 })
@@ -108,42 +127,89 @@ impl<'a> PitchingStaff<'a> {
         }
     }
 
-    pub(crate) fn plan(&self, assigned: &BTreeMap<i64, PitcherRole>) -> Plan {
+    pub(crate) fn plan(
+        &self,
+        team: &Team,
+        assigned: &BTreeMap<i64, PitcherRole>,
+        history: &History,
+    ) -> Plan {
         use PitcherRole::*;
-        let id = |c: &Candidate| c.player.info.id;
-        let mut plan = Plan::default();
+        let manager = team.manager.as_ref().map_or(0, |m| m.id);
+        let policy = history.policies.get(&team.id).copied().unwrap_or_default();
+        let mut plan = Plan {
+            policy,
+            ..Default::default()
+        };
+        let mut pool = Vec::new();
         for c in &self.candidates {
-            if let Some(&role) = assigned.get(&id(c)) {
-                plan.roles.insert(id(c), role);
+            let id = c.player.info.id;
+            if let Some(&role) = assigned.get(&id) {
+                plan.roles.insert(id, role);
+                plan.manual.insert(id);
+            } else {
+                pool.push(c);
             }
         }
         let target = self.candidates.len().saturating_sub(1).clamp(1, 6);
-        let mut slots =
-            target.saturating_sub(plan.roles.values().filter(|&&r| r == Starter).count());
-        let mut bullpen = Vec::new();
+        // Preserve incumbents during a calendar week. Re-evaluate on the first
+        // game of the following week with a smaller continuity bonus.
+        for (role, count) in [
+            (Starter, target),
+            (Closer, 1),
+            (Setup, 2),
+            (Long, 1),
+            (MopUp, 1),
+        ] {
+            let slots = count.saturating_sub(plan.roles.values().filter(|&&r| r == role).count());
+            let score = |c: &&Candidate| {
+                let base = match role {
+                    Starter => c.rotation_score,
+                    Long => c.fatigue.reference_pitches / 140.,
+                    MopUp => -c.relief_score,
+                    _ => c.relief_score,
+                };
+                let bonus = match history.previous.get(&c.player.info.id) {
+                    Some((date, old))
+                        if *old == role && date.iso_week() == history.today.iso_week() =>
+                    {
+                        10.
+                    }
+                    Some((_, old)) if *old == role => 0.10,
+                    _ => 0.,
+                };
+                base + bonus
+            };
+            pool.sort_by(|a, b| score(b).total_cmp(&score(a)));
+            for c in pool.drain(..slots.min(pool.len())) {
+                plan.roles.insert(c.player.info.id, role);
+            }
+        }
+        for c in pool {
+            plan.roles.insert(c.player.info.id, Middle);
+        }
         for c in &self.candidates {
-            if plan.roles.contains_key(&id(c)) {
-                continue;
-            }
-            if slots > 0 {
-                plan.roles.insert(id(c), Starter);
-                slots -= 1;
-            } else {
-                bullpen.push(c);
-            }
-        }
-        bullpen.sort_by(|a, b| b.ability_score.total_cmp(&a.ability_score));
-        for role in [Closer, Setup, MopUp] {
-            if !plan.roles.values().any(|&r| r == role) && !bullpen.is_empty() {
-                let index = if role == MopUp { bullpen.len() - 1 } else { 0 };
-                plan.roles.insert(id(bullpen.remove(index)), role);
-            }
-        }
-        for c in bullpen {
-            plan.roles.insert(id(c), Middle);
+            let id = c.player.info.id;
+            plan.usage.insert(
+                id,
+                Usage {
+                    team: team.id,
+                    manager,
+                    role: plan.roles[&id],
+                    streak: history.streak.get(&id).copied().unwrap_or(0),
+                    reference: c.fatigue.reference_pitches,
+                    entering: c.fatigue.entering_load,
+                    warmup: 0,
+                },
+            );
         }
         plan.starter = self.choose(&plan);
         plan
+    }
+
+    pub(crate) fn usage(&self) -> impl Iterator<Item = (i64, Usage)> + '_ {
+        self.plan
+            .iter()
+            .flat_map(|p| p.usage.iter().map(|(&id, u)| (id, u.clone())))
     }
 
     // Manual selection can omit the planned starter or the entire rotation.
@@ -180,44 +246,106 @@ impl<'a> PitchingStaff<'a> {
             .candidates
             .iter()
             .find(|c| c.player.info.id == active)?;
-        let spent = current.fatigue(*loads.get(&active)?) >= RELIEF_FATIGUE_THRESHOLD;
+        let load = *loads.get(&active)?;
+        let starting = Some(active) == plan.starter;
+        let role = |id| plan.roles.get(&id).copied().unwrap_or(Middle);
+        let close = inning >= 7 && (-1..=3).contains(&lead);
+        let high_leverage = inning >= 7 && lead.abs() <= 1;
         let wanted = match (inning, lead) {
+            (9.., 0) if plan.policy == Policy::WinNow => Closer,
+            (7.., -1) if plan.policy == Policy::WinNow => Setup,
             (9.., 1..=3) => Closer,
-            (7..=8, 0..=3) => Setup,
+            (7..=8, 0..=3) | (9.., 0) => Setup,
             (_, ..=-4) => MopUp,
+            (..=5, _) => Long,
             _ => Middle,
         };
-        let role = |id| plan.roles.get(&id).copied().unwrap_or(Middle);
-        if !spent
-            && !(opening
-                && inning >= 8
-                && matches!(wanted, Setup | Closer)
-                && role(active) != wanted)
-        {
+        let limit = match plan.policy {
+            Policy::Protect => 0.80,
+            Policy::Balanced => 0.90,
+            Policy::WinNow if close => 0.85,
+            Policy::WinNow => 0.90,
+        };
+        let fatigue = current.fatigue(load + if starting { 0. } else { 10. });
+        let spent = fatigue >= limit
+            || (!starting
+                && load
+                    >= match role(active) {
+                        Long | MopUp => 50.,
+                        _ => 30.,
+                    });
+        let handoff = opening
+            && (if starting {
+                (plan.policy == Policy::WinNow && close)
+                    || inning >= 8 && lead.abs() <= 3
+                    || inning >= 7 && close && load >= 65.
+                    || inning >= 6 && load >= 85.
+            } else {
+                !matches!(role(active), Long | MopUp) || close || load >= 35.
+            });
+        if !spent && !handoff {
             return None;
         }
+        let rank = |c: &Candidate| {
+            let id = c.player.info.id;
+            let tier = plan.policy.tier(
+                c.fatigue(0.),
+                plan.usage[&id].streak,
+                if plan.policy == Policy::Balanced {
+                    high_leverage
+                } else {
+                    close
+                },
+            );
+            let fit = match role(id) {
+                r if r == wanted => 0,
+                Middle => 1,
+                Setup if close => 1,
+                Long => 2,
+                Starter => 5,
+                Closer if !close => 4,
+                _ => 3,
+            };
+            // A light workload is a small deduction, not an automatic veto.
+            (
+                tier >= 4,
+                tier >= 3,
+                fit,
+                -c.relief_score + [0., 0.025, 0.12, 0.30, 0.60][tier as usize],
+            )
+        };
         self.candidates
             .iter()
             .filter(|c| {
                 let id = c.player.info.id;
-                id != active
-                    && !loads.contains_key(&id)
-                    && c.fatigue(0.) < RELIEF_FATIGUE_THRESHOLD
-                    && (spent || (role(id) == wanted && c.fatigue(0.) < 0.5))
+                if id == active || loads.contains_key(&id) || c.fatigue(0.) >= 1. {
+                    return false;
+                }
+                let (emergency, rest, fit, _) = rank(c);
+                if emergency {
+                    return fatigue >= 1.0;
+                }
+                if rest && !spent {
+                    return false;
+                }
+                if starting && !spent && !matches!(wanted, Middle | Long | MopUp) {
+                    return fit == 0;
+                }
+                if !spent && fit >= 4 {
+                    return false;
+                }
+                true
             })
             .min_by(|a, b| {
-                let rank = |c: &Candidate| {
-                    (
-                        c.fatigue(0.) >= 0.5,
-                        match role(c.player.info.id) {
-                            r if r == wanted => 0,
-                            Middle => 1,
-                            Starter => 3,
-                            _ => 2,
-                        },
-                    )
-                };
-                rank(a).cmp(&rank(b)).then_with(|| compare_fatigue(a, b))
+                rank(a)
+                    .partial_cmp(&rank(b))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| {
+                        plan.manual
+                            .contains(&b.player.info.id)
+                            .cmp(&plan.manual.contains(&a.player.info.id))
+                    })
+                    .then_with(|| a.player.info.id.cmp(&b.player.info.id))
             })
             .map(|c| c.player)
     }

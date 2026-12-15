@@ -7,6 +7,7 @@ use dioxus::prelude::*;
 
 #[component]
 pub(super) fn Roles(mut enabled: Signal<bool>) -> Element {
+    use crate::domain::strategy::bullpen::Policy;
     use PitcherRole::*;
     let mut data = use_resource(move || async move {
         let loaded = blocking(pitching::load).await?;
@@ -43,8 +44,29 @@ pub(super) fn Roles(mut enabled: Signal<bool>) -> Element {
             }
             if !error().is_empty(){p{role:"alert","{error}"}}
             if enabled(){
-                p { {bilingual("自動では先発候補を最大6人選び、当日の先発と救援8人を基本にベンチ入りさせます。8回は同点または3点以内のリードでセットアッパー、9回以降は1〜3点リードで抑えを優先します。4点以上のビハインドでは交代時に敗戦処理を優先します。".into(),"Auto picks up to six starters and normally dresses one starter and eight relievers. Prefer setup in a tied eighth or up by 1–3, a closer up by 1–3 from the ninth, and mop-up relief down by four or more.".into())} }
+                p { {bilingual("一軍投手14人なら先発6・ロング1・中継ぎ3・セットアッパー2・抑え1・敗戦処理1が基本です。自動の役割は週ごとに見直し、欠員は随時補充します。手動指定を優先します。".into(),"A 14-man staff normally has six starters, one long reliever, three middle relievers, two setup pitchers, a closer and a mop-up pitcher. Auto reviews roles weekly and fills vacancies immediately. Manual assignments take priority.".into())} }
+                p { {bilingual("接戦の7〜8回はセットアッパー、1〜3点リードの9回以降は抑えを優先します。救援の準備負荷は登板時10球分、準備のみなら6球分です。連投は疲労回復を遅らせ、怪我が有効な場合は発生リスクも高めます。".into(),"Use setup pitchers in close games in the 7th and 8th and a closer up 1–3 from the 9th. Relief warm-ups cost 10 pitch equivalents, or six if unused. Consecutive outings slow recovery and raise injury risk when injuries are enabled.".into())} }
                 if let Some(team)=settings.team {
+                    label {
+                        {bilingual("担当チームの継投方針　".into(),"Bullpen policy　".into())}
+                        select { id:"bullpen-policy", disabled:saving(), value:settings.policy.as_ref().to_owned(),
+                            onchange:move |evt|{
+                                let Ok(policy)=evt.value().parse::<Policy>() else {return};
+                                saving.set(true);
+                                spawn(async move {
+                                    match blocking(move||pitching::set_policy(team,policy)).await {
+                                        Ok(())=>{error.set(String::new());data.restart();}
+                                        Err(msg)=>error.set(msg),
+                                    }
+                                    saving.set(false);
+                                });
+                            },
+                            option {value:"WinNow",{bilingual("勝利優先".into(),"Win now".into())}}
+                            option {value:"Balanced",{bilingual("バランス".into(),"Balanced".into())}}
+                            option {value:"Protect",{bilingual("体調優先".into(),"Protect arms".into())}}
+                        }
+                    }
+                    p {class:"muted",{bilingual("勝利優先は接戦で疲労が残る主力も起用します。バランスは接戦のみ3連投を許容し、体調優先は早めに交代して3連投を原則避けます。".into(),"Win now tolerates more fatigue in close games. Balanced allows a third straight day in close games. Protect arms hooks earlier and normally avoids three straight days.".into())}}
                     h3 { {bilingual("担当チームの一軍投手".into(),"Managed team's active pitchers".into())} }
                     div {style:"display:grid; grid-template-columns:repeat(auto-fit,minmax(18rem,1fr)); gap:0.6rem 1.5rem",
                         for &(id,ref name,role) in &settings.pitchers {
@@ -63,7 +85,7 @@ pub(super) fn Roles(mut enabled: Signal<bool>) -> Element {
                                         });
                                     },
                                     option { value:"", {bilingual("自動".into(),"Auto".into())} }
-                                    for choice in [Starter,Middle,Setup,Closer,MopUp] {
+                                    for choice in [Starter,Long,Middle,Setup,Closer,MopUp] {
                                         option { value:choice.as_ref().to_owned(), {pitcher_role(choice)} }
                                     }
                                 }
