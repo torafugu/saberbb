@@ -1,0 +1,26 @@
+# Registration, injury and pitcher workload audit
+
+Set `SABERBB_DB` to the SQLite database used for the season. From the repository root, run
+
+```sh
+python tools/diagnostics/roster_audit.py --season 2026 --output roster_audit_2026.json
+```
+
+The script uses only the Python standard library. It opens one read-only transaction, reads completed regular games and does not simulate or rebuild any games. Omit `--output` for stdout. The JSON contains team names and numeric player IDs. Check `warnings` and `pitching.coverage` before interpreting older databases.
+
+## Transactions
+
+- `total`, `teams` and `by_strategy` give both directions by reason and promotions per 100 team games. Strategy attribution uses the current manager assignment and the game's fallback for unset strategies. Past manager changes cannot be reconstructed. Manual moves are included between the first and last completed dates inclusive. Compare `game_linked_promotions` to the pitching usage report.
+- `active_days` and `farm_days` use calendar differences for completed, adjacent opposite moves within a team and player. Initial and unfinished stays are excluded. A retirement ends an active stay and cannot start a return cycle.
+- `players` counts round trips from removal to promotion. Each `returns` entry includes both reasons, the next removal if observed, and timing. `day_10_then_performance_removal` counts a performance removal, return exactly ten days later for any reason, and another performance removal as the next move within the observed season. Inspect `days_to_next_removal` for how long the player stayed up.
+- For position players with a batting cache and game-linked moves, the 14-day regressed OPS adjustment is reconstructed before each game. Zero PA gives a neutral adjustment. This does not imply farm performance improved. Pitcher evaluations instead use season runs and outs.
+
+## Injuries
+
+`player_removal_rate` counts distinct injured players with at least one observed removal during recovery divided by all injured players. `event_removal_rate` uses injury events. Both are fractions. The next transaction must be a removal before full recovery. Same-game moves precede injury except for retirement. Same-day manual moves have no known ordering and are excluded from matching. A later doubleheader game can be matched. Overlapping injuries can share a removal, so check `distinct_removals` and `matched_reasons`. Timing alone does not establish causation. Late injuries may have incomplete follow-up. Team IDs come from the game roster when available, otherwise from current player records.
+
+## Pitching
+
+- `by_consecutive_day` and `relief_by_consecutive_day` count outings with at least one pitch or pickoff. Consecutive dates use the selected season only. A doubleheader counts as two outings on the same streak day. Preparing alone does not extend a streak. The rate is same-game injuries per 100 outings.
+- `selection_by_entering_load` includes unused pitchers with recorded bullpen snapshots. This is a subset of the roster. Compare usage rates below 25%, 25% to below 50%, and 50% or higher. `by_use` uses cached starts, with the relief warmup indicator as a fallback.
+- `by_player`, `by_role` and `overall.total` include preparation-only events. The workload totals use pitches plus 0.25 per pickoff plus recorded warmup equivalents. `slow_equivalents` sums the portion assigned to slower recovery. These sums measure gross work. Mean entering and leaving ratios and peak leaving ratio use snapshots with recorded carried fatigue, including recovery between games. Missing snapshots omit unrecorded warmup work and do not enter fatigue averages.
