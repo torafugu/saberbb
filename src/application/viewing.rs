@@ -57,6 +57,7 @@ pub(crate) mod player_season;
 pub use grades::AbilityGrades;
 
 pub struct RosterStatus {
+    pub(crate) training: std::collections::BTreeMap<i64, crate::domain::registration::farm::Window>,
     pub grades: AbilityGrades,
     pub date: NaiveDate,
     pub season: u16,
@@ -81,12 +82,22 @@ pub fn roster_status(team: u16) -> Result<RosterStatus> {
         .optional()?
         .unwrap_or_else(|| (Local::now().date_naive(), None));
     Ok(RosterStatus {
+        training: Default::default(),
         grades: AbilityGrades::load(&conn)?,
         date,
         season: season.unwrap_or(date.year() as u16),
         seed: crate::repositories::simulation_settings::read_for_replay(&conn)?.scheduled_game_seed,
         injuries: crate::repositories::player_injuries::active_for_team(&conn, team, date)?,
     })
+}
+
+pub(crate) fn team_status(team: u16, players: &[Player], active: &std::collections::HashSet<i64>) -> Result<RosterStatus> {
+    let mut status = roster_status(team)?;
+    let conn = SqlDb::new()?.get_conn()?;
+    status.training = crate::repositories::registration::farm::windows(
+        &conn, team, status.season, status.date, players, |id| active.contains(&id),
+    )?;
+    Ok(status)
 }
 
 pub struct TeamCalendar {

@@ -63,7 +63,7 @@ pub(crate) struct Preview {
 pub(crate) fn preview(team: u16) -> Result<Option<Arc<Preview>>> {
     use crate::domain::{
         game_service::bench,
-        shared::{game::GameType, injury::apply_availability, player_form::apply_player_form},
+        shared::{game::GameType, injury::apply_availability, player_form::apply_with_training},
     };
     use crate::repositories::game_repository::{GameRoundWriter, GameScheduleReader};
     let Some(fixture) = next_game(team)? else {
@@ -77,7 +77,14 @@ pub(crate) fn preview(team: u16) -> Result<Option<Arc<Preview>>> {
     let settings = repo.load_simulation_settings()?;
     let history = bench::history(repo, &game)?;
     if settings.player_form {
-        apply_player_form(&mut game, settings.scheduled_game_seed);
+        let mut windows = std::collections::BTreeMap::new();
+        if matches!(game.game_type, GameType::Regular) {
+            let roster = if game.home_team.id == team { &game.home_team } else { &game.away_team };
+            if let Some(registration) = repo.registration_for_fixture(roster, &game)? {
+                windows = registration.windows;
+            }
+        }
+        apply_with_training(&mut game, settings.scheduled_game_seed, &windows);
     }
     let injuries = if settings.player_injuries && !matches!(game.game_type, GameType::Exhibition) {
         repo.load_player_injury_history(&game)?

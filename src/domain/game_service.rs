@@ -23,7 +23,7 @@ use crate::domain::shared::game::{GameResult, GameSchedule, GameType, TB, Weathe
 use crate::domain::shared::injury::{apply_availability, sample_game_injuries};
 use crate::domain::shared::{
     player::{BatterInfo, Position},
-    player_form::apply_player_form,
+    player_form::apply_with_training,
 };
 use crate::domain::shared::stats::SeasonPitchingStats;
 use crate::domain::strategy::pitcher_evaluation::PitcherAttributeWeights;
@@ -213,7 +213,7 @@ impl ScheduledGameSimulation {
         mut plans: Option<&mut Vec<Registration>>,
     ) -> Result<GameResult> {
         // Load each day's registration before applying temporary changes in form.
-        let registrations = if plans.is_some() && self.trial != Some('A') {
+        let mut registrations = if plans.is_some() && self.trial != Some('A') {
             [
                 repo.registration_for_fixture(&schedule.away_team, &schedule)?,
                 repo.registration_for_fixture(&schedule.home_team, &schedule)?,
@@ -232,8 +232,20 @@ impl ScheduledGameSimulation {
             },
             ..bench::history(repo, &schedule)?
         };
+        // Estimate the farm line from permanent ability, before today's form changes.
+        let seed = self.settings.scheduled_game_seed;
+        for (team, state) in [&schedule.away_team, &schedule.home_team].into_iter().zip(&mut registrations) {
+            let Some(state) = state else { continue };
+            for player in &team.players {
+                let id = player.info.id;
+                if !state.active.contains(&id) && let Some(w) = state.windows.get(&id) {
+                    state.farm_lines.insert(id, w.line(player, seed));
+                }
+            }
+            pregame.farm_windows.append(&mut state.windows);
+        }
         if self.settings.player_form {
-            apply_player_form(&mut schedule, self.settings.scheduled_game_seed);
+            apply_with_training(&mut schedule, seed, &pregame.farm_windows);
         }
         let exhibition = matches!(schedule.game_type, GameType::Exhibition);
         let injuries = if self.settings.player_injuries && !exhibition {
@@ -299,7 +311,7 @@ impl ScheduledGameSimulation {
         pregame: &ReplayPregame,
     ) -> Result<GameResult> {
         if self.settings.player_form {
-            apply_player_form(&mut schedule, self.settings.scheduled_game_seed);
+            apply_with_training(&mut schedule, self.settings.scheduled_game_seed, &pregame.farm_windows);
         }
         self.simulate_prepared(schedule, rng, pitch_budget, record_contact_states, pregame, None)
     }
@@ -2053,7 +2065,7 @@ mod tests {
         assert_eq!(serde_json::to_value(&active).unwrap(), serde_json::to_value(&replay).unwrap());
 
         let mut adjusted = scheduled.clone();
-        apply_player_form(&mut adjusted, seed);
+        crate::domain::shared::player_form::apply_player_form(&mut adjusted, seed);
         let expected: BTreeMap<_, _> = [&adjusted.away_team, &adjusted.home_team]
             .into_iter().flat_map(|team| &team.players)
             .filter(|player| player.defense_skills.position != Position::P)

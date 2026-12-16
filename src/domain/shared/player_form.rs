@@ -139,7 +139,16 @@ fn apply_pitching_form(pitcher: &mut PitcherInfo, form: Form, reference_speed: f
     pitcher.velocity *= 1.0 + 0.006 * form.intensity(speed);
 }
 
+#[cfg(test)]
 pub(crate) fn apply_player_form(game: &mut GameSchedule, seed: Option<u64>) {
+    apply_with_training(game, seed, &Default::default());
+}
+
+pub(crate) fn apply_with_training(
+    game: &mut GameSchedule,
+    seed: Option<u64>,
+    windows: &std::collections::BTreeMap<i64, crate::domain::registration::farm::Window>,
+) {
     let (season, date) = (game.season, game.planned_date);
     for player in game
         .away_team
@@ -148,11 +157,31 @@ pub(crate) fn apply_player_form(game: &mut GameSchedule, seed: Option<u64>) {
         .chain(&mut game.home_team.players)
     {
         let id = player.info.id;
+        let adjusted = |cycle| {
+            windows
+                .get(&id)
+                .map_or(cycle, |w| w.adjust(id, date, seed, cycle))
+                .form()
+        };
         if let Some(pitcher) = &mut player.defense_skills.pitcher {
-            let form = form_cycle_on(id, season, date, seed, pitcher.consistency, true).form();
+            let form = adjusted(form_cycle_on(
+                id,
+                season,
+                date,
+                seed,
+                pitcher.consistency,
+                true,
+            ));
             apply_pitching_form(pitcher, form, game.base_four_seam_speed);
         } else if let Some(batter) = &mut player.offense_skills.batter {
-            let form = batting_form_on(id, season, date, seed, batter.consistency);
+            let form = adjusted(form_cycle_on(
+                id,
+                season,
+                date,
+                seed,
+                batter.consistency,
+                false,
+            ));
             apply_batting_form(batter, form);
         }
     }

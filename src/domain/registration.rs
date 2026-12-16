@@ -1,4 +1,5 @@
 pub(crate) mod automatic;
+pub(crate) mod farm;
 use super::shared::player::{Player, Position};
 use super::strategy::{
     pitcher_evaluation::{PitcherAttributeRating, PitcherAttributeWeights},
