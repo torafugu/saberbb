@@ -41,7 +41,7 @@ pub(super) fn record_game(conn: &Connection, game: &GameResult) -> Result<()> {
     Ok(())
 }
 
-fn read_injury(row: &Row<'_>) -> Result<PlayerInjury> {
+pub(super) fn read_injury(row: &Row<'_>) -> Result<PlayerInjury> {
     let region: String = row.get(1)?;
     let severity: String = row.get(2)?;
     Ok(PlayerInjury {

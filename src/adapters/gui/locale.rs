@@ -64,6 +64,12 @@ pub fn tr(source:&str)->String { translate(source,language()) }
 pub fn translate(source:&str,language:Language)->String {
     if language==Language::Japanese{return source.into();}
     let translated=match source {
+        "一軍復帰見込み"=>"Estimated first-team return",
+        "負傷引退"=>"Injury retirement",
+        "重症・長期離脱"=>"Severe (long-term)",
+        "チーム名"=>"Team",
+        "抹消選手"=>"Deregistered players",
+        "登録選手"=>"Registered players",
         "公示"=>"Transactions", "公示月"=>"Month", "公示日"=>"Date", "区分"=>"Type",
         "全期間"=>"All months", "すべて"=>"All", "出場選手登録"=>"Registered", "登録抹消"=>"Deregistered",
         "入れ替え理由"=>"Reason", "守備位置の補充"=>"Position coverage", "空き枠の補充"=>"Vacancy",

@@ -457,12 +457,35 @@ impl GameResultWriter for SqlGameRepository {
     #[tracing::instrument(skip(self, game, plans), fields(game_id = %game.id), err)]
     fn save_round_game(&mut self, game: &GameResult, plans: &[Registration]) -> Result<(), AppError> {
         info!("save_game_result() started");
+        // A retirement also closes a manually managed roster spot on the injury date.
+        // Keep player_info and all historical contributions intact.
+        let mut retirements = Vec::new();
+        use crate::domain::shared::injury::InjurySeverity;
+        for injury in game.injuries.iter().filter(|i| i.severity == InjurySeverity::CareerEnding) {
+            let conn = self.db_client.get_conn()?;
+            let team: u16 = conn.query_row(
+                "SELECT team_id FROM player_info WHERE id=?1",
+                [injury.player_id],
+                |r| r.get(0),
+            )?;
+            drop(conn);
+            let players = self.load_team_players(team)?;
+            let conn = self.db_client.get_conn()?;
+            let mut active = super::registration::active_ids(&conn, team, &players)?;
+            active.remove(&injury.player_id);
+            retirements.push(Registration {
+                team,
+                active,
+                moves: vec![(injury.player_id, false, "retirement")],
+                ..Default::default()
+            });
+        }
         self.db_client.transaction(|tx| {
             if !super::fielding_scoring::has_column(tx, "count", "fielding_positions")? {
                 tx.execute_batch("ALTER TABLE count ADD COLUMN fielding_positions TEXT")?;
             }
             update_game_result_header(&self.db_client, tx, game)?;
-            for plan in plans {
+            for plan in plans.iter().chain(&retirements) {
                 super::registration::save_plan(tx, game, plan).map_err(AppError::Internal)?;
             }
             if !tx.table_exists(None, "game_roster")? {
@@ -2679,6 +2702,35 @@ mod tests {
         assert_eq!(decisions[0].decision, "Win");
         assert_eq!(decisions[1].pitcher.id, 2);
         assert_eq!(decisions[1].decision, "Save");
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn career_ending_injury_retires_player_with_the_game_result() {
+        use crate::domain::shared::injury::{InjuryRegion, InjurySeverity, PlayerInjury};
+        let (mut repo, path) = setup_repo();
+        seed_teams(&repo);
+        seed_players(&repo);
+        seed_player_skills(&repo);
+        seed_game(&repo, 1, 2026, 1, 1, None);
+        let date = "2026-04-01".parse().unwrap();
+        let mut game = GameResult::new(1, date, &[], &[]);
+        game.injuries.push(PlayerInjury {
+            player_id: 10,
+            region: InjuryRegion::Elbow,
+            severity: InjurySeverity::CareerEnding,
+            injured_on: date,
+            eligible_on: PlayerInjury::NEVER,
+        });
+        repo.update_game_result(&game).unwrap();
+        let mut team = crate::domain::shared::team::Team::min(2, "B");
+        team.players = repo.load_team_players(2).unwrap();
+        assert_eq!(team.players.len(), 9);
+        let next = repo.registration_before_game(&team, "2028-04-01".parse().unwrap()).unwrap().unwrap();
+        assert_eq!(next.active.len(), 8);
+        assert!(next.locked.contains(&10));
+        let db = conn(&repo);
+        assert_eq!(db.query_row("SELECT reason FROM registration_history WHERE player_id=10 AND active=0 AND eligible_on IS NULL", [], |r| r.get::<_,String>(0)).unwrap(), "retirement");
         std::fs::remove_file(path).ok();
     }
 

@@ -1,10 +1,14 @@
 //! All clubs, including manual moves without a game and dates before opening day.
+use crate::domain::shared::injury::PlayerInjury;
 use crate::domain::shared::player::Position;
 use chrono::NaiveDate;
 use rusqlite::Connection;
 
 pub(crate) struct Notice {
     pub id: i64,
+    pub team_id: u16,
+    pub player_id: i64,
+    pub injury: Option<PlayerInjury>,
     pub date: NaiveDate,
     pub team: String,
     pub first: String,
@@ -19,19 +23,45 @@ pub(crate) fn list(conn: &Connection) -> rusqlite::Result<Vec<Notice>> {
     if !conn.table_exists(None, "registration_history")? {
         return Ok(Vec::new());
     }
+    // Use the injury known on the announcement date, even after recovery.
+    let mut injuries = std::collections::HashMap::<i64, PlayerInjury>::new();
+    if conn.table_exists(None, "game_player_injury")? {
+        let mut stmt = conn.prepare(
+            "SELECT i.player_id,i.region,i.severity,i.injured_on,i.eligible_on,h.id
+             FROM registration_history h JOIN game_player_injury i ON i.player_id=h.player_id
+             WHERE h.active=0 AND h.reason IN ('injury','coverage','retirement','manual')
+               AND i.injured_on<=h.moved_on AND i.eligible_on>h.moved_on
+               AND (h.reason='retirement' OR h.game_id IS NOT i.game_id)
+             ORDER BY i.injured_on,i.game_id",
+        )?;
+        let mut events = stmt.query([])?;
+        while let Some(row) = events.next()? {
+            let injury = crate::repositories::player_injuries::read_injury(row)?;
+            let id = row.get(5)?;
+            if injuries
+                .get(&id)
+                .is_none_or(|old| old.playable_on() <= injury.playable_on())
+            {
+                injuries.insert(id, injury);
+            }
+        }
+    }
     conn.prepare(
         "SELECT h.id, h.moved_on, COALESCE(t.name, '#' || h.team_id),
                 COALESCE(p.first_name,''), COALESCE(p.last_name,'#' || h.player_id),
-                d.position, h.active, h.eligible_on, h.reason
+                d.position, h.active, h.eligible_on, h.reason, h.team_id, h.player_id
          FROM registration_history h
          LEFT JOIN team t ON t.id=h.team_id
          LEFT JOIN player_info p ON p.id=h.player_id
          LEFT JOIN defense_skills d ON d.player_id=h.player_id
-         ORDER BY h.moved_on DESC, h.id DESC",
+         ORDER BY h.moved_on DESC, h.team_id, h.id DESC",
     )?
     .query_map([], |r| {
         Ok(Notice {
             id: r.get(0)?,
+            team_id: r.get(9)?,
+            player_id: r.get(10)?,
+            injury: injuries.remove(&r.get::<_, i64>(0)?),
             date: r.get(1)?,
             team: r.get(2)?,
             first: r.get(3)?,
@@ -62,7 +92,20 @@ fn all_clubs_and_manual_moves_in_newest_first_order() -> rusqlite::Result<()> {
         (2,'2026-04-30',5,2,10,1,NULL,'injury'),
         (3,'2026-05-01',NULL,1,9,1,NULL,'manual');",
     )?;
+    db.execute_batch(include_str!(
+        "../../../migrations/ddl/game_player_injury_table.sql"
+    ))?;
+    db.execute_batch(
+        "INSERT INTO game_player_injury VALUES
+        (1,7,'elbow','moderate','2026-04-29','2026-05-13'),
+        (2,7,'elbow','severe','2026-05-02','2026-06-01');",
+    )?;
     let rows = list(&db)?;
+    assert_eq!(
+        rows[1].injury.as_ref().unwrap().playable_on().to_string(),
+        "2026-05-06"
+    );
+    assert!(rows[0].injury.is_none());
     assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [3, 1, 2]);
     assert_eq!(rows[1].last, "山田");
     assert_eq!(rows[1].eligible.unwrap().to_string(), "2026-05-11");

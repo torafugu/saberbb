@@ -168,7 +168,12 @@ impl Registration {
                             )
                         });
                     if let Some(out) = out {
-                        swap = Some((Some(out), new, "coverage"));
+                        let reason = if out.unavailable > 0 {
+                            "injury"
+                        } else {
+                            "coverage"
+                        };
+                        swap = Some((Some(out), new, reason));
                         break;
                     }
                 }
@@ -181,12 +186,17 @@ impl Registration {
                     .unwrap();
                 swap = Some((None, new, "vacancy"));
             }
-            // Keep a short-term injury on the roster if coverage is intact.
+            // Days until play is possible, independent of the ten-day registration lock.
+            let absence_limit = if strategy == Strategy::ConditionFirst {
+                5
+            } else {
+                7
+            };
             if swap.is_none() {
                 for &out in active
                     .iter()
                     .rev()
-                    .filter(|p| p.unavailable >= 10 && self.active.contains(&p.id))
+                    .filter(|p| p.unavailable >= absence_limit && self.active.contains(&p.id))
                 {
                     if let Some(&new) = farm.iter().find(|p| p.group == out.group) {
                         swap = Some((Some(out), new, "injury"));
@@ -291,7 +301,7 @@ mod tests {
 
     #[test]
     fn injury_requires_a_healthy_unlocked_reserve_and_respects_short_absences() {
-        for days in [5, 30] {
+        for days in [5, 7, 8, 30] {
             let (team, mut state) = roster(Position::CF);
             let injuries = injury(11, days);
             state.locked.insert(32);
@@ -299,7 +309,7 @@ mod tests {
             assert!(state.moves.is_empty());
             state.locked.clear();
             state.review(&team, test_date(), &injuries, &Default::default());
-            if days == 5 {
+            if days <= 7 {
                 assert!(state.moves.is_empty());
             } else {
                 assert_eq!(state.moves, [(11, false, "injury"), (32, true, "injury")]);
@@ -317,10 +327,7 @@ mod tests {
         let mut injuries = injury(6, 4);
         injuries.extend(injury(32, 30));
         state.review(&team, test_date(), &injuries, &Default::default());
-        assert_eq!(
-            state.moves,
-            [(6, false, "coverage"), (33, true, "coverage")]
-        );
+        assert_eq!(state.moves, [(6, false, "injury"), (33, true, "injury")]);
     }
 
     #[test]
@@ -351,6 +358,7 @@ mod tests {
             (Strategy::DefenseFirst, false, false),
             (Strategy::ConditionFirst, true, true),
         ] {
+            let (mut injured_team, mut injured_state) = roster(Position::LF);
             for (form, fatigue, expected) in [
                 (-0.15, 0.0, slump),
                 (0.0, 0.95, tired),
@@ -367,6 +375,7 @@ mod tests {
                     hit_and_run_policy: Default::default(),
                     pitchout_policy: Default::default(),
                 });
+                injured_team.manager = team.manager.clone();
                 let mut history = ReplayPregame::default();
                 history.batting_form.insert(11, form);
                 history.position_fatigue.insert(11, fatigue);
@@ -377,6 +386,17 @@ mod tests {
                     "{strategy:?} {form} {fatigue}"
                 );
             }
+            // Six days to full recovery means five until playable for a severe injury.
+            injured_state.review(
+                &injured_team,
+                test_date(),
+                &injury(11, 6),
+                &Default::default(),
+            );
+            assert_eq!(
+                injured_state.active.contains(&32),
+                strategy == Strategy::ConditionFirst
+            );
         }
     }
 

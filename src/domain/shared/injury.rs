@@ -34,6 +34,8 @@ pub enum InjurySeverity {
     Mild,
     Moderate,
     Severe,
+    LongTerm,
+    CareerEnding,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,7 +44,7 @@ pub struct PlayerInjury {
     pub region: InjuryRegion,
     pub severity: InjurySeverity,
     pub injured_on: NaiveDate,
-    /// The first calendar date on which the player has fully recovered.
+    /// First fully recovered date. Career-ending injuries use NEVER for SQLite ordering.
     pub eligible_on: NaiveDate,
 }
 
@@ -77,7 +79,7 @@ impl PlayerInjuryHistory {
         let weight = match injury.severity {
             InjurySeverity::Mild => 0.45,
             InjurySeverity::Moderate => 0.75,
-            InjurySeverity::Severe => 1.0,
+            InjurySeverity::Severe | InjurySeverity::LongTerm | InjurySeverity::CareerEnding => 1.0,
         };
         *self.prior.entry(injury.region).or_default() += weight * 0.5_f64.powf(days / 365.0);
         if injury.is_active_on(date) {
@@ -110,7 +112,19 @@ impl PlayerInjuryHistory {
 }
 
 impl PlayerInjury {
+    pub(crate) const NEVER: NaiveDate = NaiveDate::from_ymd_opt(9999, 12, 31).unwrap();
+
+    pub(crate) fn strict_absence(&self) -> bool {
+        matches!(
+            self.severity,
+            InjurySeverity::LongTerm | InjurySeverity::CareerEnding
+        )
+    }
+
     pub fn recovery_progress(&self, date: NaiveDate) -> f64 {
+        if self.severity == InjurySeverity::CareerEnding {
+            return 0.0;
+        }
         let elapsed = (date - self.injured_on).num_days() as f64;
         let duration = (self.eligible_on - self.injured_on).num_days().max(1) as f64;
         (elapsed / duration).clamp(0.0, 1.0)
@@ -123,6 +137,7 @@ impl PlayerInjury {
             InjurySeverity::Mild => 0,
             InjurySeverity::Moderate => days.div_ceil(2),
             InjurySeverity::Severe => (4 * days).div_ceil(5),
+            InjurySeverity::LongTerm | InjurySeverity::CareerEnding => return self.eligible_on,
         };
         self.injured_on
             .checked_add_days(Days::new(wait))
@@ -149,6 +164,14 @@ pub(crate) fn apply_availability(team: &mut Team, injuries: &InjuryHistory, date
     if injuries.is_empty() {
         return;
     }
+    // Emergency coverage must never recall a retired or long-term unavailable player.
+    team.players.retain(|p| {
+        !injuries.get(&p.info.id).is_some_and(|h| {
+            h.active
+                .values()
+                .any(|i| i.strict_absence() && i.is_active_on(date))
+        })
+    });
     let mut keep = BTreeSet::new();
     let available = |p: &Player| {
         injuries
@@ -211,6 +234,7 @@ fn apply_injury_penalty(player: &mut Player, injury: &PlayerInjury, date: NaiveD
         InjurySeverity::Mild => 0.04,
         InjurySeverity::Moderate => 0.08,
         InjurySeverity::Severe => 0.14,
+        InjurySeverity::LongTerm | InjurySeverity::CareerEnding => return,
     };
     let penalty = severity * (1.0 - injury.recovery_progress(date));
     let (arm, mobility) = match injury.region {
@@ -279,7 +303,9 @@ pub(crate) fn sample_game_injuries(
             let usage = result.bullpen.get(&id);
             let pitches = pitches.get(&id).copied().unwrap_or_default()
                 + usage.map_or(0, |u| u32::from(u.warmup));
-            if pitches == 0 { continue; }
+            if pitches == 0 {
+                continue;
+            }
             let load = pitcher_loads.get(&id).copied().unwrap_or_default();
             let risk = pitcher_injury_risk(pitcher, pitches, load)
                 * usage.map_or(1., |u| u.risk_multiplier());
@@ -387,7 +413,10 @@ fn sample_injury(
     let (severity, days) = match rng.random() {
         roll if roll < 0.72 => (InjurySeverity::Mild, rng.gen_range(3, 7)),
         roll if roll < 0.95 => (InjurySeverity::Moderate, rng.gen_range(8, 24)),
-        _ => (InjurySeverity::Severe, rng.gen_range(25, 65)),
+        // Split the existing 5% severe tail 80/19/1 without an extra severity draw.
+        roll if roll < 0.99 => (InjurySeverity::Severe, rng.gen_range(25, 65)),
+        roll if roll < 0.9995 => (InjurySeverity::LongTerm, rng.gen_range(210, 365)),
+        _ => (InjurySeverity::CareerEnding, 0),
     };
     let age = player.info.age_on(date).unwrap_or(25);
     let age_factor = 1.0 + (f64::from(age).clamp(18.0, 45.0) - 25.0) * 0.01;
@@ -399,9 +428,13 @@ fn sample_injury(
         region,
         severity,
         injured_on: date,
-        eligible_on: date
-            .checked_add_days(Days::new(days))
-            .unwrap_or(NaiveDate::MAX),
+        eligible_on: match severity {
+            InjurySeverity::CareerEnding => PlayerInjury::NEVER,
+            InjurySeverity::LongTerm => date + Days::new(days.clamp(210, 365)),
+            _ => date
+                .checked_add_days(Days::new(days))
+                .unwrap_or(NaiveDate::MAX),
+        },
     }
 }
 
@@ -411,6 +444,42 @@ mod tests {
     use crate::domain::random_provider::FixedRng;
     use crate::domain::strategy::position_player_usage::PositionPlayerWorkload;
     use crate::domain::test_support::{player, team};
+
+    #[test]
+    fn serious_outcomes_do_not_allow_emergency_returns() {
+        let date = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+        for (roll, severity) in [
+            (0.95, InjurySeverity::Severe),
+            (0.99, InjurySeverity::LongTerm),
+            (0.9995, InjurySeverity::CareerEnding),
+        ] {
+            let mut club = team(1, "A", 1);
+            let injury = sample_injury(
+                &club.players[0],
+                date,
+                InjuryRegion::Elbow,
+                &mut FixedRng::new(roll),
+            );
+            assert_eq!(injury.severity, severity);
+            if severity == InjurySeverity::Severe {
+                continue;
+            }
+            let id = injury.player_id;
+            if severity == InjurySeverity::LongTerm {
+                assert!((210..=365).contains(&(injury.playable_on() - date).num_days()));
+                assert_eq!(
+                    injury.availability(injury.eligible_on),
+                    InjuryAvailability::Recovered
+                );
+            } else {
+                assert_eq!(injury.playable_on(), PlayerInjury::NEVER);
+            }
+            let mut history = InjuryHistory::new();
+            history.entry(id).or_default().record(injury, date);
+            apply_availability(&mut club, &history, date + Days::new(200));
+            assert!(!club.players.iter().any(|p| p.info.id == id));
+        }
+    }
 
     #[test]
     fn pitcher_injury_proneness_and_workload_increase_risk() {
