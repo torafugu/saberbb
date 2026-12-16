@@ -110,8 +110,8 @@ pub(super) fn PlayerUsage() -> Element {
             rows: ManagerLineupStrategy::ALL.into_iter().map(lineup_strategy).collect::<Vec<_>>(),
         }
         p { class:"muted", {bilingual(
-            "一軍・二軍の自動入れ替えにも監督の方針を使います。打撃重視は打撃不振で早めに入れ替え、守備重視は守備力を評価して打撃不振を長めに見ます。コンディション重視は疲労や直近の不振に早めに対応します。負傷・守備位置の不足・空き枠の補充を除き、入れ替えは各チーム7日間に1組までです。".into(),
-            "The lineup policy also guides automatic roster moves. Batting-first managers respond sooner to slumps. Defense-first managers value fielding and allow longer slumps. Condition-first managers respond sooner to fatigue and poor form. Each club can make one elective swap every seven days. Injuries, missing positions and vacancies take priority.".into()
+            "一軍・二軍の自動入れ替えにも監督の方針を使います。打撃重視は打撃不振で早めに入れ替え、守備重視は守備力を評価して打撃不振を長めに見ます。コンディション重視は疲労や直近の不振に早めに対応します。負傷で出場できない日が残り7日以上（コンディション重視は5日以上）なら、同じ守備区分の代役を探します。負傷・守備位置の不足・空き枠の補充を除き、入れ替えは各チーム7日間に1組までです。".into(),
+            "The lineup policy also guides automatic roster moves. Batting-first managers respond sooner to slumps. Defense-first managers value fielding and allow longer slumps. Condition-first managers respond sooner to fatigue and poor form. Managers seek a same-group replacement with at least seven days of unavailability remaining (five for condition-first). Each club can make one elective swap every seven days. Injuries, missing positions and vacancies take priority.".into()
         )} }
     }
 }

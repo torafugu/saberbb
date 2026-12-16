@@ -378,7 +378,12 @@ td .table-cell-action { border: 0; background: transparent; }
 .reserve-note { margin:0; padding:8px; font-size:12px; }
 
 .sidebar { overflow-y:auto }
-.notice-table th,.notice-table td { text-align:left; white-space:nowrap }
-.notice-table .notice-up { font-weight:700; color:#087564 }
-.notice-table .notice-down { font-weight:700; color:#99462b }
+.notice-days h2 { font-size:18px; margin:22px 0 10px }
+.notice-table { table-layout:fixed }
+.notice-table th,.notice-table td { text-align:left; white-space:normal; overflow-wrap:anywhere; border:1px solid #e3e8e6; padding:10px 12px }
+.notice-table thead th { text-align:center; background:#eef3f1 }
+.notice-table thead th:first-child { width:20% }
+.notice-table tbody th { position:static; background:#fff; color:inherit; vertical-align:middle }
+.notice-table .roster-button { color:#125cb5; font-size:inherit; text-align:left }
+.notice-table small { display:block; margin-top:4px; color:#536663; font-size:12px; line-height:1.55 }
 .notice-empty { padding:16px 20px; color:#526761 }

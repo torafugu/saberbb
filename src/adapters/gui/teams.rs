@@ -159,11 +159,13 @@ fn cycle_arrow(cycle: FormCycle) -> Element {
     }
 }
 
-fn injury_text(severity: InjurySeverity) -> String {
+pub(super) fn injury_text(severity: InjurySeverity) -> String {
     tr(match severity {
         InjurySeverity::Mild => "軽症",
         InjurySeverity::Moderate => "中等症",
         InjurySeverity::Severe => "重症",
+        InjurySeverity::LongTerm => "重症・長期離脱",
+        InjurySeverity::CareerEnding => "負傷引退",
     })
 }
 
@@ -283,6 +285,7 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
                         tbody {for p in players.iter().filter(|p| {
                             tab().includes(p.defense_skills.position)
                                 && board.active.contains(&p.info.id) == first_team()
+                                && board.locked.get(&p.info.id) != Some(&crate::domain::shared::injury::PlayerInjury::NEVER)
                         }) {
                             tr {key:"{p.info.id}", td {button {id:format!("roster-{}",p.info.id),class:"roster-button",onclick:{let id=p.info.id;move |_|selected.set(Some(id))},"{p.info.full_name()}"}}
                                 {profile_cells(&p.info, status.date)}

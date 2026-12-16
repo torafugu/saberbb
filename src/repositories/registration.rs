@@ -70,10 +70,16 @@ fn record(
     promote: bool,
     reason: &str,
 ) -> Result<()> {
-    let eligible = (!promote).then(|| date + Days::new(10));
+    let retired = reason == "retirement";
+    let eligible = (!promote && !retired).then(|| date + Days::new(10));
+    let lock = if retired {
+        Some(crate::domain::shared::injury::PlayerInjury::NEVER)
+    } else {
+        eligible
+    };
     conn.execute("INSERT INTO team_registration(team_id,player_id,active,eligible_on) VALUES(?1,?2,?3,?4)
         ON CONFLICT(team_id,player_id) DO UPDATE SET active=excluded.active,eligible_on=excluded.eligible_on",
-        (team,id,promote,eligible))?;
+        (team,id,promote,lock))?;
     conn.execute("INSERT INTO registration_history(moved_on,game_id,team_id,player_id,active,eligible_on,reason)
         VALUES(?1,?2,?3,?4,?5,?6,?7)",(date,game,team,id,promote,eligible,reason))?;
     Ok(())
@@ -150,12 +156,20 @@ pub(crate) mod moves {
             [team],
             |r| r.get::<_, NaiveDate>(0),
         )?;
-        let mut locked = HashMap::new();
+        let mut locked: HashMap<i64, NaiveDate> = HashMap::new();
         if conn.table_exists(None, "team_registration")? {
             let mut statement = conn.prepare("SELECT player_id, eligible_on FROM team_registration WHERE team_id=?1 AND eligible_on>?2")?;
             locked = statement
                 .query_map((team, date), |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?;
+        }
+        for injury in super::super::player_injuries::active_for_team(conn, team, date)? {
+            if injury.strict_absence() {
+                locked
+                    .entry(injury.player_id)
+                    .and_modify(|d| *d = (*d).max(injury.playable_on()))
+                    .or_insert(injury.playable_on());
+            }
         }
         let active = active_ids(conn, team, players)?;
         use crate::domain::shared::coverage::{self, Roles};
@@ -356,6 +370,14 @@ mod automatic_tests {
         assert!(next(9)?.locked.contains(&11));
         assert!(next(9)?.recent.contains(&32));
         assert!(next(10)?.locked.is_empty() && next(10)?.recent.is_empty());
+        record(&db, 1, date, Some(42), 32, false, "retirement")?;
+        assert!(!next(365)?.active.contains(&32));
+        assert!(next(365)?.locked.contains(&32));
+        assert!(db.query_row(
+            "SELECT eligible_on IS NULL FROM registration_history WHERE reason='retirement'",
+            [],
+            |r| r.get::<_, bool>(0)
+        )?);
         assert_eq!(db.query_row("SELECT count(*) FROM registration_history WHERE game_id=42 AND reason='performance'",[],|r|r.get::<_,i64>(0))?,2);
         Ok(())
     }

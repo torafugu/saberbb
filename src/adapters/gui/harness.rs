@@ -74,6 +74,14 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     anyhow::ensure!(results.find("nav-4") < results.find("nav-10") && results.find("nav-10") < results.find("nav-5"));
     h.click("nav-10").await?;
     anyhow::ensure!(h.html().contains("registration-notices"), "transactions did not load");
+    let notices = h.html();
+    if notices.contains("class=\"notice-table\"") {
+        for label in ["チーム名","登録選手","抹消選手"] {
+            anyhow::ensure!(notices.contains(&format!(">{label}</th>")), "missing transactions header {label}");
+        }
+        anyhow::ensure!(notices.contains("scope=\"rowgroup\""), "missing team groups");
+        anyhow::ensure!(!notices.contains("9999-12-31"), "retirement date must not be displayed");
+    }
     h.save(output,"notices")?;
     h.input("notice-kind","change","down").await?;
     anyhow::ensure!(!h.html().contains("notice-up\""), "promotion in deregistration filter");
