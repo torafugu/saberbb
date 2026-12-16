@@ -345,6 +345,7 @@ mod tests {
                 &mut FixedRng::new(0.0),
                 None,
                 Some(PositionPlayerPregame {
+                    opportunities: None,
                     fatigue,
                     batting_form,
                 }),

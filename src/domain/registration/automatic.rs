@@ -14,7 +14,37 @@ use crate::domain::{
 };
 use crate::repositories::game_repository::ReplayPregame;
 use chrono::NaiveDate;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+
+/// Minimum evidence for a slump and calendar days between discretionary moves.
+pub(crate) fn review_limits(strategy: Strategy) -> (u32, i64) {
+    match strategy {
+        Strategy::BattingFirst => (20, 7),
+        Strategy::ConditionFirst => (24, 9),
+        Strategy::Balanced => (30, 10),
+        Strategy::DefenseFirst => (36, 12),
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Sample {
+    pub pa: u32,
+    pub games: u32,
+    pub ab: u32,
+    pub hits: u32,
+    pub free: u32,
+    pub sf: u32,
+    pub bases: u32,
+}
+
+impl Sample {
+    fn form(self) -> f64 {
+        let obp = (f64::from(self.hits + self.free) + 0.320 * 30.)
+            / (f64::from(self.ab + self.free + self.sf) + 30.);
+        let slg = (f64::from(self.bases) + 0.380 * 30.) / (f64::from(self.ab) + 30.);
+        (obp + slg - 0.700).clamp(-0.4, 0.4)
+    }
+}
 
 #[derive(Default)]
 pub struct Registration {
@@ -23,6 +53,9 @@ pub struct Registration {
     pub(crate) locked: HashSet<i64>,
     pub(crate) recent: HashSet<i64>,
     pub(crate) resting: bool,
+    pub(crate) sample: HashMap<i64, Sample>,
+    pub(crate) promoted: HashMap<i64, (NaiveDate, Option<u32>)>,
+    pub(crate) slump_days: HashMap<i64, i64>,
     pub(crate) moves: Vec<(i64, bool, &'static str)>,
 }
 
@@ -43,6 +76,7 @@ impl Candidate {
         injuries: &InjuryHistory,
         history: &ReplayPregame,
         strategy: Strategy,
+        registration: &Registration,
     ) -> Self {
         let id = p.info.id;
         let unavailable = injuries
@@ -71,8 +105,8 @@ impl Candidate {
             });
             (value, struggling)
         } else {
-            // Recent OPS is already regressed toward .700 over 30 opportunities.
-            let form = history.batting_form.get(&id).copied().unwrap_or_default();
+            let sample = registration.sample.get(&id).copied().unwrap_or_default();
+            let recent = history.batting_form.get(&id).copied();
             // A defensive specialist gets more leeway during a batting slump.
             let (weight, threshold) = match strategy {
                 Strategy::Balanced => (0.55, -0.16),
@@ -80,7 +114,24 @@ impl Candidate {
                 Strategy::DefenseFirst => (0.40, -0.20),
                 Strategy::ConditionFirst => (0.70, -0.14),
             };
-            (rating + weight * form, form <= threshold)
+            let form = if registration.active.contains(&id) {
+                // Keep the current stint independent of pre-demotion plate appearances.
+                let sustained = sample.form();
+                if registration.recent.contains(&id) {
+                    sustained
+                } else {
+                    0.7 * sustained + 0.3 * recent.unwrap_or(sustained)
+                }
+            } else if let Some(&days) = registration.slump_days.get(&id) {
+                // No simulated farm games. Decay the last slump rather than rewarding an empty window.
+                sample.form().min(threshold) * (-days as f64 / 21.).exp2()
+            } else {
+                recent.unwrap_or_default()
+            };
+            let slump = registration.active.contains(&id)
+                && sample.pa >= review_limits(strategy).0
+                && form <= threshold;
+            (rating + weight * form, slump)
         };
         Self {
             id,
@@ -112,6 +163,30 @@ fn filled(active: &[&Candidate], remove: Option<i64>, add: Option<&Candidate>) -
 }
 
 impl Registration {
+    /// Credit games with at least one PA, not roster days, pinch running or defense.
+    pub(crate) fn opportunities(
+        &self,
+        team: &Team,
+        injuries: &InjuryHistory,
+        history: &ReplayPregame,
+    ) -> Vec<i64> {
+        team.players
+            .iter()
+            .filter_map(|p| {
+                let id = p.info.id;
+                let promoted_now = self.moves.iter().any(|&(pid, up, _)| pid == id && up);
+                let waiting =
+                    self.recent.contains(&id) && self.sample.get(&id).is_none_or(|s| s.games < 2);
+                (self.active.contains(&id)
+                    && (promoted_now || waiting)
+                    && p.defense_skills.position != Position::P
+                    && bench::fatigue(p, history) < 0.35
+                    && injuries.get(&id).is_none_or(|h| h.active.is_empty()))
+                .then_some(id)
+            })
+            .collect()
+    }
+
     pub(crate) fn review(
         &mut self,
         team: &Team,
@@ -131,7 +206,7 @@ impl Registration {
             .players
             .iter()
             .filter(|p| !self.locked.contains(&p.info.id))
-            .map(|p| Candidate::new(p, date, injuries, history, strategy))
+            .map(|p| Candidate::new(p, date, injuries, history, strategy, self))
             .collect();
         players.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.id.cmp(&b.id)));
         let (mut active, mut farm): (Vec<_>, Vec<_>) =
@@ -204,7 +279,7 @@ impl Registration {
                     }
                 }
             }
-            // At most one elective swap per team per week. Never trade an ordinary
+            // Respect the manager’s interval between elective swaps. Never trade an ordinary
             // starter's recovery day for a ten-day registration lock.
             if swap.is_none()
                 && self.moves.is_empty()
@@ -284,6 +359,82 @@ mod tests {
         )
     }
 
+    #[test]
+    fn require_evidence_then_prioritize_two_games_with_pa() {
+        let (team, mut state) = roster(Position::LF);
+        let mut h = ReplayPregame::default();
+        let injuries = Default::default();
+        state.sample.insert(
+            11,
+            Sample {
+                pa: 29,
+                ab: 29,
+                ..Default::default()
+            },
+        );
+        state.review(&team, test_date(), &injuries, &h);
+        assert!(state.moves.is_empty());
+        state.sample.insert(
+            11,
+            Sample {
+                pa: 30,
+                ab: 30,
+                ..Default::default()
+            },
+        );
+        state.review(&team, test_date(), &injuries, &h);
+        assert!(state.moves.contains(&(11, false, "performance")));
+        assert_eq!(state.opportunities(&team, &injuries, &h), [32]);
+        state.moves.clear();
+        state.recent.insert(32);
+        state.sample.insert(
+            32,
+            Sample {
+                games: 1,
+                pa: 4,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.opportunities(&team, &injuries, &h), [32]);
+        assert!(state.opportunities(&team, &injury(32, 5), &h).is_empty());
+        h.position_fatigue.insert(32, 0.4);
+        assert!(state.opportunities(&team, &injuries, &h).is_empty());
+        h.position_fatigue.clear();
+        state.sample.get_mut(&32).unwrap().games = 2;
+        assert!(state.opportunities(&team, &injuries, &h).is_empty());
+    }
+
+    #[test]
+    fn empty_recent_window_does_not_erase_a_slump() {
+        let (team, mut state) = roster(Position::LF);
+        let score = |s: &Registration| {
+            Candidate::new(
+                team.players.last().unwrap(),
+                test_date(),
+                &Default::default(),
+                &ReplayPregame::default(),
+                Strategy::Balanced,
+                s,
+            )
+            .score
+        };
+        let neutral = score(&state);
+        state.sample.insert(
+            32,
+            Sample {
+                pa: 40,
+                ab: 40,
+                ..Default::default()
+            },
+        );
+        state.slump_days.insert(32, 10);
+        let early = score(&state);
+        state.slump_days.insert(32, 31);
+        let late = score(&state);
+        assert!(early < late && late < neutral);
+        assert!((neutral - late - (neutral - early) / 2.).abs() < 1e-9);
+    }
+
     fn injury(id: i64, days: u64) -> InjuryHistory {
         let mut injuries = InjuryHistory::new();
         injuries.entry(id).or_default().record(
@@ -335,6 +486,16 @@ mod tests {
         let (team, mut state) = roster(Position::RF);
         let mut history = ReplayPregame::default();
         history.batting_form.insert(11, -0.25);
+        state.sample.insert(
+            11,
+            Sample {
+                pa: 30,
+                ab: 30,
+                hits: 3,
+                bases: 3,
+                ..Default::default()
+            },
+        );
         state.resting = true;
         state.review(&team, test_date(), &Default::default(), &history);
         assert!(state.moves.is_empty());
@@ -377,6 +538,18 @@ mod tests {
                 });
                 injured_team.manager = team.manager.clone();
                 let mut history = ReplayPregame::default();
+                // Construct an OPS adjustment matching the recent form.
+                let hits = ((form + 0.35) * 30_f64).round() as u32;
+                state.sample.insert(
+                    11,
+                    Sample {
+                        pa: 40,
+                        ab: 30,
+                        hits,
+                        bases: hits,
+                        ..Default::default()
+                    },
+                );
                 history.batting_form.insert(11, form);
                 history.position_fatigue.insert(11, fatigue);
                 state.review(&team, test_date(), &Default::default(), &history);

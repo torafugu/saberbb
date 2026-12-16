@@ -66,6 +66,7 @@ pub(crate) fn select(
     let mut arms = Vec::new();
     let mut bats = Vec::new();
     let form = PositionPlayerPregame {
+        opportunities: Some(&history.opportunities),
         fatigue: &history.position_fatigue,
         batting_form: Some(&history.batting_form),
     };
@@ -279,6 +280,31 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn call_up_wins_close_bench_and_lineup_decisions() {
+        let mut team = roster();
+        // The default starting nine have artificially high swing speeds.
+        for p in &mut team.players {
+            if let Some(batter) = &mut p.offense_skills.batter {
+                batter.swing_speed = 32.0;
+            }
+        }
+        let mut h = ReplayPregame::default();
+        assert!(!automatic(&team, &h, 40.833).contains(&31));
+        h.opportunities.insert(31);
+        let ids = automatic(&team, &h, 40.833);
+        assert!(ids.contains(&31));
+        team.players.retain(|p| ids.contains(&p.info.id));
+        let form = PositionPlayerPregame {
+            opportunities: Some(&h.opportunities),
+            fatigue: &h.position_fatigue,
+            batting_form: Some(&h.batting_form),
+        };
+        let mut rng = crate::domain::random_provider::FixedRng::new(0.);
+        let lineup = team.select_lineup(&mut rng, Some(1), Some(form)).unwrap();
+        assert!(lineup.players.iter().any(|p| p.id == 31));
     }
 
     #[test]

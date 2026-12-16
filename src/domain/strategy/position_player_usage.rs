@@ -78,6 +78,7 @@ pub fn with_catcher_lineup_fatigue_scale<T>(scale: f64, run: impl FnOnce() -> T)
 #[derive(Clone, Copy)]
 pub struct PositionPlayerPregame<'a> {
     pub fatigue: &'a BTreeMap<i64, f64>,
+    pub opportunities: Option<&'a std::collections::BTreeSet<i64>>,
     pub batting_form: Option<&'a BTreeMap<i64, f64>>,
 }
 
@@ -113,6 +114,14 @@ impl PositionPlayerPregame<'_> {
             strategy.defensive_weight(position),
             fatigue * fatigue_scale * catcher_scale,
         ) + form_weight * form
+            + if self
+                .opportunities
+                .is_some_and(|ids| ids.contains(&player.info.id))
+            {
+                0.08
+            } else {
+                0.0
+            }
     }
 }
 
@@ -188,7 +197,12 @@ pub(crate) fn replacement_score(player: &Player, position: Position, fatigue: f6
     score(player, position, defensive_weight, fatigue)
 }
 
-pub(crate) fn score(player: &Player, position: Position, defensive_weight: f64, fatigue: f64) -> f64 {
+pub(crate) fn score(
+    player: &Player,
+    position: Position,
+    defensive_weight: f64,
+    fatigue: f64,
+) -> f64 {
     let bat = batting_score(player);
     if position == Position::DH {
         return bat - 0.25 * fatigue;
@@ -220,6 +234,7 @@ pub(crate) struct PinchHit<'a> {
 pub(crate) struct PositionPlayers<'a> {
     pub team: &'a Team,
     pub entering: &'a BTreeMap<i64, f64>,
+    pub opportunities: Option<&'a std::collections::BTreeSet<i64>>,
     pub pending: Option<PinchHit<'a>>,
 }
 
@@ -291,10 +306,22 @@ impl<'a> PositionPlayers<'a> {
         let outgoing = self.team.players.iter().find(|p| p.info.id == active.id)?;
         let position = active.fielding_position.unwrap_or(Position::DH);
         let score = |p: &Player| batting_score(p) - 0.12 * self.fatigue(p.info.id, game);
+        // Only boost incoming candidates, keeping defensive cover and the normal game situation.
+        let rank = |p: &Player| {
+            score(p)
+                + if self
+                    .opportunities
+                    .is_some_and(|ids| ids.contains(&p.info.id))
+                {
+                    0.06
+                } else {
+                    0.0
+                }
+        };
         let hitter = self
             .bench(game)
             .filter(|p| self.fatigue(p.info.id, game) < PINCH_HIT_MAX_FATIGUE)
-            .filter(|p| score(p) > score(outgoing) + PINCH_HIT_MIN_GAIN)
+            .filter(|p| rank(p) > score(outgoing) + PINCH_HIT_MIN_GAIN)
             .filter_map(|hitter| {
                 let defender = if hitter.can_play(position) {
                     hitter
@@ -308,8 +335,8 @@ impl<'a> PositionPlayers<'a> {
                 })
             })
             .max_by(|a, b| {
-                score(a.hitter)
-                    .total_cmp(&score(b.hitter))
+                rank(a.hitter)
+                    .total_cmp(&rank(b.hitter))
                     .then_with(|| b.hitter.info.id.cmp(&a.hitter.info.id))
             });
         hitter
@@ -320,6 +347,31 @@ impl<'a> PositionPlayers<'a> {
 mod tests {
     use super::*;
     use crate::domain::test_support::player;
+
+    #[test]
+    fn call_up_can_pinch_hit_in_a_close_decision_with_catching_cover() {
+        use crate::domain::{
+            random_provider::FixedRng,
+            test_support::{team, test_date},
+        };
+        let mut club = team(1, "Home", 1);
+        club.players[1] = player(2, Position::C, None);
+        let lineup = club.lineup(&mut FixedRng::new(0.)).unwrap();
+        let game = GameResult::new(1, test_date(), &lineup.players, &[]);
+        let catcher = lineup.players.iter().find(|p| p.id == 2).unwrap();
+        club.players.push(player(11, Position::C, None));
+        let mut policy = PositionPlayers {
+            team: &club,
+            entering: &BTreeMap::new(),
+            opportunities: None,
+            pending: None,
+        };
+        assert!(policy.pinch_hit(&game, catcher).is_none());
+        let promoted = std::collections::BTreeSet::from([11]);
+        policy.opportunities = Some(&promoted);
+        let change = policy.pinch_hit(&game, catcher).unwrap();
+        assert_eq!((change.hitter.info.id, change.defender.info.id), (11, 11));
+    }
 
     #[test]
     fn age_base_recovery_and_prior_workload_change_acute_recovery() {
@@ -357,6 +409,7 @@ mod tests {
     fn catcher_lineup_trial_only_scales_catchers_pregame_fatigue_deduction() {
         let catcher = player(7, Position::C, None);
         let history = PositionPlayerPregame {
+            opportunities: None,
             fatigue: &BTreeMap::from([(7, 0.50)]),
             batting_form: None,
         };
@@ -365,6 +418,7 @@ mod tests {
             let dh = history.score(strategy, &catcher, Position::DH);
             let replacement = replacement_score(&catcher, Position::C, 0.50);
             let rested = PositionPlayerPregame {
+                opportunities: None,
                 fatigue: &BTreeMap::new(),
                 batting_form: None,
             }

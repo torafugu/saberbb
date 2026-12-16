@@ -84,6 +84,42 @@ def move_summary(rows, team_games):
                 game_linked_promotions=sum(r["game_id"] is not None for r in up))
 
 
+def call_up_usage(by_player, history, positions, games):
+    """Measure game-linked promotions through day nine, before the next removal."""
+    if history is None or not positions:
+        return None
+    last_day = max(day for day, _ in games.values())
+    counts = {"zero": 0, "one": 0, "two_plus": 0}
+    details = []
+    for (team, pid), events in sorted(by_player.items()):
+        if positions.get(pid) in (None, "P"):
+            continue
+        for i, move in enumerate(events):
+            gid = move["game_id"]
+            if not move["active"] or gid is None:
+                continue
+            day, seq = games[gid]
+            end = (day + timedelta(days=10), 0, 0)
+            if i + 1 < len(events):
+                nxt = events[i + 1]
+                ng = nxt["game_id"]
+                end = min(end, (*games[ng], ng) if ng is not None else (nxt["day"], 0, 0))
+            lines = [(key, stats[0]) for key, stats in history.get(pid, ())
+                     if key[2] in games and (day, seq, gid) <= key < end]
+            first = min((key for key, _ in lines), default=None)
+            complete = day + timedelta(days=9) <= last_day
+            if complete:
+                counts[("zero", "one", "two_plus")[min(2, len(lines))]] += 1
+            details.append(dict(team_id=team, player_id=pid, promoted=move["moved_on"],
+                                reason=move["reason"], games_with_pa=len(lines),
+                                pa=sum(pa for _, pa in lines), complete=complete,
+                                promotion_game_pa=bool(first and first[2] == gid),
+                                days_to_first_pa=(first[0] - day).days if first else None))
+    return dict(completed=sum(counts.values()), incomplete=len(details)-sum(counts.values()),
+                promotion_game_pa=sum(row["promotion_game_pa"] for row in details),
+                games_with_pa=counts, details=details)
+
+
 def transactions(db, games, clubs, team_games, history, positions):
     dates = [g[0] for g in games.values()]
     rows = []
@@ -130,6 +166,7 @@ def transactions(db, games, clubs, team_games, history, positions):
     summary = dict(total=move_summary(rows, sum(team_games.values())), teams=teams,
                    by_strategy=strategies, active_days=distribution(stays),
                    farm_days=distribution([r["farm_days"] for r in returns]),
+                   call_up_usage=call_up_usage(by_player, history, positions, games),
                    performance_returns=len(performance),
                    performance_returns_day_10=sum(r["farm_days"] == 10 for r in performance),
                    repeat_performance_removals=len(repeats),

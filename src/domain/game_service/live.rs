@@ -246,6 +246,7 @@ mod tests {
         let policy = PositionPlayers {
             team: &away,
             entering: &Default::default(),
+            opportunities: None,
             pending: None,
         };
         let choice = policy.pinch_hit(&s.game_result, active).unwrap();
