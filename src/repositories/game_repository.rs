@@ -73,6 +73,14 @@ pub trait GameScheduleReader {
         Ok(None)
     }
 
+    fn registration_for_fixture(
+        &self,
+        team: &crate::domain::shared::team::Team,
+        game: &GameSchedule,
+    ) -> Result<Option<Registration>, AppError> {
+        Ok(self.registration_before_game(team, game.planned_date)?)
+    }
+
     fn load_game_schedules_to_process(&self) -> Result<Vec<GameSchedule>, AppError>;
     fn load_season_roster_swing_powers(&self, season: u16) -> Result<Vec<f64>, AppError>;
     fn freeze_batting_timing_or_reference(&self, _season: u16) -> Result<(), AppError> {
@@ -212,6 +220,7 @@ pub struct ReplayPregame {
     pub pitcher_loads: BTreeMap<i64, f64>,
     pub position_fatigue: BTreeMap<i64, f64>,
     pub batting_form: BTreeMap<i64, f64>,
+    pub opportunities: std::collections::BTreeSet<i64>,
     pub pitching_stats: SeasonPitchingStats,
     pub batting_timing_or_reference: Option<SeasonBattingReference>,
 }
@@ -419,6 +428,7 @@ impl SqlGameRepository {
                     } else {
                         super::position_player_workload::load_before_game_uniform(conn, game)?
                     },
+                    opportunities: Default::default(),
                     batting_form: super::batting_stat_cache::load_form_before_game(conn, game)?,
                     pitching_stats: super::pitching_stat_cache::load_season_before_game(
                         conn, game,
@@ -677,6 +687,17 @@ impl GameScheduleReader for SqlGameRepository {
     ) -> Result<Option<Registration>> {
         let conn = self.db_client.get_conn()?;
         Ok(Some(super::registration::snapshot(&conn, team, date)?))
+    }
+
+    fn registration_for_fixture(
+        &self,
+        team: &crate::domain::shared::team::Team,
+        game: &GameSchedule,
+    ) -> Result<Option<Registration>, AppError> {
+        let conn = self.db_client.get_conn()?;
+        let mut state = super::registration::snapshot(&conn, team, game.planned_date)?;
+        super::registration::batting_sample(&conn, &mut state, game)?;
+        Ok(Some(state))
     }
 
     #[tracing::instrument(skip(self), err)]

@@ -78,10 +78,31 @@ class RosterTest(unittest.TestCase):
         self.assertEqual(t["active_days"]["mean"], 11)
         self.assertEqual(t["farm_days"]["mean"], 10.5)
         self.assertEqual(t["day_10_then_performance_removal"], 1)
+        usage = t["call_up_usage"]
+        self.assertEqual(usage["games_with_pa"], dict(zero=0, one=1, two_plus=0))
+        self.assertEqual(usage["details"][0]["pa"], 4)
+        self.assertEqual(usage["promotion_game_pa"], 1)
+        self.assertEqual(usage["details"][0]["days_to_first_pa"], 0)
         trip = t["returns"][0]
         self.assertEqual(trip["form_at_removal"]["adjustment"], -.175)
         self.assertEqual(trip["form_at_return"], dict(pa=0, adjustment=0))
         self.assertEqual(trip["days_to_next_removal"], 11)
+
+    def test_call_up_window_and_incomplete_follow_up(self):
+        self.db.executescript("""
+        INSERT INTO defense_skills VALUES(13,'SS'),(14,'C');
+        INSERT INTO registration_history VALUES
+          (7,'2026-04-17',5,1,13,1,NULL,'performance'),
+          (8,'2026-04-28',6,2,14,1,NULL,'injury');
+        INSERT INTO game(id,season,seq,planned_date,actual_date,away_team_id,home_team_id,game_type)
+          VALUES (10,2026,2,'2026-04-17','2026-04-17',1,2,'Regular'),
+                 (11,2026,1,'2026-04-27','2026-04-27',1,2,'Regular');
+        INSERT INTO game_batting_stat_cache(game_id,player_id,ab,single,double,triple,homerun,rbi,pa)
+          VALUES(10,11,1,0,0,0,0,0,1),(5,13,0,0,0,0,0,0,0),(11,13,1,0,0,0,0,0,1);
+        """)
+        usage = roster_audit.audit(self.db, 2026)["transactions"]["call_up_usage"]
+        self.assertEqual(usage["games_with_pa"], dict(zero=1, one=0, two_plus=1))
+        self.assertEqual((usage["completed"], usage["incomplete"]), (2, 1))
 
     def test_workload_and_removals(self):
         data = roster_audit.audit(self.db, 2026)

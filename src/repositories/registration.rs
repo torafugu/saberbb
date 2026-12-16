@@ -1,4 +1,10 @@
-use crate::domain::{registration::initial, shared::player::Player};
+use crate::domain::{
+    registration::{
+        automatic::{Sample, review_limits},
+        initial,
+    },
+    shared::player::Player,
+};
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::HashSet;
@@ -46,19 +52,103 @@ pub(super) fn snapshot(conn: &Connection, team: &Team, date: NaiveDate) -> Resul
             .collect::<rusqlite::Result<_>>()?;
     }
     if conn.table_exists(None, "registration_history")? {
+        let strategy = team
+            .manager
+            .as_ref()
+            .map(|m| m.lineup_strategy)
+            .unwrap_or_default();
+        let mut seen = HashSet::new();
         let mut stmt = conn.prepare(
-            "SELECT player_id, moved_on, reason FROM registration_history
-            WHERE team_id=?1 AND moved_on>date(?2,'-10 days') AND moved_on<=?2 AND active=1",
+            "SELECT player_id, moved_on, reason, active, game_id FROM registration_history
+            WHERE team_id=?1 AND moved_on>=date(?2,'-120 days') AND moved_on<=?2
+            ORDER BY moved_on DESC,id DESC",
         )?;
         let mut rows = stmt.query((team.id, date))?;
         while let Some(row) = rows.next()? {
-            state.recent.insert(row.get(0)?);
+            let id = row.get(0)?;
             let moved: NaiveDate = row.get(1)?;
-            state.resting |= (date - moved).num_days() < 7
-                && matches!(row.get_ref(2)?.as_str()?, "performance" | "fatigue");
+            let days = (date - moved).num_days();
+            let reason = row.get_ref(2)?.as_str()?;
+            let up = row.get::<_, bool>(3)?;
+            state.resting |= up
+                && days < review_limits(strategy).1
+                && matches!(reason, "performance" | "fatigue");
+            if seen.insert(id) {
+                if up {
+                    state.promoted.insert(id, (moved, row.get(4)?));
+                    if days < 10 {
+                        state.recent.insert(id);
+                    }
+                } else if reason == "performance" {
+                    state.slump_days.insert(id, days);
+                }
+            }
         }
     }
     Ok(state)
+}
+
+/// Most recent 50 PA (complete games) within 60 days of today or the demotion.
+/// Read only prior games, including the earlier game of a doubleheader.
+pub(super) fn batting_sample(
+    conn: &Connection,
+    state: &mut Registration,
+    game: &crate::domain::shared::game::GameSchedule,
+) -> Result<()> {
+    if !conn.table_exists(None, "game_batting_stat_cache")? {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT b.player_id,g.actual_date,COALESCE(g.seq,0),g.id,b.pa,b.ab,
+          b.single+b.double+b.triple+b.homerun,b.bb+b.hbp,b.sf,b.single+2*b.double+3*b.triple+4*b.homerun
+         FROM game g JOIN game_batting_stat_cache b ON b.game_id=g.id
+         JOIN player_info p ON p.id=b.player_id
+         WHERE p.team_id=?1 AND g.season=?2 AND g.game_type<>'Exhibition' AND b.pa>0
+         AND g.actual_date>=date(?3,'-180 days') AND g.id<>?5
+         AND (g.actual_date,COALESCE(g.seq,0),g.id)<(?3,?4,?5)
+         ORDER BY g.actual_date DESC,COALESCE(g.seq,0) DESC,g.id DESC")?;
+    let mut rows = stmt.query((
+        state.team,
+        game.season,
+        game.planned_date,
+        game.seq,
+        game.id,
+    ))?;
+    let mut finished = HashSet::new();
+    while let Some(row) = rows.next()? {
+        let id: i64 = row.get(0)?;
+        if finished.contains(&id) {
+            continue;
+        }
+        let day: NaiveDate = row.get(1)?;
+        let age =
+            (game.planned_date - day).num_days() - state.slump_days.get(&id).copied().unwrap_or(0);
+        if age > 60 {
+            finished.insert(id);
+            continue;
+        }
+        if let Some(&(start, game_id)) = state.promoted.get(&id) {
+            if day < start {
+                finished.insert(id);
+                continue;
+            }
+            if game_id == Some(row.get::<_, u32>(3)?) {
+                finished.insert(id);
+            }
+        }
+        let s = state.sample.entry(id).or_insert_with(Sample::default);
+        s.games += 1;
+        s.pa += row.get::<_, u32>(4)?;
+        s.ab += row.get::<_, u32>(5)?;
+        s.hits += row.get::<_, u32>(6)?;
+        s.free += row.get::<_, u32>(7)?;
+        s.sf += row.get::<_, u32>(8)?;
+        s.bases += row.get::<_, u32>(9)?;
+        if s.pa >= 50 {
+            finished.insert(id);
+        }
+    }
+    Ok(())
 }
 
 fn record(
@@ -341,6 +431,39 @@ mod automatic_tests {
     };
 
     #[test]
+    fn sample_uses_only_prior_games_with_pa_in_this_stint() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE player_info(id INTEGER PRIMARY KEY,team_id INTEGER);
+            INSERT INTO player_info VALUES(11,1);
+            CREATE TABLE game(id INTEGER PRIMARY KEY,seq,season,game_type,actual_date);
+            INSERT INTO game VALUES (1,1,2026,'Regular','2026-04-01'),
+             (2,1,2026,'Regular','2026-04-12'), (3,1,2026,'Regular','2026-04-13'),
+             (4,1,2026,'Regular','2026-04-14'), (5,2,2026,'Regular','2026-04-14'),
+             (6,1,2026,'Exhibition','2026-04-13'),(7,1,2025,'Regular','2026-04-13');",
+        )?;
+        db.execute_batch(include_str!("../../migrations/ddl/stat_cache_table.sql"))?;
+        db.execute_batch("INSERT INTO game_batting_stat_cache(game_id,player_id,ab,single,double,triple,homerun,rbi,pa)
+            SELECT id,11,4,0,0,0,1,0,CASE WHEN id=3 THEN 0 ELSE 4 END FROM game")?;
+        let mut game = crate::domain::test_support::game_schedule();
+        game.season = 2026;
+        game.planned_date = "2026-04-14".parse().unwrap();
+        game.seq = 2;
+        game.id = 5;
+        let mut state = Registration {
+            team: 1,
+            ..Default::default()
+        };
+        state
+            .promoted
+            .insert(11, ("2026-04-12".parse().unwrap(), Some(2)));
+        batting_sample(&db, &mut state, &game)?;
+        let s = state.sample[&11];
+        assert_eq!((s.games, s.pa, s.hits, s.bases), (2, 8, 2, 8));
+        Ok(())
+    }
+
+    #[test]
     fn automatic_changes_are_atomic_and_follow_the_calendar() -> Result<()> {
         let mut db = Connection::open_in_memory()?;
         db.execute_batch("CREATE TABLE player_info(id INTEGER PRIMARY KEY, team_id INTEGER)")?;
@@ -366,7 +489,7 @@ mod automatic_tests {
         tx.commit()?;
         let next = |days| snapshot(&db, &club, date + Days::new(days));
         assert_eq!(next(1)?.active, plan.active);
-        assert!(next(6)?.resting && !next(7)?.resting);
+        assert!(next(9)?.resting && !next(10)?.resting);
         assert!(next(9)?.locked.contains(&11));
         assert!(next(9)?.recent.contains(&32));
         assert!(next(10)?.locked.is_empty() && next(10)?.recent.is_empty());

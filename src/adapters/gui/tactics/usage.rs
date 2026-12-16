@@ -110,8 +110,8 @@ pub(super) fn PlayerUsage() -> Element {
             rows: ManagerLineupStrategy::ALL.into_iter().map(lineup_strategy).collect::<Vec<_>>(),
         }
         p { class:"muted", {bilingual(
-            "一軍・二軍の自動入れ替えにも監督の方針を使います。打撃重視は打撃不振で早めに入れ替え、守備重視は守備力を評価して打撃不振を長めに見ます。コンディション重視は疲労や直近の不振に早めに対応します。負傷で出場できない日が残り7日以上（コンディション重視は5日以上）なら、同じ守備区分の代役を探します。負傷・守備位置の不足・空き枠の補充を除き、入れ替えは各チーム7日間に1組までです。".into(),
-            "The lineup policy also guides automatic roster moves. Batting-first managers respond sooner to slumps. Defense-first managers value fielding and allow longer slumps. Condition-first managers respond sooner to fatigue and poor form. Managers seek a same-group replacement with at least seven days of unavailability remaining (five for condition-first). Each club can make one elective swap every seven days. Injuries, missing positions and vacancies take priority.".into()
+            "野手の不振は直近50打席を目安に、直近14日間の成績も加味します。評価に必要な打席数と通常の入れ替え間隔は、打撃重視20打席・7日、コンディション重視24打席・9日、バランス型30打席・10日、守備重視36打席・12日です。成績で抹消した野手の減点は21日ごとに半減します。昇格後10日間は、打席に立った試合が2試合に達するまで起用を優先します。負傷・守備位置の不足・空き枠の補充は間隔の対象外です。負傷で出場できない日が残り7日以上（コンディション重視は5日以上）なら、同じ守備区分の代役を探します。".into(),
+            "Managers consider roughly 50 PA and recent 14-day form. Minimum PA and days between elective swaps are 20/7 for batting first, 24/9 for condition first, 30/10 for balanced and 36/12 for defense first. After a performance demotion the batting penalty halves every 21 days. Newly promoted hitters get priority for two games with a PA in their first ten days. Injuries, missing positions and vacancies bypass the interval. Managers seek a same-group replacement with at least seven days unavailable (five for condition first).".into()
         )} }
     }
 }

@@ -215,13 +215,13 @@ impl ScheduledGameSimulation {
         // Load each day's registration before applying temporary changes in form.
         let registrations = if plans.is_some() && self.trial != Some('A') {
             [
-                repo.registration_before_game(&schedule.away_team, schedule.planned_date)?,
-                repo.registration_before_game(&schedule.home_team, schedule.planned_date)?,
+                repo.registration_for_fixture(&schedule.away_team, &schedule)?,
+                repo.registration_for_fixture(&schedule.home_team, &schedule)?,
             ]
         } else {
             [None, None]
         };
-        let pregame = ReplayPregame {
+        let mut pregame = ReplayPregame {
             batting_timing_or_reference: if self.settings.uses_roster_batting_correction()
                 || (self.settings.batting_timing_or_correction
                     && matches!(schedule.game_type, GameType::Regular))
@@ -248,6 +248,8 @@ impl ScheduledGameSimulation {
                 && !exhibition && control.as_ref().is_none_or(|c| c.team_id() != team.id)
             {
                 state.review(team, schedule.planned_date, &injuries, &pregame);
+                let opportunities = state.opportunities(team, &injuries, &pregame);
+                pregame.opportunities.extend(opportunities);
             }
             team.players.retain(|p| state.active.contains(&p.info.id));
             if !state.moves.is_empty() && let Some(out) = &mut plans {
@@ -351,6 +353,7 @@ impl ScheduledGameSimulation {
                 &pregame.pitcher_loads,
                 &pregame.pitching_stats,
                 Some(PositionPlayerPregame {
+                    opportunities: Some(&pregame.opportunities),
                     fatigue: &pregame.position_fatigue,
                     batting_form: Some(&pregame.batting_form),
                 }),
@@ -618,6 +621,7 @@ pub fn simulate_game_with_pitching_and_lineup_source(
         loads,
         season_stats,
         position_fatigue.map(|fatigue| PositionPlayerPregame {
+            opportunities: None,
             fatigue,
             batting_form: None,
         }),
@@ -765,6 +769,7 @@ fn simulate_staffed_game(
                     [&schedule.away_team, &schedule.home_team].map(|team| PositionPlayers {
                         team,
                         entering: history.fatigue,
+                        opportunities: history.opportunities,
                         pending: None,
                     })
                 }),
@@ -1721,6 +1726,7 @@ mod tests {
             &schedule,
             [Some(1), Some(101)],
             Some(PositionPlayerPregame {
+                opportunities: None,
                 fatigue: &tired_starters,
                 batting_form: None,
             }),
@@ -1734,6 +1740,7 @@ mod tests {
             &schedule,
             [Some(1), Some(101)],
             Some(PositionPlayerPregame {
+                opportunities: None,
                 fatigue: &loads,
                 batting_form: None,
             }),
@@ -1742,6 +1749,7 @@ mod tests {
         let mut offense = PositionPlayers {
             team: &schedule.away_team,
             entering: &loads,
+            opportunities: None,
             pending: None,
         };
         state

@@ -988,6 +988,7 @@ pub(super) fn run(conn: &Connection, args: &Args, games: &[GameSchedule]) -> Res
                             &history.pitcher_loads,
                             &history.pitching_stats,
                             Some(PositionPlayerPregame {
+                                opportunities: Some(&history.opportunities),
                                 fatigue: &history.position_fatigue,
                                 batting_form: Some(&history.batting_form),
                             }),
