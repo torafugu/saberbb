@@ -1,0 +1,134 @@
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import roster_audit
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def fixture(db):
+    for name in ("game_table", "team_table", "player_info_table", "manager_table",
+                 "team_manager_table", "defense_skills_table", "registration_history",
+                 "game_player_injury_table", "game_pitcher_workload_table", "game_bullpen",
+                 "stat_cache_table", "bullpen_policy"):
+        db.executescript((ROOT / "migrations/ddl" / (name + ".sql")).read_text())
+    db.executescript("""
+        INSERT INTO team(id,league_id,name) VALUES(1,1,'球団Ａ'),(2,1,'B');
+        INSERT INTO player_info(id,team_id,first_name,last_name,birth_date,height_cm,
+          weight_kg,birthplace,uniform_number) VALUES
+          (11,1,'A','B','2000-01-01',180,80,'Tokyo',1),
+          (12,2,'C','D','2000-01-01',180,80,'Tokyo',2);
+        INSERT INTO defense_skills VALUES(11,'CF'),(12,'P');
+        INSERT INTO manager(id,player_info_id,batting_policy,lineup_strategy) VALUES
+          (4,100,'situational',NULL),(5,101,'situational','defense_first');
+        INSERT INTO team_manager VALUES(1,4),(2,5);
+        INSERT INTO bullpen_policy VALUES(2,5,'Protect');
+        INSERT INTO game(id,season,seq,planned_date,actual_date,away_team_id,home_team_id,game_type)
+        VALUES (1,2026,1,'2026-04-01','2026-04-01',1,2,'Regular'),
+               (2,2026,1,'2026-04-02','2026-04-02',1,2,'Regular'),
+               (3,2026,1,'2026-04-03','2026-04-03',1,2,'Regular'),
+               (4,2026,1,'2026-04-07','2026-04-07',1,2,'Regular'),
+               (5,2026,1,'2026-04-17','2026-04-17',1,2,'Regular'),
+               (6,2026,1,'2026-04-28','2026-04-28',1,2,'Regular'),
+               (7,2026,1,'2026-04-29',NULL,1,2,'Regular'),
+               (8,2026,1,'2026-04-05','2026-04-05',1,2,'Exhibition'),
+               (9,2025,1,'2025-04-01','2025-04-01',1,2,'Regular');
+        INSERT INTO registration_history VALUES
+          (1,'2026-04-07',4,1,11,0,'2026-04-17','performance'),
+          (2,'2026-04-17',5,1,11,1,NULL,'vacancy'),
+          (3,'2026-04-28',6,1,11,0,'2026-05-08','performance'),
+          (4,'2026-04-07',4,2,12,0,'2026-04-17','injury'),
+          (5,'2026-04-18',NULL,2,12,1,NULL,'manual'),
+          (6,'2026-04-05',8,2,12,1,NULL,'vacancy');
+        INSERT INTO game_batting_stat_cache(game_id,player_id,ab,single,double,triple,homerun,rbi,pa)
+          VALUES(1,11,10,0,0,0,0,0,10),(5,11,4,4,0,0,0,0,4);
+        INSERT INTO game_player_injury VALUES
+          (3,12,'shoulder','moderate','2026-04-03','2026-04-25'),
+          (6,11,'wrist_hand','mild','2026-04-28','2026-05-01'),
+          (9,12,'knee','mild','2025-04-01','2025-04-06');
+        INSERT INTO game_pitcher_workload VALUES
+          (1,12,10,4,100),(2,12,20,0,100),(3,12,10,0,100);
+        INSERT INTO game_bullpen VALUES
+          (1,2,5,12,'Setup',10,0,100,0,0),
+          (2,2,5,12,'Setup',10,0.15,100,10,1),
+          (3,2,5,12,'Setup',10,0.3,100,20,2),
+          (6,2,5,12,'Setup',6,0,100,0,0),
+          (4,2,5,12,'Setup',0,0,100,52,3);
+    """)
+
+
+class RosterTest(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        fixture(self.db)
+
+    def test_spells_form_and_manual(self):
+        t = roster_audit.audit(self.db, 2026)["transactions"]
+        self.assertEqual(t["total"]["promotions"], 2)
+        self.assertEqual(t["total"]["game_linked_promotions"], 1)
+        self.assertEqual(t["teams"][2]["bullpen_policy"], "Protect")
+        self.assertEqual(t["by_strategy"]["condition_first"]["teams"], [1])
+        self.assertEqual(t["active_days"]["mean"], 11)
+        self.assertEqual(t["farm_days"]["mean"], 10.5)
+        self.assertEqual(t["day_10_then_performance_removal"], 1)
+        trip = t["returns"][0]
+        self.assertEqual(trip["form_at_removal"]["adjustment"], -.175)
+        self.assertEqual(trip["form_at_return"], dict(pa=0, adjustment=0))
+        self.assertEqual(trip["days_to_next_removal"], 11)
+
+    def test_workload_and_removals(self):
+        data = roster_audit.audit(self.db, 2026)
+        self.assertEqual(data["games"], 6)
+        injuries = data["injuries"]
+        self.assertEqual(injuries["player_removal_rate"], .5)
+        self.assertEqual(injuries["days_to_removal"]["mean"], 4)
+        p = data["pitching"]
+        self.assertEqual(p["selection_by_entering_load"]["50plus"]["unused"], 1)
+        self.assertEqual(p["by_player"][12]["total_pitch_equivalents"], 77)
+        self.assertEqual(p["by_use"]["prepared_only"]["warmup"], 6)
+        line = p["relief_by_consecutive_day"]["3"]
+        self.assertEqual(line["injuries_per_100_outings"], 100)
+        self.assertEqual(line["mean_entering"], .2)
+        self.assertEqual(line["mean_leaving"], .4)
+
+    def test_retirement_and_same_day_order(self):
+        self.db.executescript("""
+            DELETE FROM registration_history WHERE id=5;
+            INSERT INTO game_player_injury VALUES(5,12,'knee','career_ending','2026-04-17','9999-12-31');
+            INSERT INTO registration_history VALUES(7,'2026-04-17',5,2,12,0,NULL,'retirement');
+        """)
+        data = roster_audit.audit(self.db, 2026)
+        self.assertEqual(data["injuries"]["matched_reasons"], {"retirement": 1, "injury": 1})
+        self.assertEqual(data["injuries"]["days_to_removal"]["histogram"], {0: 1, 4: 1})
+        self.assertIsNone(data["injuries"]["details"][-1]["removal_reason"])
+
+    def test_missing_tracking_is_not_zero(self):
+        self.db.executescript("DROP TABLE game_bullpen; DROP TABLE registration_history; DROP TABLE game_player_injury;")
+        data = roster_audit.audit(self.db, 2026)
+        self.assertIsNone(data["transactions"])
+        self.assertIsNone(data["injuries"])
+        self.assertIsNone(data["pitching"]["overall"]["total"]["mean_entering"])
+        self.assertTrue(data["warnings"])
+
+    def test_cli_read_only_and_environment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "シーズン 2026.db"
+            target = Path(tmp) / "result.json"
+            db = sqlite3.connect(source)
+            self.db.backup(db)
+            db.close()
+            original = source.read_bytes()
+            cmd = [sys.executable, roster_audit.__file__, "--season", "2026", "--output", str(target)]
+            subprocess.run(cmd, env=dict(os.environ, SABERBB_DB=str(source)), check=True)
+            self.assertEqual(json.loads(target.read_bytes())["games"], 6)
+            self.assertEqual(source.read_bytes(), original)
+            res = subprocess.run(cmd, env=dict(os.environ, SABERBB_DB=" "), capture_output=True)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn(b"SABERBB_DB", res.stderr)
