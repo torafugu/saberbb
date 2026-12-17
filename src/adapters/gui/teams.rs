@@ -126,6 +126,22 @@ fn profile_cells(info: &PlayerInfo, date: NaiveDate) -> Element {
     }
 }
 
+fn farm_summary(line: crate::domain::registration::farm::Line) -> String {
+    if line.innings > 0 {
+        bilingual(
+            format!("二軍推計（28日）{}回 失点率 {:.2}", line.innings, line.ra9()),
+            format!("Farm est. (28d) {} IP RA9 {:.2}", line.innings, line.ra9()),
+        )
+    } else if line.pa() > 0 {
+        bilingual(
+            format!("二軍推計（28日）{}打席 OPS {:.3}", line.pa(), line.ops()),
+            format!("Farm est. (28d) {} PA OPS {:.3}", line.pa(), line.ops()),
+        )
+    } else {
+        bilingual("二軍推計（28日）登板なし".into(), "Farm est. (28d) No outings".into())
+    }
+}
+
 fn form_arrow(p: &Player, status: &viewing::RosterStatus) -> Element {
     let (consistency, pitching) = if let Some(pitcher) = &p.defense_skills.pitcher {
         (pitcher.consistency, true)
@@ -142,7 +158,9 @@ fn form_arrow(p: &Player, status: &viewing::RosterStatus) -> Element {
         consistency,
         pitching,
     );
-    cycle_arrow(cycle)
+    let adjusted = status.training.get(&p.info.id)
+        .map_or(cycle, |w| w.adjust(p.info.id, status.date, status.seed, cycle));
+    cycle_arrow(adjusted)
 }
 
 fn cycle_arrow(cycle: FormCycle) -> Element {
@@ -201,7 +219,8 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
         blocking(move || {
             let players = viewing::players(team)?;
             let board = viewing::registration(team, &players)?;
-            Ok((players, viewing::manager_profile(team)?, viewing::roster_status(team)?, board))
+            let status = viewing::team_status(team, &players, &board.active)?;
+            Ok((players, viewing::manager_profile(team)?, status, board))
         }).await
     }));
     let mut transfer = move |id: i64, promote: bool| {
@@ -319,6 +338,9 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
                                     }
                                 }
                                 td {
+                                    if !first_team() && let Some(window) = status.training.get(&p.info.id) {
+                                        div { class:"muted", {farm_summary(window.line(p, status.seed))} }
+                                    }
                                     if let Some(date) = board.locked.get(&p.info.id) {
                                         small { class:"muted", {tr("再登録可能日")} " {date}" }
                                     }

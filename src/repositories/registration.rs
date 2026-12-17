@@ -1,3 +1,4 @@
+pub(crate) mod farm;
 use crate::domain::{
     registration::{
         automatic::{Sample, review_limits},

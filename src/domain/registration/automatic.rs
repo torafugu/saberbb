@@ -56,6 +56,8 @@ pub struct Registration {
     pub(crate) sample: HashMap<i64, Sample>,
     pub(crate) promoted: HashMap<i64, (NaiveDate, Option<u32>)>,
     pub(crate) slump_days: HashMap<i64, i64>,
+    pub(crate) windows: std::collections::BTreeMap<i64, super::farm::Window>,
+    pub(crate) farm_lines: HashMap<i64, super::farm::Line>,
     pub(crate) moves: Vec<(i64, bool, &'static str)>,
 }
 
@@ -67,6 +69,8 @@ struct Candidate {
     fatigue: f64,
     score: f64,
     slump: bool,
+    vulnerable: bool,
+    breakout: bool,
 }
 
 impl Candidate {
@@ -95,7 +99,7 @@ impl Candidate {
             }
             _ => ability(p),
         };
-        let (score, slump) = if p.defense_skills.position == Position::P {
+        let (score, slump, vulnerable) = if p.defense_skills.position == Position::P {
             let stats = &history.pitching_stats;
             let value = rotation_score(rating, id, stats);
             let struggling = stats.pitchers.get(&id).is_some_and(|line| {
@@ -103,7 +107,10 @@ impl Candidate {
                     && line.runs as f64 * 27. >= 6.5 * line.outs as f64
                     && value < rating - 0.05
             });
-            (value, struggling)
+            let vulnerable = stats.pitchers.get(&id).is_some_and(|line| {
+                line.outs >= 54 && line.runs as f64 * 27. >= 5.5 * line.outs as f64
+            });
+            (value, struggling, vulnerable)
         } else {
             let sample = registration.sample.get(&id).copied().unwrap_or_default();
             let recent = history.batting_form.get(&id).copied();
@@ -123,7 +130,7 @@ impl Candidate {
                     0.7 * sustained + 0.3 * recent.unwrap_or(sustained)
                 }
             } else if let Some(&days) = registration.slump_days.get(&id) {
-                // No simulated farm games. Decay the last slump rather than rewarding an empty window.
+                // Keep first-team history separate from the rolling farm estimate.
                 sample.form().min(threshold) * (-days as f64 / 21.).exp2()
             } else {
                 recent.unwrap_or_default()
@@ -131,15 +138,23 @@ impl Candidate {
             let slump = registration.active.contains(&id)
                 && sample.pa >= review_limits(strategy).0
                 && form <= threshold;
-            (rating + weight * form, slump)
+            let vulnerable = sample.pa >= review_limits(strategy).0 && form <= threshold * 0.6;
+            (rating + weight * form, slump, vulnerable)
         };
+        let farm = registration
+            .farm_lines
+            .get(&id)
+            .copied()
+            .unwrap_or_default();
         Self {
             id,
+            breakout: farm.breakout(),
+            vulnerable,
             roles: Roles::new(p),
             group: group(p.defense_skills.position),
             unavailable,
             fatigue,
-            score: score
+            score: score + farm.adjustment()
                 - if strategy == Strategy::ConditionFirst {
                     0.20
                 } else {
@@ -297,14 +312,23 @@ impl Registration {
                         _ => 1.10,
                     };
                     let tired = out.fatigue >= fatigue_limit;
-                    if !tired && !out.slump {
+                    if !tired && !out.slump && !out.vulnerable {
                         continue;
                     }
                     if let Some(&new) = farm.iter().find(|p| {
                         p.group == out.group
                             && p.fatigue < 0.35
                             && !p.slump
-                            && p.score >= out.score + if tired { 0.0 } else { 0.03 }
+                            && (tired || out.slump || p.breakout)
+                            && p.score
+                                >= out.score
+                                    + if tired {
+                                        0.0
+                                    } else if out.slump {
+                                        0.03
+                                    } else {
+                                        0.05
+                                    }
                             && filled(&active, Some(out.id), Some(p)) == coverage
                     }) {
                         swap = Some((
@@ -402,6 +426,44 @@ mod tests {
         h.position_fatigue.clear();
         state.sample.get_mut(&32).unwrap().games = 2;
         assert!(state.opportunities(&team, &injuries, &h).is_empty());
+    }
+
+    #[test]
+    fn strong_farm_results_can_replace_a_below_average_regular_but_not_a_healthy_performer() {
+        let (team, mut state) = roster(Position::LF);
+        let history = ReplayPregame::default();
+        let injuries = Default::default();
+        let line = super::super::farm::Line {
+            ab: 50,
+            hits: 20,
+            bases: 35,
+            walks: 6,
+            ..Default::default()
+        };
+        assert!(line.breakout());
+        state.farm_lines.insert(32, line);
+        state.review(&team, test_date(), &injuries, &history);
+        assert!(state.moves.is_empty());
+
+        state.sample.insert(
+            11,
+            Sample {
+                pa: 30,
+                ab: 30,
+                hits: 7,
+                bases: 7,
+                ..Default::default()
+            },
+        );
+        state.farm_lines.clear();
+        state.review(&team, test_date(), &injuries, &history);
+        assert!(state.moves.is_empty());
+        state.farm_lines.insert(32, line);
+        state.review(&team, test_date(), &injuries, &history);
+        assert_eq!(
+            state.moves,
+            [(11, false, "performance"), (32, true, "performance")]
+        );
     }
 
     #[test]
@@ -569,6 +631,34 @@ mod tests {
             assert_eq!(
                 injured_state.active.contains(&32),
                 strategy == Strategy::ConditionFirst
+            );
+        }
+    }
+
+    #[test]
+    fn farm_pitching_breaks_a_tie_without_overriding_a_registration_lock() {
+        for locked in [false, true] {
+            let (mut team, mut state) = roster(Position::P);
+            team.players.push(player(33, Position::P, None));
+            let line = super::super::farm::Line {
+                innings: 15,
+                runs: 1,
+                ..Default::default()
+            };
+            assert!(line.breakout());
+            state.farm_lines.insert(33, line);
+            if locked {
+                state.locked.insert(33);
+            }
+            let mut history = ReplayPregame::default();
+            history.pitcher_loads.insert(1, 110.);
+            state.review(&team, test_date(), &Default::default(), &history);
+            assert_eq!(
+                state.moves,
+                [
+                    (1, false, "fatigue"),
+                    (if locked { 32 } else { 33 }, true, "fatigue")
+                ]
             );
         }
     }

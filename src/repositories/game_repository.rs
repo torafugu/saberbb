@@ -220,6 +220,7 @@ pub struct ReplayPregame {
     pub pitcher_loads: BTreeMap<i64, f64>,
     pub position_fatigue: BTreeMap<i64, f64>,
     pub batting_form: BTreeMap<i64, f64>,
+    pub(crate) farm_windows: BTreeMap<i64, crate::domain::registration::farm::Window>,
     pub opportunities: std::collections::BTreeSet<i64>,
     pub pitching_stats: SeasonPitchingStats,
     pub batting_timing_or_reference: Option<SeasonBattingReference>,
@@ -418,7 +419,16 @@ impl SqlGameRepository {
         games
             .iter()
             .map(|game| {
+                let mut farm_windows = BTreeMap::new();
+                if matches!(game.game_type, GameType::Regular) && settings.player_form {
+                    for team in [&game.away_team, &game.home_team] {
+                        farm_windows.extend(super::registration::farm::windows(
+                            conn, team.id, game.season, game.planned_date, &team.players, |_| true,
+                        )?);
+                    }
+                }
                 Ok(ReplayPregame {
+                    farm_windows,
                     batting_timing_or_reference: references.get(&game.season).copied().flatten(),
                     bullpen: super::bullpen::history(conn, game)?,
                     pitcher_roles: super::pitcher_roles::read(conn, game.away_team.id, game.home_team.id)?,
@@ -697,6 +707,12 @@ impl GameScheduleReader for SqlGameRepository {
         let conn = self.db_client.get_conn()?;
         let mut state = super::registration::snapshot(&conn, team, game.planned_date)?;
         super::registration::batting_sample(&conn, &mut state, game)?;
+        if matches!(game.game_type, GameType::Regular) {
+            state.windows = super::registration::farm::windows(
+                &conn, team.id, game.season, game.planned_date, &team.players,
+                |id| state.active.contains(&id),
+            )?;
+        }
         Ok(Some(state))
     }
 
