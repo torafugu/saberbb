@@ -89,7 +89,7 @@ impl Window {
     }
 }
 
-#[derive(Default, Clone, Copy, Debug)]
+#[derive(Default, Clone, Copy, Debug, serde::Serialize)]
 pub(crate) struct Line {
     pub ab: u32,
     pub hits: u32,

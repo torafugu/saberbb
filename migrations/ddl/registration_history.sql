@@ -10,3 +10,13 @@ CREATE TABLE IF NOT EXISTS registration_history (
 );
 CREATE INDEX IF NOT EXISTS registration_history_team_date
     ON registration_history(team_id, moved_on);
+
+CREATE TABLE IF NOT EXISTS registration_decision (
+    history_id INTEGER PRIMARY KEY REFERENCES registration_history(id) ON DELETE CASCADE,
+    detail TEXT NOT NULL
+);
+-- Setup also clears history on connections with foreign keys disabled.
+CREATE TRIGGER IF NOT EXISTS clear_registration_decision AFTER DELETE ON registration_history
+BEGIN
+    DELETE FROM registration_decision WHERE history_id=OLD.id;
+END;

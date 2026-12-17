@@ -69,6 +69,72 @@ class RosterTest(unittest.TestCase):
         self.addCleanup(self.db.close)
         fixture(self.db)
 
+    def decision(self, key, alternate=None):
+        data = dict(farm=dict(ab=40, walks=10, hits=12, bases=20, innings=0, runs=0),
+                    without_farm=alternate, removed_id=99, cycle="Hot", cycle_before_training="AfterCold")
+        self.db.execute("INSERT INTO registration_decision VALUES(?,?)", (key, json.dumps(data)))
+
+    def test_farm_effect_and_first_stint(self):
+        self.decision(2)
+        self.db.executescript("""
+            INSERT INTO registration_decision VALUES(1,'{"cycle":"Cold"}');
+            INSERT INTO game_batting_stat_cache(game_id,player_id,ab,single,double,triple,homerun,rbi,pa)
+              VALUES(6,11,4,0,0,0,0,0,4);
+        """)
+        self.db.commit()
+        audit = roster_audit.audit(self.db, 2026)["transactions"]["farm_audit"]
+        self.assertEqual(audit["effects"], {"no_move": 1})
+        self.assertEqual(audit["training_changes"], 1)
+        row, = audit["details"]
+        self.assertEqual(row["previous_removal_cycle"], "Cold")
+        self.assertEqual(row["follow_up"], "removed")
+        self.assertEqual(row["days_to_next_removal"], 11)
+        self.assertEqual(row["farm"]["ops"], .94)
+        self.assertEqual(row["farm"]["avg"], .3)
+        self.assertEqual(row["first_team_30d"]["pa"], 4)
+        self.assertEqual(row["first_team_30d"]["ops"], 2.)
+
+    def test_farm_pitching_and_incomplete_window(self):
+        self.db.execute("UPDATE registration_history SET game_id=5,moved_on='2026-04-17' WHERE id=5")
+        self.decision(5, dict(player_id=88, removed_id=99))
+        self.db.executescript("""
+            UPDATE registration_decision SET detail=json_set(detail,'$.farm.innings',12,'$.farm.runs',4);
+            INSERT INTO game_pitching_stat_cache VALUES(5,12,1,6,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0);
+        """)
+        self.db.commit()
+        audit = roster_audit.audit(self.db, 2026)["transactions"]["farm_audit"]
+        self.assertEqual(audit["missing"], 1)
+        row, = audit["details"]
+        self.assertEqual(row["effect"], "different_player")
+        self.assertEqual(row["follow_up"], "incomplete")
+        self.assertEqual(row["farm"]["ra9"], 3.)
+        self.assertEqual(row["first_team_30d"]["ra9"], 4.5)
+
+    def test_farm_legacy(self):
+        self.db.executescript("DROP TRIGGER clear_registration_decision; DROP TABLE registration_decision;")
+        self.db.commit()
+        audit = roster_audit.audit(self.db, 2026)["transactions"]["farm_audit"]
+        self.assertEqual((audit["recorded"], audit["missing"]), (0, 1))
+        self.assertEqual(audit["effects"], {})
+
+    def test_farm_day_30_excluded_and_retirement_game_included(self):
+        self.decision(2, dict(player_id=11, removed_id=99))
+        self.db.executescript("""
+            DELETE FROM registration_history WHERE id=3;
+            UPDATE game SET actual_date='2026-05-17' WHERE id=6;
+            INSERT INTO game_batting_stat_cache(game_id,player_id,ab,single,double,triple,homerun,rbi,pa)
+              VALUES(6,11,4,0,0,0,0,0,4);
+            INSERT INTO registration_history VALUES(7,'2026-05-17',6,1,11,1,NULL,'vacancy'),
+              (8,'2026-05-17',6,1,11,0,NULL,'retirement');
+        """)
+        self.decision(7)
+        self.db.commit()
+        a, b = roster_audit.audit(self.db, 2026)["transactions"]["farm_audit"]["details"]
+        self.assertEqual(a["follow_up"], "complete")
+        self.assertEqual(a["first_team_30d"]["pa"], 4)
+        self.assertEqual(b["first_team_30d"]["pa"], 4)
+        self.assertEqual(b["follow_up"], "removed")
+
     def test_spells_form_and_manual(self):
         t = roster_audit.audit(self.db, 2026)["transactions"]
         self.assertEqual(t["total"]["promotions"], 2)

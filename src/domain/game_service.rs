@@ -244,8 +244,12 @@ impl ScheduledGameSimulation {
             }
             pregame.farm_windows.append(&mut state.windows);
         }
+        let mut cycles = Vec::new();
         if self.settings.player_form {
-            apply_with_training(&mut schedule, seed, &pregame.farm_windows);
+            crate::domain::shared::player_form::apply_observed(
+                &mut schedule, seed, &pregame.farm_windows,
+                |id, base, trained| cycles.push((id, base, trained)),
+            );
         }
         let exhibition = matches!(schedule.game_type, GameType::Exhibition);
         let injuries = if self.settings.player_injuries && !exhibition {
@@ -260,6 +264,13 @@ impl ScheduledGameSimulation {
                 && !exhibition && control.as_ref().is_none_or(|c| c.team_id() != team.id)
             {
                 state.review(team, schedule.planned_date, &injuries, &pregame);
+                for &(id, _, _) in &state.moves {
+                    if let Some((_, base, trained)) = cycles.iter().find(|c| c.0 == id) {
+                        let entry = state.decisions.entry(id).or_insert_with(|| serde_json::json!({}));
+                        entry["cycle"] = serde_json::json!(format!("{trained:?}"));
+                        entry["cycle_before_training"] = serde_json::json!(format!("{base:?}"));
+                    }
+                }
                 let opportunities = state.opportunities(team, &injuries, &pregame);
                 pregame.opportunities.extend(opportunities);
             }

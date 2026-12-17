@@ -120,6 +120,94 @@ def call_up_usage(by_player, history, positions, games):
                 games_with_pa=counts, details=details)
 
 
+def batting_rates(pa, ab, hits, free, sf, bases):
+    avg = ratio(hits, ab)
+    obp = ratio(hits + free, ab + free + sf)
+    ops = round((hits + free) / (ab + free + sf) + bases / ab, 6) if ab else None
+    return dict(pa=pa, avg=avg, obp=obp, ops=ops)
+
+
+def farm_audit(db, games, by_player, history, positions):
+    """Compare one automatic decision at a time, conditional on all earlier moves."""
+    decisions = {}
+    if columns(db, "registration_decision"):
+        decisions = {key: json.loads(value) for key, value in db.execute("""
+            SELECT d.history_id,d.detail FROM registration_decision d
+            JOIN registration_history h ON h.id=d.history_id JOIN played g ON g.id=h.game_id""")}
+    pitching = defaultdict(list)
+    has_pitching = {"outs", "runs", "games"} <= columns(db, "game_pitching_stat_cache")
+    if has_pitching:
+        for pid, gid, outs, runs in db.execute("""
+                SELECT player_id,game_id,outs,runs FROM game_pitching_stat_cache
+                JOIN played ON id=game_id WHERE games>0"""):
+            pitching[pid].append(((*games[gid], gid), outs, runs))
+
+    def boundary(move):
+        gid = move["game_id"]
+        return (*games[gid], gid) if gid is not None else (move["day"], -1, -1)
+
+    last = max(games.values())[0]
+    details, effects = [], Counter()
+    total = 0
+    for (team, pid), events in sorted(by_player.items()):
+        for i, move in enumerate(events):
+            if not move["active"] or move["game_id"] is None:
+                continue
+            total += 1
+            detail = decisions.get(move["id"])
+            if not detail or "farm" not in detail:
+                continue
+            alternate = detail["without_farm"]
+            if alternate is None:
+                effect = "no_move"
+            elif alternate["player_id"] != pid:
+                effect = "different_player"
+            elif alternate["removed_id"] != detail["removed_id"]:
+                effect = "different_removal"
+            else:
+                effect = "same_players"
+            effects[effect] += 1
+            prev = events[i-1] if i and not events[i-1]["active"] else None
+            following = events[i+1] if i+1 < len(events) else None
+            start = boundary(move)
+            end = (start[0] + timedelta(days=30), -1, -1)
+            status = "complete" if last >= end[0] - timedelta(days=1) else "incomplete"
+            if following and boundary(following) < end:
+                end = boundary(following)
+                if following["reason"] == "retirement" and following["game_id"] is not None:
+                    # A career-ending injury is recorded after that game.
+                    end = (*end[:2], end[2] + 1)
+                status = "removed" if not following["active"] else "interrupted"
+            removal = following if following and not following["active"] else None
+            line = detail["farm"]
+            stats = None
+            if positions.get(pid) == "P" or line["innings"]:
+                line["ra9"] = ratio(9 * line["runs"], line["innings"])
+                if has_pitching:
+                    games_pitched = [(o, r) for k, o, r in pitching[pid] if start <= k < end]
+                    outs = sum(o for o, _ in games_pitched)
+                    runs = sum(r for _, r in games_pitched)
+                    stats = dict(games=len(games_pitched), outs=outs, runs=runs, ra9=ratio(27*runs, outs))
+            else:
+                line.update(batting_rates(line["ab"] + line["walks"], line["ab"], line["hits"],
+                                          line["walks"], 0, line["bases"]))
+                if history is not None:
+                    rows = [s for k, s in history[pid] if k[2] in games and start <= k < end]
+                    stats = batting_rates(*map(sum, zip(*rows))) if rows else batting_rates(0, 0, 0, 0, 0, 0)
+                    stats["games_with_pa"] = len(rows)
+            details.append(dict(team_id=team, player_id=pid, game_id=move["game_id"],
+                                promoted=start[0].isoformat(), reason=move["reason"],
+                                position=positions.get(pid), effect=effect,
+                                previous_removal_cycle=decisions.get(prev["id"], {}).get("cycle") if prev else None,
+                                days_to_next_removal=(removal["day"]-start[0]).days if removal else None,
+                                next_reason=removal["reason"] if removal else None,
+                                follow_up=status, first_team_30d=stats, **detail))
+    return dict(game_linked=total, recorded=len(details), missing=total-len(details),
+                effects=effects, follow_up=Counter(d["follow_up"] for d in details),
+                training_changes=sum(d.get("cycle") != d.get("cycle_before_training") for d in details),
+                training_observed=sum("cycle" in d for d in details), details=details)
+
+
 def transactions(db, games, clubs, team_games, history, positions):
     dates = [g[0] for g in games.values()]
     rows = []
@@ -166,6 +254,7 @@ def transactions(db, games, clubs, team_games, history, positions):
     summary = dict(total=move_summary(rows, sum(team_games.values())), teams=teams,
                    by_strategy=strategies, active_days=distribution(stays),
                    farm_days=distribution([r["farm_days"] for r in returns]),
+                   farm_audit=farm_audit(db, games, by_player, history, positions),
                    call_up_usage=call_up_usage(by_player, history, positions, games),
                    performance_returns=len(performance),
                    performance_returns_day_10=sum(r["farm_days"] == 10 for r in performance),

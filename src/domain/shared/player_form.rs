@@ -149,6 +149,15 @@ pub(crate) fn apply_with_training(
     seed: Option<u64>,
     windows: &std::collections::BTreeMap<i64, crate::domain::registration::farm::Window>,
 ) {
+    apply_observed(game, seed, windows, |_, _, _| {});
+}
+
+pub(crate) fn apply_observed(
+    game: &mut GameSchedule,
+    seed: Option<u64>,
+    windows: &std::collections::BTreeMap<i64, crate::domain::registration::farm::Window>,
+    mut observe: impl FnMut(i64, FormCycle, FormCycle),
+) {
     let (season, date) = (game.season, game.planned_date);
     for player in game
         .away_team
@@ -157,11 +166,12 @@ pub(crate) fn apply_with_training(
         .chain(&mut game.home_team.players)
     {
         let id = player.info.id;
-        let adjusted = |cycle| {
-            windows
+        let mut adjusted = |cycle| {
+            let trained = windows
                 .get(&id)
-                .map_or(cycle, |w| w.adjust(id, date, seed, cycle))
-                .form()
+                .map_or(cycle, |w| w.adjust(id, date, seed, cycle));
+            observe(id, cycle, trained);
+            trained.form()
         };
         if let Some(pitcher) = &mut player.defense_skills.pitcher {
             let form = adjusted(form_cycle_on(

@@ -214,6 +214,12 @@ pub(super) fn save_plan(
             promote,
             reason,
         )?;
+        if let Some(detail) = plan.decisions.get(&id) {
+            tx.execute(
+                "INSERT INTO registration_decision(history_id,detail) VALUES(?1,?2)",
+                (tx.last_insert_rowid(), detail.to_string()),
+            )?;
+        }
     }
     Ok(())
 }
@@ -479,6 +485,7 @@ mod automatic_tests {
         assert!(plan.active.remove(&11));
         assert!(plan.active.insert(32));
         plan.moves = vec![(11, false, "performance"), (32, true, "performance")];
+        plan.decisions.insert(32, serde_json::json!({"group_rank":1}));
         let game = GameResult::new(42, date, &[], &[]);
         let tx = db.transaction()?;
         save_plan(&tx, &game, &plan)?;
@@ -488,6 +495,8 @@ mod automatic_tests {
         let tx = db.transaction()?;
         save_plan(&tx, &game, &plan)?;
         tx.commit()?;
+        assert_eq!(db.query_row("SELECT player_id FROM registration_history h
+            JOIN registration_decision d ON d.history_id=h.id", [], |r|r.get::<_,i64>(0))?,32);
         let next = |days| snapshot(&db, &club, date + Days::new(days));
         assert_eq!(next(1)?.active, plan.active);
         assert!(next(9)?.resting && !next(10)?.resting);

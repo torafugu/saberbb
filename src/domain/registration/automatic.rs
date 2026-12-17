@@ -58,10 +58,13 @@ pub struct Registration {
     pub(crate) slump_days: HashMap<i64, i64>,
     pub(crate) windows: std::collections::BTreeMap<i64, super::farm::Window>,
     pub(crate) farm_lines: HashMap<i64, super::farm::Line>,
+    pub(crate) decisions: HashMap<i64, serde_json::Value>,
     pub(crate) moves: Vec<(i64, bool, &'static str)>,
 }
 
+#[derive(Clone)]
 struct Candidate {
+    baseline: f64,
     id: i64,
     roles: Roles,
     group: usize,
@@ -146,6 +149,11 @@ impl Candidate {
             .get(&id)
             .copied()
             .unwrap_or_default();
+        let penalty = if strategy == Strategy::ConditionFirst {
+            0.20
+        } else {
+            0.12
+        } * fatigue;
         Self {
             id,
             breakout: farm.breakout(),
@@ -154,12 +162,8 @@ impl Candidate {
             group: group(p.defense_skills.position),
             unavailable,
             fatigue,
-            score: score + farm.adjustment()
-                - if strategy == Strategy::ConditionFirst {
-                    0.20
-                } else {
-                    0.12
-                } * fatigue,
+            baseline: score - penalty,
+            score: score + farm.adjustment() - penalty,
             slump,
         }
     }
@@ -202,6 +206,127 @@ impl Registration {
             .collect()
     }
 
+    fn choose<'a>(
+        &self,
+        active: &[&'a Candidate],
+        farm: &[&'a Candidate],
+        strategy: Strategy,
+    ) -> Option<(Option<&'a Candidate>, &'a Candidate, &'static str)> {
+        let coverage = filled(active, None, None);
+        let mut counts = [0; 4];
+        for p in active {
+            counts[p.group] += 1;
+        }
+        let mut swap = None;
+        // Repair missing roles first, even if this means crossing primary groups.
+        if coverage < Position::ALL.len() {
+            for &new in farm {
+                if filled(active, None, Some(new)) <= coverage {
+                    continue;
+                }
+                if active.len() < LIMIT {
+                    swap = Some((None, new, "coverage"));
+                    break;
+                }
+                let out = active
+                    .iter()
+                    .rev()
+                    .copied()
+                    .filter(|p| self.active.contains(&p.id))
+                    .filter(|p| filled(active, Some(p.id), Some(new)) > coverage)
+                    .min_by_key(|p| {
+                        (
+                            p.unavailable == 0,
+                            p.group != new.group,
+                            counts[p.group] <= QUOTAS[p.group],
+                        )
+                    });
+                if let Some(out) = out {
+                    let reason = if out.unavailable > 0 {
+                        "injury"
+                    } else {
+                        "coverage"
+                    };
+                    swap = Some((Some(out), new, reason));
+                    break;
+                }
+            }
+        }
+        if swap.is_none() && active.len() < LIMIT {
+            let new = farm
+                .iter()
+                .copied()
+                .min_by_key(|p| counts[p.group] * 100 / QUOTAS[p.group])
+                .unwrap();
+            swap = Some((None, new, "vacancy"));
+        }
+        // Days until play is possible, independent of the ten-day registration lock.
+        let absence_limit = if strategy == Strategy::ConditionFirst {
+            5
+        } else {
+            7
+        };
+        if swap.is_none() {
+            for &out in active
+                .iter()
+                .rev()
+                .filter(|p| p.unavailable >= absence_limit && self.active.contains(&p.id))
+            {
+                if let Some(&new) = farm.iter().find(|p| p.group == out.group) {
+                    swap = Some((Some(out), new, "injury"));
+                    break;
+                }
+            }
+        }
+        // Respect the manager’s interval between elective swaps. Never trade an ordinary
+        // starter's recovery day for a ten-day registration lock.
+        if swap.is_none()
+            && self.moves.is_empty()
+            && !self.resting
+            && coverage == Position::ALL.len()
+        {
+            for &out in active.iter().rev() {
+                if out.unavailable != 0 || self.recent.contains(&out.id) {
+                    continue;
+                }
+                let fatigue_limit = match (strategy, out.group) {
+                    (Strategy::ConditionFirst, 0) => 0.85,
+                    (Strategy::ConditionFirst, _) => 0.90,
+                    (_, 0) => 0.95,
+                    _ => 1.10,
+                };
+                let tired = out.fatigue >= fatigue_limit;
+                if !tired && !out.slump && !out.vulnerable {
+                    continue;
+                }
+                if let Some(&new) = farm.iter().find(|p| {
+                    p.group == out.group
+                        && p.fatigue < 0.35
+                        && !p.slump
+                        && (tired || out.slump || p.breakout)
+                        && p.score
+                            >= out.score
+                                + if tired {
+                                    0.0
+                                } else if out.slump {
+                                    0.03
+                                } else {
+                                    0.05
+                                }
+                        && filled(active, Some(out.id), Some(p)) == coverage
+                }) {
+                    swap = Some((
+                        Some(out),
+                        new,
+                        if tired { "fatigue" } else { "performance" },
+                    ));
+                    break;
+                }
+            }
+        }
+        swap
+    }
+
     pub(crate) fn review(
         &mut self,
         team: &Team,
@@ -228,121 +353,43 @@ impl Registration {
             players.iter().partition(|p| self.active.contains(&p.id));
         farm.retain(|p| p.unavailable == 0);
         while !farm.is_empty() {
-            let coverage = filled(&active, None, None);
-            let mut counts = [0; 4];
-            for p in &active {
-                counts[p.group] += 1;
-            }
-            let mut swap = None;
-            // Repair missing roles first, even if this means crossing primary groups.
-            if coverage < Position::ALL.len() {
-                for &new in &farm {
-                    if filled(&active, None, Some(new)) <= coverage {
-                        continue;
-                    }
-                    if active.len() < LIMIT {
-                        swap = Some((None, new, "coverage"));
-                        break;
-                    }
-                    let out = active
-                        .iter()
-                        .rev()
-                        .copied()
-                        .filter(|p| self.active.contains(&p.id))
-                        .filter(|p| filled(&active, Some(p.id), Some(new)) > coverage)
-                        .min_by_key(|p| {
-                            (
-                                p.unavailable == 0,
-                                p.group != new.group,
-                                counts[p.group] <= QUOTAS[p.group],
-                            )
-                        });
-                    if let Some(out) = out {
-                        let reason = if out.unavailable > 0 {
-                            "injury"
-                        } else {
-                            "coverage"
-                        };
-                        swap = Some((Some(out), new, reason));
-                        break;
-                    }
-                }
-            }
-            if swap.is_none() && active.len() < LIMIT {
-                let new = farm
-                    .iter()
-                    .copied()
-                    .min_by_key(|p| counts[p.group] * 100 / QUOTAS[p.group])
-                    .unwrap();
-                swap = Some((None, new, "vacancy"));
-            }
-            // Days until play is possible, independent of the ten-day registration lock.
-            let absence_limit = if strategy == Strategy::ConditionFirst {
-                5
-            } else {
-                7
-            };
-            if swap.is_none() {
-                for &out in active
-                    .iter()
-                    .rev()
-                    .filter(|p| p.unavailable >= absence_limit && self.active.contains(&p.id))
-                {
-                    if let Some(&new) = farm.iter().find(|p| p.group == out.group) {
-                        swap = Some((Some(out), new, "injury"));
-                        break;
-                    }
-                }
-            }
-            // Respect the manager’s interval between elective swaps. Never trade an ordinary
-            // starter's recovery day for a ten-day registration lock.
-            if swap.is_none()
-                && self.moves.is_empty()
-                && !self.resting
-                && coverage == Position::ALL.len()
-            {
-                for &out in active.iter().rev() {
-                    if out.unavailable != 0 || self.recent.contains(&out.id) {
-                        continue;
-                    }
-                    let fatigue_limit = match (strategy, out.group) {
-                        (Strategy::ConditionFirst, 0) => 0.85,
-                        (Strategy::ConditionFirst, _) => 0.90,
-                        (_, 0) => 0.95,
-                        _ => 1.10,
-                    };
-                    let tired = out.fatigue >= fatigue_limit;
-                    if !tired && !out.slump && !out.vulnerable {
-                        continue;
-                    }
-                    if let Some(&new) = farm.iter().find(|p| {
-                        p.group == out.group
-                            && p.fatigue < 0.35
-                            && !p.slump
-                            && (tired || out.slump || p.breakout)
-                            && p.score
-                                >= out.score
-                                    + if tired {
-                                        0.0
-                                    } else if out.slump {
-                                        0.03
-                                    } else {
-                                        0.05
-                                    }
-                            && filled(&active, Some(out.id), Some(p)) == coverage
-                    }) {
-                        swap = Some((
-                            Some(out),
-                            new,
-                            if tired { "fatigue" } else { "performance" },
-                        ));
-                        break;
-                    }
-                }
-            }
+            let swap = self.choose(&active, &farm, strategy);
             let Some((out, new, reason)) = swap else {
                 break;
             };
+            // Hold prior moves and today's training fixed. Remove both farm
+            // scoring and the breakout gate for this particular vacancy.
+            let mut baseline: Vec<_> = farm
+                .iter()
+                .map(|p| Candidate {
+                    score: p.baseline,
+                    breakout: false,
+                    ..(**p).clone()
+                })
+                .collect();
+            baseline.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.id.cmp(&b.id)));
+            let plain: Vec<_> = baseline.iter().collect();
+            let alternative = self.choose(&active, &plain, strategy);
+            let rank = |pool: &[&Candidate]| {
+                pool.iter()
+                    .filter(|p| p.group == new.group)
+                    .position(|p| p.id == new.id)
+                    .map(|i| i + 1)
+            };
+            let line = self.farm_lines.get(&new.id).copied().unwrap_or_default();
+            self.decisions.insert(
+                new.id,
+                serde_json::json!({
+                    "farm": line, "adjustment": line.adjustment(), "breakout": line.breakout(),
+                    "score": new.score, "score_without_farm": new.baseline,
+                    "group_rank": rank(&farm), "group_rank_without_farm":rank(&plain),
+                    "group_size":farm.iter().filter(|p|p.group==new.group).count(),
+                    "removed_id":out.map(|p|p.id),
+                    "without_farm":alternative.map(|(old,p,why)|serde_json::json!({
+                        "player_id":p.id,"removed_id":old.map(|x|x.id),"reason":why
+                    }))
+                }),
+            );
             if let Some(out) = out {
                 active.retain(|p| p.id != out.id);
                 self.moves.push((out.id, false, reason));
@@ -460,6 +507,8 @@ mod tests {
         assert!(state.moves.is_empty());
         state.farm_lines.insert(32, line);
         state.review(&team, test_date(), &injuries, &history);
+        assert!(state.decisions[&32]["without_farm"].is_null());
+        assert_eq!(state.decisions[&32]["farm"]["hits"], 20);
         assert_eq!(
             state.moves,
             [(11, false, "performance"), (32, true, "performance")]
@@ -653,6 +702,10 @@ mod tests {
             let mut history = ReplayPregame::default();
             history.pitcher_loads.insert(1, 110.);
             state.review(&team, test_date(), &Default::default(), &history);
+            let audit = &state.decisions[&if locked { 32 } else { 33 }];
+            assert_eq!(audit["without_farm"]["player_id"], 32);
+            assert_eq!(audit["group_rank"], 1);
+            assert_eq!(audit["group_rank_without_farm"], if locked { 1 } else { 2 });
             assert_eq!(
                 state.moves,
                 [
