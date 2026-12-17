@@ -227,6 +227,9 @@ pub(super) fn load_before_game(
 }
 
 pub fn clear(conn: &Connection) -> Result<()> {
+    if conn.table_exists(None, "game_pitcher_review")? {
+        conn.execute("DELETE FROM game_pitcher_review", [])?;
+    }
     if conn.table_exists(None, "game_bullpen")? {
         conn.execute("DELETE FROM game_bullpen", [])?;
     }

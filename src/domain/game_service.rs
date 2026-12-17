@@ -275,7 +275,10 @@ impl ScheduledGameSimulation {
                 pregame.opportunities.extend(opportunities);
             }
             team.players.retain(|p| state.active.contains(&p.info.id));
-            if !state.moves.is_empty() && let Some(out) = &mut plans {
+            if (!state.moves.is_empty()
+                || (matches!(schedule.game_type, GameType::Regular) && !state.pitcher_reviews.is_empty()))
+                && let Some(out) = &mut plans
+            {
                 out.push(state);
             }
         }

@@ -181,6 +181,16 @@ pub(super) fn save_plan(
     game: &GameResult,
     plan: &Registration,
 ) -> Result<()> {
+    if !plan.pitcher_reviews.is_empty() {
+        tx.execute_batch(include_str!("../../migrations/ddl/game_pitcher_review.sql"))?;
+        tx.execute(
+            "INSERT OR REPLACE INTO game_pitcher_review(game_id,team_id,details) VALUES(?1,?2,?3)",
+            (game.id, plan.team, serde_json::to_string(&plan.pitcher_reviews)?),
+        )?;
+    }
+    if plan.moves.is_empty() {
+        return Ok(());
+    }
     if !tx.table_exists(None, "team_registration")? {
         tx.execute_batch(include_str!(
             "../../migrations/ddl/team_registration_table.sql"
@@ -467,6 +477,28 @@ mod automatic_tests {
         batting_sample(&db, &mut state, &game)?;
         let s = state.sample[&11];
         assert_eq!((s.games, s.pa, s.hits, s.bases), (2, 8, 2, 8));
+        Ok(())
+    }
+
+    #[test]
+    fn reviews_without_moves_do_not_freeze_the_initial_roster() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        let plan = Registration {
+            team: 1,
+            pitcher_reviews: vec![serde_json::json!({"player_id":12})],
+            ..Default::default()
+        };
+        let game = GameResult::new(42, test_date(), &[], &[]);
+        let tx = db.transaction()?;
+        save_plan(&tx, &game, &plan)?;
+        save_plan(&tx, &game, &plan)?;
+        tx.commit()?;
+        assert!(!db.table_exists(None, "team_registration")?);
+        assert!(!db.table_exists(None, "registration_history")?);
+        let count = || db.query_row("SELECT COUNT(*) FROM game_pitcher_review", [], |r| r.get::<_, i64>(0));
+        assert_eq!(count()?, 1);
+        crate::repositories::pitcher_workload::clear(&db)?;
+        assert_eq!(count()?, 0);
         Ok(())
     }
 

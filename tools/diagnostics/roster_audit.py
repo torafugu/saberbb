@@ -208,6 +208,126 @@ def farm_audit(db, games, by_player, history, positions):
                 training_observed=sum("cycle" in d for d in details), details=details)
 
 
+def pitcher_callups(db, games, by_player, positions):
+    """One row per automatic promotion. Only recorded reviews establish eligibility."""
+    if not positions or not {"outs", "runs", "games", "starts"} <= columns(db, "game_pitching_stat_cache"):
+        return None
+
+    def key(gid):
+        return (*games[gid], gid)
+
+    schedule = defaultdict(list)
+    for gid, away, home in db.execute("SELECT id,away_team_id,home_team_id FROM played"):
+        for team in (away, home):
+            schedule[team].append(key(gid))
+    for dates in schedule.values():
+        dates.sort()
+    roles = {}
+    if columns(db, "game_bullpen"):
+        roles = {(gid, pid): role for gid, pid, role in db.execute("""
+            SELECT game_id,player_id,role FROM game_bullpen JOIN played ON id=game_id""")}
+    outings = defaultdict(list)
+    for gid, pid, outs, runs, starts in db.execute("""
+            SELECT game_id,player_id,outs,runs,starts FROM game_pitching_stat_cache
+            JOIN played ON id=game_id WHERE games>0"""):
+        role = "Starter" if starts else roles.get((gid, pid), "ReliefUnknown")
+        if not starts and role == "Starter":
+            role = "ReliefUnknown"
+        outings[pid].append((key(gid), outs, runs, role))
+    if not outings:
+        return None
+
+    observed = {}
+    if columns(db, "game_pitcher_review"):
+        for gid, team, details in db.execute("""
+                SELECT game_id,team_id,details FROM game_pitcher_review JOIN played ON id=game_id"""):
+            for row in json.loads(details):
+                observed[gid, team, row["player_id"]] = row
+
+    def totals(lines):
+        outs = sum(x[1] for x in lines)
+        runs = sum(x[2] for x in lines)
+        return dict(games=len(lines), outs=outs, runs=runs, ra9=ratio(27*runs, outs))
+
+    def split(lines):
+        return {role: totals([x for x in lines if x[3] == role]) for role in sorted({x[3] for x in lines})}
+
+    last = max(games.values())[0]
+    details, pooled, gates, retained = [], [], Counter(), Counter()
+    for (team, pid), events in sorted(by_player.items()):
+        if positions.get(pid) != "P":
+            continue
+        for i, move in enumerate(events):
+            if not move["active"] or move["game_id"] is None:
+                continue
+            start = key(move["game_id"])
+            cutoff = (start[0] + timedelta(days=30), -1, -1)
+            following = events[i+1] if i+1 < len(events) else None
+            end = (last + timedelta(days=1), -1, -1)
+            if following:
+                gid = following["game_id"]
+                end = key(gid) if gid is not None else (following["day"], -1, -1)
+                if following["reason"] == "retirement" and gid is not None:
+                    end = (*end[:2], gid + 1)
+            prior = totals([x for x in outings[pid] if x[0] < start])
+            lines = sorted(x for x in outings[pid] if start <= x[0] < end)
+            early = [x for x in lines if x[0] < cutoff]
+            pooled.extend(early)
+            reached = 0 if prior["outs"] >= 54 else None
+            outs = prior["outs"]
+            for k, n, _, _ in lines:
+                outs += n
+                if reached is None and outs >= 54:
+                    reached = (k[0]-start[0]).days
+
+            # The promotion happens after that game's review. The review that
+            # removes the pitcher happens before his last (excluded) game.
+            dates = [k for k in schedule[team] if start <= k < end]
+            checks = [k for k in dates if k > start]
+            if following and not following["active"] and following["reason"] != "retirement" and following["game_id"]:
+                checks.append(end)
+            rows, blocked = [], Counter()
+            for k in checks:
+                row = observed.get((k[2], team, pid))
+                if row is None:
+                    continue
+                removed = k == end
+                rows.append(dict(game_id=k[2], date=k[0].isoformat(), removed=removed, **row))
+                gates[row["gate"]] += 1
+                if row["vulnerable"] and not removed:
+                    reason = row["gate"]
+                    if reason == "qualified":
+                        reason = ("cooldown" if row["cooldown"] else
+                                  "coverage_short" if row["coverage_short"] else "other_priority")
+                    blocked[reason] += 1
+                    retained[reason] += 1
+            details.append(dict(team_id=team, player_id=pid, promoted=move["moved_on"],
+                                game_id=move["game_id"], reason=move["reason"],
+                                season_before=prior, days_to_season_18_ip=reached,
+                                team_games_30d=sum(k < cutoff for k in dates),
+                                days_to_first_outing=(lines[0][0][0]-start[0]).days if lines else None,
+                                first_30d=totals(early), roles_30d=split(early), stint=totals(lines),
+                                follow_up=("removed" if following and not following["active"] and end < cutoff else
+                                           "complete" if end >= cutoff else "incomplete"),
+                                days_to_removal=(following["day"]-start[0]).days
+                                if following and not following["active"] else None,
+                                next_reason=following["reason"] if following else None,
+                                review_games=len(checks), recorded=len(rows), retained_at_risk=blocked or None,
+                                reviews=rows))
+    # Use the same entry cohort at each horizon even when an early removal
+    # would otherwise make a late-season promotion look fully observed.
+    follow_up = {}
+    for days in (30, 60, 90):
+        cohort = [x for x in details if (last-date.fromisoformat(x["promoted"])).days >= days-1]
+        removed = [x for x in cohort if x["days_to_removal"] is not None and x["days_to_removal"] < days]
+        follow_up[str(days)] = dict(eligible=len(cohort), removed=len(removed),
+                                    by_reason=Counter(x["next_reason"] for x in removed))
+    return dict(promotions=len(details), roles_30d=split(pooled), follow_up=follow_up,
+                review_games=sum(x["review_games"] for x in details),
+                recorded=sum(x["recorded"] for x in details), gates=gates,
+                retained_at_risk=retained, details=details)
+
+
 def transactions(db, games, clubs, team_games, history, positions):
     dates = [g[0] for g in games.values()]
     rows = []
@@ -254,6 +374,7 @@ def transactions(db, games, clubs, team_games, history, positions):
     summary = dict(total=move_summary(rows, sum(team_games.values())), teams=teams,
                    by_strategy=strategies, active_days=distribution(stays),
                    farm_days=distribution([r["farm_days"] for r in returns]),
+                   pitcher_callups=pitcher_callups(db, games, by_player, positions),
                    farm_audit=farm_audit(db, games, by_player, history, positions),
                    call_up_usage=call_up_usage(by_player, history, positions, games),
                    performance_returns=len(performance),
