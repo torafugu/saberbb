@@ -135,6 +135,48 @@ class RosterTest(unittest.TestCase):
         self.assertEqual(b["first_team_30d"]["pa"], 4)
         self.assertEqual(b["follow_up"], "removed")
 
+    def test_pitcher_callup_prior_outs_and_pregame_checks(self):
+        self.db.executescript((ROOT / "migrations/ddl/game_pitcher_review.sql").read_text())
+        self.db.executescript("""
+            UPDATE registration_history SET moved_on='2026-04-17',game_id=5 WHERE id=5;
+            INSERT INTO registration_history VALUES(7,'2026-04-28',6,2,12,0,NULL,'performance');
+            INSERT INTO game_pitching_stat_cache VALUES
+            (1,12,1,51,5,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0),
+            (5,12,1,3,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0),
+            (6,12,1,6,4,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0);
+            INSERT INTO game_bullpen VALUES(5,2,5,12,'Closer',5,0,100,0,0);
+            INSERT INTO game_pitcher_review VALUES
+            (6,2,'[{"player_id":12,"gate":"qualified","vulnerable":true,"replacement":{"player_id":19}}]');
+        """)
+        report = roster_audit.audit(self.db, 2026)["transactions"]["pitcher_callups"]
+        self.assertEqual(report["roles_30d"]["Closer"]["outs"], 3)
+        self.assertEqual(report["recorded"], 1)
+        self.assertEqual(report["retained_at_risk"], {})
+        row, = report["details"]
+        self.assertEqual(row["season_before"]["outs"], 51)
+        self.assertEqual(row["days_to_season_18_ip"], 0)
+        self.assertEqual(row["days_to_removal"], 11)
+        self.assertEqual(row["first_30d"]["games"], 1)
+        self.assertTrue(row["reviews"][0]["removed"])
+        self.assertEqual(row["reviews"][0]["replacement"]["player_id"], 19)
+        self.assertEqual(report["follow_up"]["30"]["eligible"], 0)
+
+    def test_pitcher_review_cooldown_with_no_appearance(self):
+        self.db.executescript((ROOT / "migrations/ddl/game_pitcher_review.sql").read_text())
+        self.db.executescript("""
+            UPDATE registration_history SET moved_on='2026-04-17',game_id=5 WHERE id=5;
+            INSERT INTO game_pitching_stat_cache VALUES
+            (1,12,1,54,18,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0);
+            INSERT INTO game_pitcher_review VALUES
+            (6,2,'[{"player_id":12,"gate":"qualified","vulnerable":true,"cooldown":true}]');
+        """)
+        report = roster_audit.audit(self.db, 2026)["transactions"]["pitcher_callups"]
+        row, = report["details"]
+        self.assertEqual(row["team_games_30d"], 2)
+        self.assertIsNone(row["days_to_first_outing"])
+        self.assertEqual(row["retained_at_risk"], {"cooldown": 1})
+        self.assertEqual(row["follow_up"], "incomplete")
+
     def test_spells_form_and_manual(self):
         t = roster_audit.audit(self.db, 2026)["transactions"]
         self.assertEqual(t["total"]["promotions"], 2)

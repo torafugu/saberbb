@@ -58,6 +58,7 @@ pub struct Registration {
     pub(crate) slump_days: HashMap<i64, i64>,
     pub(crate) windows: std::collections::BTreeMap<i64, super::farm::Window>,
     pub(crate) farm_lines: HashMap<i64, super::farm::Line>,
+    pub(crate) pitcher_reviews: Vec<serde_json::Value>,
     pub(crate) decisions: HashMap<i64, serde_json::Value>,
     pub(crate) moves: Vec<(i64, bool, &'static str)>,
 }
@@ -106,12 +107,12 @@ impl Candidate {
             let stats = &history.pitching_stats;
             let value = rotation_score(rating, id, stats);
             let struggling = stats.pitchers.get(&id).is_some_and(|line| {
-                line.outs >= 54
+                line.outs >= REVIEW_OUTS
                     && line.runs as f64 * 27. >= 6.5 * line.outs as f64
                     && value < rating - 0.05
             });
             let vulnerable = stats.pitchers.get(&id).is_some_and(|line| {
-                line.outs >= 54 && line.runs as f64 * 27. >= 5.5 * line.outs as f64
+                line.outs >= REVIEW_OUTS && line.runs as f64 * 27. >= 5.5 * line.outs as f64
             });
             (value, struggling, vulnerable)
         } else {
@@ -181,7 +182,69 @@ fn filled(active: &[&Candidate], remove: Option<i64>, add: Option<&Candidate>) -
     cover(&roles).into_iter().flatten().count()
 }
 
+const REVIEW_OUTS: u32 = 54;
+
 impl Registration {
+    // Use the same candidate filter for selection and the pregame audit.
+    // The pool is already score-sorted, unlocked and medically available.
+    fn replacement<'a>(
+        &self,
+        out: &Candidate,
+        active: &[&Candidate],
+        farm: &[&'a Candidate],
+        strategy: Strategy,
+        coverage: usize,
+    ) -> Result<(&'a Candidate, &'static str), &'static str> {
+        if out.unavailable != 0 {
+            return Err("unavailable");
+        }
+        if self.recent.contains(&out.id) {
+            return Err("recent_promotion");
+        }
+        let fatigue_limit = match (strategy, out.group) {
+            (Strategy::ConditionFirst, 0) => 0.85,
+            (Strategy::ConditionFirst, _) => 0.90,
+            (_, 0) => 0.95,
+            _ => 1.10,
+        };
+        let tired = out.fatigue >= fatigue_limit;
+        if !tired && !out.slump && !out.vulnerable {
+            return Err("not_at_risk");
+        }
+        let margin = if tired {
+            0.0
+        } else if out.slump {
+            0.03
+        } else {
+            0.05
+        };
+        let mut stage = 0;
+        for &p in farm.iter().filter(|p| p.group == out.group) {
+            stage = stage.max(1);
+            if !(p.fatigue < 0.35 && !p.slump) {
+                continue;
+            }
+            stage = stage.max(2);
+            if !(tired || out.slump || p.breakout) {
+                continue;
+            }
+            stage = stage.max(3);
+            if p.score >= out.score + margin {
+                stage = 4;
+                if filled(active, Some(out.id), Some(p)) == coverage {
+                    return Ok((p, if tired { "fatigue" } else { "performance" }));
+                }
+            }
+        }
+        Err([
+            "no_available_reserve",
+            "reserve_fatigue_or_slump",
+            "breakout_required",
+            "insufficient_score_gap",
+            "coverage_loss",
+        ][stage])
+    }
+
     /// Credit games with at least one PA, not roster days, pinch running or defense.
     pub(crate) fn opportunities(
         &self,
@@ -286,40 +349,8 @@ impl Registration {
             && coverage == Position::ALL.len()
         {
             for &out in active.iter().rev() {
-                if out.unavailable != 0 || self.recent.contains(&out.id) {
-                    continue;
-                }
-                let fatigue_limit = match (strategy, out.group) {
-                    (Strategy::ConditionFirst, 0) => 0.85,
-                    (Strategy::ConditionFirst, _) => 0.90,
-                    (_, 0) => 0.95,
-                    _ => 1.10,
-                };
-                let tired = out.fatigue >= fatigue_limit;
-                if !tired && !out.slump && !out.vulnerable {
-                    continue;
-                }
-                if let Some(&new) = farm.iter().find(|p| {
-                    p.group == out.group
-                        && p.fatigue < 0.35
-                        && !p.slump
-                        && (tired || out.slump || p.breakout)
-                        && p.score
-                            >= out.score
-                                + if tired {
-                                    0.0
-                                } else if out.slump {
-                                    0.03
-                                } else {
-                                    0.05
-                                }
-                        && filled(active, Some(out.id), Some(p)) == coverage
-                }) {
-                    swap = Some((
-                        Some(out),
-                        new,
-                        if tired { "fatigue" } else { "performance" },
-                    ));
+                if let Ok((new, reason)) = self.replacement(out, active, farm, strategy, coverage) {
+                    swap = Some((Some(out), new, reason));
                     break;
                 }
             }
@@ -352,6 +383,34 @@ impl Registration {
         let (mut active, mut farm): (Vec<_>, Vec<_>) =
             players.iter().partition(|p| self.active.contains(&p.id));
         farm.retain(|p| p.unavailable == 0);
+        // Evaluate each pitcher independently before the first swap. Even on
+        // cooldown days this distinguishes an available replacement from a weak pool.
+        let coverage = filled(&active, None, None);
+        self.pitcher_reviews = Vec::new();
+        for out in active.iter().filter(|p| p.group == 0) {
+            let line = history
+                .pitching_stats
+                .pitchers
+                .get(&out.id)
+                .copied()
+                .unwrap_or_default();
+            let replacement = self.replacement(out, &active, &farm, strategy, coverage);
+            let gate = match replacement {
+                Ok(_) => "qualified",
+                Err("not_at_risk") if line.outs < REVIEW_OUTS => "under_18_ip",
+                Err(reason) => reason,
+            };
+            let review = serde_json::json!({
+                "player_id":out.id, "season_outs":line.outs, "season_runs":line.runs,
+                "slump":out.slump, "vulnerable":out.vulnerable,
+                "gate":gate, "cooldown":self.resting, "coverage_short":coverage < Position::ALL.len(),
+                "score":out.score,
+                "replacement":replacement.ok().map(|(p,reason)|serde_json::json!({
+                    "player_id":p.id, "score":p.score, "reason":reason
+                }))
+            });
+            self.pitcher_reviews.push(review);
+        }
         while !farm.is_empty() {
             let swap = self.choose(&active, &farm, strategy);
             let Some((out, new, reason)) = swap else {
@@ -717,6 +776,31 @@ mod tests {
     }
 
     #[test]
+    fn pitcher_review_separates_team_interval_from_reserve_eligibility() {
+        let (team, mut state) = roster(Position::P);
+        let mut history = ReplayPregame::default();
+        history
+            .pitching_stats
+            .pitchers
+            .insert(1, SeasonPitchingLine { outs: 54, runs: 24 });
+        state.resting = true;
+        for (locked, expected) in [(false, "qualified"), (true, "no_available_reserve")] {
+            if locked {
+                state.locked.insert(32);
+            }
+            state.review(&team, test_date(), &Default::default(), &history);
+            assert!(state.moves.is_empty());
+            let row = state
+                .pitcher_reviews
+                .iter()
+                .find(|r| r["player_id"] == 1)
+                .unwrap();
+            assert_eq!(row["gate"], expected);
+            assert_eq!(row["cooldown"], true);
+        }
+    }
+
+    #[test]
     fn pitchers_need_excessive_load_or_a_large_enough_sample() {
         for reason in ["fatigue", "performance"] {
             let (team, mut state) = roster(Position::P);
@@ -728,6 +812,14 @@ mod tests {
                 .insert(1, SeasonPitchingLine { outs: 9, runs: 4 });
             state.review(&team, test_date(), &Default::default(), &history);
             assert!(state.moves.is_empty());
+            assert_eq!(
+                state
+                    .pitcher_reviews
+                    .iter()
+                    .find(|r| r["player_id"] == 1)
+                    .unwrap()["gate"],
+                "under_18_ip"
+            );
             if reason == "fatigue" {
                 history.pitcher_loads.insert(1, 110.);
             } else {
@@ -738,6 +830,13 @@ mod tests {
             }
             state.review(&team, test_date(), &Default::default(), &history);
             assert_eq!(state.moves, [(1, false, reason), (32, true, reason)]);
+            let audit = state
+                .pitcher_reviews
+                .iter()
+                .find(|r| r["player_id"] == 1)
+                .unwrap();
+            assert_eq!(audit["replacement"]["player_id"], 32);
+            assert_eq!(audit["replacement"]["reason"], reason);
         }
     }
 }
