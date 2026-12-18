@@ -667,19 +667,28 @@ impl SqlGameRepository {
             .db_client
             .query_rows::<GameSchedule>(&query, params![fixture])?;
 
-        for game_schedule in &mut game_schedules {
-            game_schedule.away_team.players = self.load_team_players(game_schedule.away_team.id)?;
-            game_schedule.home_team.players = self.load_team_players(game_schedule.home_team.id)?;
-            let conn=self.db_client.get_conn().map_err(|e|AppError::Internal(e.into()))?;
-            if active_only {
-                for team in [&mut game_schedule.away_team, &mut game_schedule.home_team] {
-                    let active = super::registration::active_ids(&conn, team.id, &team.players)
-                        .map_err(AppError::Internal)?;
-                    team.players.retain(|p| active.contains(&p.info.id));
-                }
+        // Load each club once for this round. Each fixture owns its copy;
+        // registration changes, workload and injuries are still read before play.
+        let mut rosters = BTreeMap::new();
+        for game in &mut game_schedules {
+            for team in [&mut game.away_team, &mut game.home_team] {
+                let roster = match rosters.entry(team.id) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        let mut players = self.load_team_players(team.id)?;
+                        let conn = self.db_client.get_conn().map_err(|e| AppError::Internal(e.into()))?;
+                        if active_only {
+                            let active = super::registration::active_ids(&conn, team.id, &players)
+                                .map_err(AppError::Internal)?;
+                            players.retain(|p| active.contains(&p.info.id));
+                        }
+                        let manager = super::batting_personnel_repository::load_team_manager(&conn, team.id)
+                            .map_err(AppError::Internal)?;
+                        entry.insert((players, manager))
+                    }
+                };
+                (team.players, team.manager) = roster.clone();
             }
-            game_schedule.away_team.manager=crate::repositories::batting_personnel_repository::load_team_manager(&conn,game_schedule.away_team.id).map_err(AppError::Internal)?;
-            game_schedule.home_team.manager=crate::repositories::batting_personnel_repository::load_team_manager(&conn,game_schedule.home_team.id).map_err(AppError::Internal)?;
         }
         Ok(game_schedules)
     }

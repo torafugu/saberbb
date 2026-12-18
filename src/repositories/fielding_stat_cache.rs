@@ -5,6 +5,9 @@ use rusqlite::Connection;
 
 fn fill_sql(conn: &Connection, game: Option<u32>) -> Result<String> {
     let games = if game.is_some() { "g.id=?1" } else { "?1 IS NULL" };
+    // Let SQLite propagate g.id=?1 into each play-log index lookup. Materializing
+    // this one-row CTE can cause scans of every previous season for each game.
+    let materialization = if game.is_some() { "NOT MATERIALIZED" } else { "MATERIALIZED" };
     let error_credits =
         super::fielding_scoring::error_credits_sql(conn, "f.game_id IN (SELECT id FROM selected_games)")?;
     let error_assists =
@@ -20,7 +23,7 @@ fn fill_sql(conn: &Connection, game: Option<u32>) -> Result<String> {
     };
     Ok(format!(
         r#"INSERT INTO game_fielding_stat_cache(game_id,player_id,position,putouts,assists,errors,double_plays,passed_balls)
-WITH selected_games AS MATERIALIZED (
+WITH selected_games AS {materialization} (
     SELECT id, home_team_id, away_team_id
     FROM game g
     WHERE ({games}) AND actual_date <> '1900-01-01'
