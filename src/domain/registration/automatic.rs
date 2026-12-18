@@ -9,6 +9,7 @@ use crate::domain::{
     },
     strategy::{
         pitcher_evaluation::rotation_score,
+        pitching_usage::PitcherRole,
         position_player_usage::{self, ManagerLineupStrategy as Strategy},
     },
 };
@@ -58,6 +59,7 @@ pub struct Registration {
     pub(crate) slump_days: HashMap<i64, i64>,
     pub(crate) windows: std::collections::BTreeMap<i64, super::farm::Window>,
     pub(crate) farm_lines: HashMap<i64, super::farm::Line>,
+    pub(crate) recent_outings: HashMap<i64, Vec<PitcherRole>>,
     pub(crate) pitcher_reviews: Vec<serde_json::Value>,
     pub(crate) decisions: HashMap<i64, serde_json::Value>,
     pub(crate) moves: Vec<(i64, bool, &'static str)>,
@@ -106,13 +108,14 @@ impl Candidate {
         let (score, slump, vulnerable) = if p.defense_skills.position == Position::P {
             let stats = &history.pitching_stats;
             let value = rotation_score(rating, id, stats);
+            let required = registration.review_outs(id);
             let struggling = stats.pitchers.get(&id).is_some_and(|line| {
-                line.outs >= REVIEW_OUTS
+                line.outs >= required
                     && line.runs as f64 * 27. >= 6.5 * line.outs as f64
                     && value < rating - 0.05
             });
             let vulnerable = stats.pitchers.get(&id).is_some_and(|line| {
-                line.outs >= REVIEW_OUTS && line.runs as f64 * 27. >= 5.5 * line.outs as f64
+                line.outs >= required && line.runs as f64 * 27. >= 5.5 * line.outs as f64
             });
             (value, struggling, vulnerable)
         } else {
@@ -182,9 +185,56 @@ fn filled(active: &[&Candidate], remove: Option<i64>, add: Option<&Candidate>) -
     cover(&roles).into_iter().flatten().count()
 }
 
-const REVIEW_OUTS: u32 = 54;
+pub(crate) const ROLE_WINDOW: usize = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+enum ReviewRole {
+    Starter,
+    Long,
+    Relief,
+    Unknown,
+}
+
+impl ReviewRole {
+    // Newest appearance first. Pool short relief assignments before voting.
+    fn recent(roles: &[PitcherRole]) -> Self {
+        let bands: Vec<_> = roles
+            .iter()
+            .take(ROLE_WINDOW)
+            .map(|r| match r {
+                PitcherRole::Starter => Self::Starter,
+                PitcherRole::Long => Self::Long,
+                _ => Self::Relief,
+            })
+            .collect();
+        bands
+            .iter()
+            .rev()
+            .copied()
+            .max_by_key(|r| bands.iter().filter(|b| *b == r).count())
+            .unwrap_or(Self::Unknown)
+    }
+
+    fn outs(self) -> u32 {
+        match self {
+            Self::Starter | Self::Unknown => 54,
+            Self::Long => 36,
+            Self::Relief => 24,
+        }
+    }
+}
 
 impl Registration {
+    fn review_role(&self, id: i64) -> ReviewRole {
+        self.recent_outings
+            .get(&id)
+            .map_or(ReviewRole::Unknown, |roles| ReviewRole::recent(roles))
+    }
+
+    fn review_outs(&self, id: i64) -> u32 {
+        self.review_role(id).outs()
+    }
+
     // Use the same candidate filter for selection and the pregame audit.
     // The pool is already score-sorted, unlocked and medically available.
     fn replacement<'a>(
@@ -395,12 +445,18 @@ impl Registration {
                 .copied()
                 .unwrap_or_default();
             let replacement = self.replacement(out, &active, &farm, strategy, coverage);
+            let role = self.review_role(out.id);
             let gate = match replacement {
                 Ok(_) => "qualified",
-                Err("not_at_risk") if line.outs < REVIEW_OUTS => "under_18_ip",
+                Err("not_at_risk") if line.outs < role.outs() => match role {
+                    ReviewRole::Relief => "under_8_ip",
+                    ReviewRole::Long => "under_12_ip",
+                    _ => "under_18_ip",
+                },
                 Err(reason) => reason,
             };
             let review = serde_json::json!({
+                "review_role": role, "required_outs":role.outs(),
                 "player_id":out.id, "season_outs":line.outs, "season_runs":line.runs,
                 "slump":out.slump, "vulnerable":out.vulnerable,
                 "gate":gate, "cooldown":self.resting, "coverage_short":coverage < Position::ALL.len(),
@@ -772,6 +828,58 @@ mod tests {
                     (if locked { 32 } else { 33 }, true, "fatigue")
                 ]
             );
+        }
+    }
+
+    #[test]
+    fn review_role_pools_short_relief_and_breaks_ties_by_recency() {
+        use PitcherRole::*;
+        assert_eq!(ReviewRole::recent(&[]).outs(), 54);
+        assert_eq!(
+            ReviewRole::recent(&[Starter, Middle, Setup, Closer, Starter]),
+            ReviewRole::Relief
+        );
+        assert_eq!(
+            ReviewRole::recent(&[Long, Starter, Starter, Long, MopUp, Starter]),
+            ReviewRole::Long
+        );
+        assert_eq!(ReviewRole::recent(&[Starter, Middle]), ReviewRole::Starter);
+    }
+
+    #[test]
+    fn performance_gate_uses_role_specific_outs_and_keeps_the_rest_of_the_rule() {
+        use PitcherRole::*;
+        for (role, required) in [
+            (Starter, 54),
+            (Long, 36),
+            (Middle, 24),
+            (Setup, 24),
+            (Closer, 24),
+            (MopUp, 24),
+        ] {
+            for outs in [required - 1, required] {
+                let (team, mut state) = roster(Position::P);
+                state.recent_outings.insert(1, vec![role]);
+                let mut history = ReplayPregame::default();
+                history
+                    .pitching_stats
+                    .pitchers
+                    .insert(1, SeasonPitchingLine { outs, runs: 24 });
+                state.review(&team, test_date(), &Default::default(), &history);
+                let review = state
+                    .pitcher_reviews
+                    .iter()
+                    .find(|r| r["player_id"] == 1)
+                    .unwrap();
+                assert_eq!(review["required_outs"], required);
+                assert_eq!(review["vulnerable"], outs == required);
+                assert_eq!(review["slump"], outs == required);
+                assert_eq!(
+                    !state.moves.is_empty(),
+                    outs == required,
+                    "{role:?} at {outs}"
+                );
+            }
         }
     }
 

@@ -208,7 +208,24 @@ def farm_audit(db, games, by_player, history, positions):
                 training_observed=sum("cycle" in d for d in details), details=details)
 
 
-def pitcher_callups(db, games, by_player, positions):
+def prior_pitching(db, season):
+    """Historical regular-season context only. Missing history is not a rookie flag."""
+    if not {"saves", "holds"} <= columns(db, "game_pitching_stat_cache"):
+        return {}
+    result = {}
+    for pid, years, last, games, starts, saves, holds, outs, runs in db.execute("""
+            SELECT p.player_id, COUNT(DISTINCT g.season), MAX(g.season), SUM(p.games),
+                   SUM(p.starts), SUM(p.saves), SUM(p.holds), SUM(p.outs), SUM(p.runs)
+            FROM game_pitching_stat_cache p JOIN game g ON g.id=p.game_id
+            WHERE g.season<? AND g.game_type='Regular' AND g.actual_date>'1900-01-01'
+              AND p.games>0 GROUP BY p.player_id""", (season,)):
+        result[pid] = dict(seasons=years, last_season=last, games=games, starts=starts,
+                           relief=games-starts, saves=saves, holds=holds, outs=outs, runs=runs,
+                           ra9=ratio(27*runs, outs))
+    return result
+
+
+def pitcher_callups(db, games, by_player, positions, season):
     """One row per automatic promotion. Only recorded reviews establish eligibility."""
     if not positions or not {"outs", "runs", "games", "starts"} <= columns(db, "game_pitching_stat_cache"):
         return None
@@ -237,6 +254,7 @@ def pitcher_callups(db, games, by_player, positions):
     if not outings:
         return None
 
+    history = prior_pitching(db, season)
     observed = {}
     if columns(db, "game_pitcher_review"):
         for gid, team, details in db.execute("""
@@ -303,7 +321,10 @@ def pitcher_callups(db, games, by_player, positions):
                     retained[reason] += 1
             details.append(dict(team_id=team, player_id=pid, promoted=move["moved_on"],
                                 game_id=move["game_id"], reason=move["reason"],
-                                season_before=prior, days_to_season_18_ip=reached,
+                                prior_seasons=history.get(pid), season_before=prior, days_to_season_18_ip=reached,
+                                days_to_observed_threshold=next(
+                                    ((date.fromisoformat(v["date"])-start[0]).days for v in rows
+                                     if "required_outs" in v and v["season_outs"] >= v["required_outs"]), None),
                                 team_games_30d=sum(k < cutoff for k in dates),
                                 days_to_first_outing=(lines[0][0][0]-start[0]).days if lines else None,
                                 first_30d=totals(early), roles_30d=split(early), stint=totals(lines),
@@ -328,7 +349,7 @@ def pitcher_callups(db, games, by_player, positions):
                 retained_at_risk=retained, details=details)
 
 
-def transactions(db, games, clubs, team_games, history, positions):
+def transactions(db, games, clubs, team_games, history, positions, season):
     dates = [g[0] for g in games.values()]
     rows = []
     for r in db.execute("""SELECT * FROM registration_history
@@ -374,7 +395,7 @@ def transactions(db, games, clubs, team_games, history, positions):
     summary = dict(total=move_summary(rows, sum(team_games.values())), teams=teams,
                    by_strategy=strategies, active_days=distribution(stays),
                    farm_days=distribution([r["farm_days"] for r in returns]),
-                   pitcher_callups=pitcher_callups(db, games, by_player, positions),
+                   pitcher_callups=pitcher_callups(db, games, by_player, positions, season),
                    farm_audit=farm_audit(db, games, by_player, history, positions),
                    call_up_usage=call_up_usage(by_player, history, positions, games),
                    performance_returns=len(performance),
@@ -524,7 +545,7 @@ def audit(db, season):
     warnings = []
     moves = by_player = injuries = keys = pitchers = None
     if columns(db, "registration_history"):
-        moves, by_player = transactions(db, games, clubs, team_games, history, positions)
+        moves, by_player = transactions(db, games, clubs, team_games, history, positions, season)
         if not positions or history is None:
             warnings.append("Position or batting cache unavailable. Form comparisons may be missing.")
     else:
