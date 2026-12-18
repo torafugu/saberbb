@@ -2,6 +2,7 @@ mod abilities;
 mod calendar;
 use calendar::TeamSchedule;
 mod season;
+mod career;
 #[cfg(any(feature = "desktop", feature = "gui-tests"))]
 pub(super) mod window;
 use abilities::player_tables;
@@ -389,6 +390,11 @@ fn player_view(
             season::Season {
                 key: "{id}-{status.season}-{refresh}",
                 id, year: status.season, pitcher: player.defense_skills.position == Position::P,
+            }
+        } else if detail() == DetailTab::Career {
+            career::Career {
+                key: "{id}-{status.season}-{refresh}",
+                id, pitcher: player.defense_skills.position == Position::P,
             }
         }
     }

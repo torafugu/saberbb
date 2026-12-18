@@ -48,6 +48,7 @@ pub(super) fn load_season_before_game(
 
 #[derive(Default)]
 struct Line {
+    faced: u32,
     appeared: bool,
     started: bool,
     outs: u32,
@@ -70,6 +71,7 @@ struct Line {
 
 #[derive(Default)]
 struct Defense {
+    last_pitcher: Option<i64>,
     first_pitcher: Option<i64>,
     used_reliever: bool,
 }
@@ -126,6 +128,7 @@ impl GamePitching {
             Some("Bottom") => Some(&mut self.defenses[1]),
             _ => None,
         } {
+            defense.last_pitcher = Some(pitcher);
             match defense.first_pitcher {
                 None => {
                     defense.first_pitcher = Some(pitcher);
@@ -147,12 +150,14 @@ impl GamePitching {
         pitcher: i64,
         batter: i64,
         result: &str,
+        completed: bool,
         at_bat: bool,
         hit: bool,
         scored_wild_pitch: bool,
         replaced_runner: Option<i64>,
     ) {
         let line = self.lines.entry(pitcher).or_default();
+        line.faced += u32::from(completed);
         line.at_bats += u32::from(at_bat);
         line.hits += u32::from(hit);
         line.home_runs += u32::from(result == "HomeRun");
@@ -232,8 +237,8 @@ impl GamePitching {
             |row| row.get(0),
         )?;
         let mut insert = conn.prepare_cached(&format!(
-            "INSERT INTO game_pitching_stat_cache(game_id,player_id,{COUNTS})
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)"
+            "INSERT INTO game_pitching_stat_cache(game_id,player_id,{COUNTS},faced,finishes,no_walks)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28)"
         ))?;
         for (player, line) in self.lines {
             let complete_game = completed
@@ -283,6 +288,9 @@ impl GamePitching {
                 earned_runs,
                 line.unclassified_runs,
                 line.at_bats,
+                line.faced,
+                completed && !line.started && self.defenses.iter().any(|side| side.last_pitcher == Some(player)),
+                complete_game && line.bb == 0 && line.hbp == 0,
             ])?;
         }
         Ok(())
@@ -354,8 +362,8 @@ mod tests {
         pitching.start_half();
         pitching.record_pitch(Some(10), Some(1), Some("Top"), Some(0), false);
         // Batter 11 reaches on an error; batter 12 is a clean single.
-        pitching.record_batter(10, 11, "ReachedOnError", true, false, false, None);
-        pitching.record_batter(10, 12, "Single", true, true, false, None);
+        pitching.record_batter(10, 11, "ReachedOnError", true, true, false, false, None);
+        pitching.record_batter(10, 12, "Single", true, true, true, false, None);
         // The error also taints runner 11 (e.g. an extra base from a misplay).
         pitching.record_tainted(&[11]);
         // Two runs: tainted runner 11 is unearned, clean runner 12 is earned.
@@ -373,7 +381,7 @@ mod tests {
         pitching.start_half();
         // A legacy fielding error cannot be replayed without its effect.
         pitching.record_pitch(Some(10), Some(1), Some("Top"), Some(0), true);
-        pitching.record_batter(10, 11, "Single", true, true, false, None);
+        pitching.record_batter(10, 11, "Single", true, true, true, false, None);
         pitching.record_runs(10, 1, &[11]);
 
         let line = &pitching.lines[&10];

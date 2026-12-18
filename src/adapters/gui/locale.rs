@@ -67,7 +67,7 @@ pub fn translate(source:&str,language:Language)->String {
         "一軍復帰見込み"=>"Estimated first-team return",
         "負傷引退"=>"Injury retirement",
         "重症・長期離脱"=>"Severe (long-term)",
-        "チーム名"=>"Team",
+        "年度"=>"Year", "チーム名"=>"Team",
         "抹消選手"=>"Deregistered players",
         "登録選手"=>"Registered players",
         "公示"=>"Transactions", "公示月"=>"Month", "公示日"=>"Date", "区分"=>"Type",

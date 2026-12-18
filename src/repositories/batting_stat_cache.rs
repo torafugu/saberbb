@@ -511,6 +511,7 @@ fn score_game(
                         result,
                         "Strikeout" | "Out" | "FieldersChoice" | "ReachedOnError" | "DoublePlay"
                     ));
+            let completed = at_bat || sacrifice_fly || matches!(result, "Walk" | "HitByPitch" | "SacrificeBunt");
             if let Some(pitcher) = pitcher {
                 let replaced_runner = if result == "FieldersChoice" {
                     first_retired.or(retired)
@@ -521,6 +522,7 @@ fn score_game(
                     pitcher,
                     batter,
                     result,
+                    completed,
                     at_bat,
                     hit,
                     scored_wild_pitch,
@@ -528,7 +530,6 @@ fn score_game(
                 );
             }
             line.ab += u32::from(at_bat);
-            let completed = at_bat || sacrifice_fly || matches!(result, "Walk" | "HitByPitch" | "SacrificeBunt");
             line.pa += u32::from(completed);
             line.single += u32::from(result == "Single");
             line.double += u32::from(result == "Double");
