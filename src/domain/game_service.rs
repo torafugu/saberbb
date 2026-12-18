@@ -263,6 +263,9 @@ impl ScheduledGameSimulation {
             if !matches!(self.trial, Some('B' | 'C'))
                 && !exhibition && control.as_ref().is_none_or(|c| c.team_id() != team.id)
             {
+                if !self.settings.pitcher_roles {
+                    state.recent_outings.clear();
+                }
                 state.review(team, schedule.planned_date, &injuries, &pregame);
                 for &(id, _, _) in &state.moves {
                     if let Some((_, base, trained)) = cycles.iter().find(|c| c.0 == id) {

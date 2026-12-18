@@ -249,7 +249,7 @@ impl Default for SimulationConfig {
             pitch_control_above_cap_scale: 0.0,
             pitch_around_0_2_edge_scale: 1.0,
             pitch_execution_fatigue: true,
-            pitcher_roles: false,
+            pitcher_roles: true,
             position_player_execution_fatigue: true,
             player_injuries: true,
             player_form: true,
@@ -465,6 +465,15 @@ impl SimulationConfig {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn role_usage_defaults_on_and_respects_an_explicit_opt_out() {
+        assert!(SimulationConfig::default().pitcher_roles);
+        let missing: SimulationConfig = serde_json::from_str("{}").unwrap();
+        let disabled: SimulationConfig = serde_json::from_str(r#"{"pitcher_roles":false}"#).unwrap();
+        assert!(missing.pitcher_roles);
+        assert!(!disabled.pitcher_roles);
+    }
 
     fn read(text: &str) -> anyhow::Result<AppConfig> {
         static NEXT: AtomicU64 = AtomicU64::new(0);

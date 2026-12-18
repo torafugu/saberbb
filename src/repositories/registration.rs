@@ -89,6 +89,49 @@ pub(super) fn snapshot(conn: &Connection, team: &Team, date: NaiveDate) -> Resul
     Ok(state)
 }
 
+/// A bullpen assignment alone is not an outing. Only use completed games
+/// before this fixture, including game one of a doubleheader.
+pub(super) fn recent_outings(
+    conn: &Connection,
+    state: &mut Registration,
+    game: &crate::domain::shared::game::GameSchedule,
+) -> Result<()> {
+    if !conn.table_exists(None, "game_bullpen")?
+        || !conn.table_exists(None, "game_pitching_stat_cache")?
+    {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT player_id,role FROM (
+            SELECT b.player_id, CASE WHEN c.starts>0 THEN 'Starter'
+                WHEN b.role='Starter' THEN 'Middle' ELSE b.role END AS role,
+                ROW_NUMBER() OVER (PARTITION BY b.player_id
+                    ORDER BY g.actual_date DESC,COALESCE(g.seq,0) DESC,g.id DESC) AS rn
+            FROM game_bullpen b JOIN game g ON g.id=b.game_id
+            JOIN game_pitching_stat_cache c ON c.game_id=g.id AND c.player_id=b.player_id
+            WHERE b.team_id=?1 AND g.season=?2 AND g.game_type='Regular' AND c.games>0
+              AND g.actual_date>'1900-01-01' AND g.id<>?5
+              AND (g.actual_date,COALESCE(g.seq,0),g.id)<(?3,?4,?5)
+         ) WHERE rn<=?6 ORDER BY player_id,rn",
+    )?;
+    let mut rows = stmt.query((
+        state.team,
+        game.season,
+        game.planned_date,
+        game.seq,
+        game.id,
+        crate::domain::registration::automatic::ROLE_WINDOW as i64,
+    ))?;
+    while let Some(row) = rows.next()? {
+        state
+            .recent_outings
+            .entry(row.get(0)?)
+            .or_default()
+            .push(row.get::<_, String>(1)?.parse()?);
+    }
+    Ok(())
+}
+
 /// Most recent 50 PA (complete games) within 60 days of today or the demotion.
 /// Read only prior games, including the earlier game of a doubleheader.
 pub(super) fn batting_sample(
@@ -446,6 +489,35 @@ mod automatic_tests {
         shared::player::Position,
         test_support::{player, team, test_date},
     };
+
+    #[test]
+    fn recent_roles_use_actual_prior_regular_appearances() -> Result<()> {
+        use crate::domain::strategy::pitching_usage::PitcherRole::*;
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE game(id INTEGER PRIMARY KEY,seq,season,game_type,actual_date);
+             CREATE TABLE game_pitching_stat_cache(game_id,player_id,starts,games);
+             CREATE TABLE game_bullpen(game_id,team_id,player_id,role);
+             INSERT INTO game VALUES (1,1,2026,'Regular','2026-04-01'),
+             (2,1,2026,'Regular','2026-04-12'), (3,1,2026,'Regular','2026-04-13'),
+             (4,1,2026,'Regular','2026-04-14'), (5,2,2026,'Regular','2026-04-14'),
+             (6,1,2026,'Exhibition','2026-04-13'),(7,1,2025,'Regular','2026-04-13');
+             INSERT INTO game_pitching_stat_cache SELECT id,11,id=4,id<>3 FROM game;
+             INSERT INTO game_bullpen SELECT id,1,11,CASE id WHEN 2 THEN 'Long' ELSE 'Setup' END FROM game;"
+        )?;
+        let mut game = crate::domain::test_support::game_schedule();
+        game.season = 2026;
+        game.planned_date = "2026-04-14".parse().unwrap();
+        game.seq = 2;
+        game.id = 5;
+        let mut state = Registration {
+            team: 1,
+            ..Default::default()
+        };
+        recent_outings(&db, &mut state, &game)?;
+        assert_eq!(state.recent_outings[&11], vec![Starter, Long, Setup]);
+        Ok(())
+    }
 
     #[test]
     fn sample_uses_only_prior_games_with_pa_in_this_stint() -> Result<()> {

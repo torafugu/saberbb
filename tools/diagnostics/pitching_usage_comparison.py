@@ -161,7 +161,7 @@ def batting_trial(db, case):
             raise ValueError("Save a full batting profile before testing an eye cap")
         config["batting_eye"]["cap"] = float(cap)
     db.execute("INSERT OR REPLACE INTO simulation_settings VALUES(1,?)", (json.dumps(config),))
-    return "E" if config.get("pitcher_roles") else "D"
+    return "E" if config.get("pitcher_roles", True) else "D"
 
 
 def batting_leaders(path):
