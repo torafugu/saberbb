@@ -6,6 +6,7 @@ use crate::repositories::db::{DbClient, SqlDb};
 use anyhow::Result;
 use rusqlite::params;
 
+pub(crate) mod career;
 pub(crate) mod player_season;
 
 const COMPLETED_REGULAR_GAME: &str = "game_type='Regular' AND actual_date!='1900-01-01'";

@@ -406,7 +406,18 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
                 anyhow::ensure!(h.html() == season, "zone split not restored on {tab}");
             }
             h.click("player-tab-career").await?;
-            anyhow::ensure!(!h.html().contains("<table"), "career should be blank");
+            let career = h.html();
+            anyhow::ensure!(
+                !career.contains("class=\"error\"") && ((season.contains("記録なし") && career.contains("記録なし"))
+                    || (career.contains("<tfoot") && career.contains("年度") && career.contains("チーム名")
+                        && if tab == "pitchers" {
+                            career.contains("交代完了") && career.contains("WHIP") && !career.contains("出塁率")
+                        } else {
+                            career.contains("出塁率") && career.contains("OPS") && !career.contains("WHIP")
+                        })),
+                "missing career data on {tab}"
+            );
+            h.save(output, &format!("player-career-{tab}"))?;
             h.click("player-tab-abilities").await?;
             anyhow::ensure!(h.html() == detail, "abilities were not restored");
             h.click("player-back").await?;

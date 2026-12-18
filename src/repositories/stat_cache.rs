@@ -12,7 +12,8 @@ use std::sync::Mutex;
 static CACHE_BUILD: Mutex<()> = Mutex::new(());
 #[cfg(feature = "gui")]
 pub(crate) use batting_stat_cache::{pregame_rates, ReplayFigures, ScoredAppearance};
-const CACHE_VERSION: u32 = 14;
+mod history;
+const CACHE_VERSION: u32 = 15;
 
 pub fn ensure_schema(conn:&Connection)->Result<()> {
     // Version 5 counted each touched half-inning as a full inning. Replace only derived tables.
@@ -44,6 +45,7 @@ pub fn ensure_schema(conn:&Connection)->Result<()> {
             ))?;
         }
     }
+    history::ensure_schema(conn)?;
     super::team_stat_cache::ensure_schema(conn)?;
     Ok(())
 }
@@ -76,6 +78,7 @@ pub fn refresh_game(conn:&Connection,game:u32)->Result<()> {
     conn.execute("DELETE FROM game_pitching_stat_cache WHERE game_id=?1",[game])?;
     batting_stat_cache::fill(conn,Some(game))?;
     affected.extend(affected_players(conn,game)?);affected.sort_unstable();affected.dedup();
+    history::refresh(conn, Some(&affected))?;
     for player in affected {refresh_totals(conn,Some(player))?;}
     super::team_stat_cache::refresh_game(conn,game)?;
     super::fielding_stat_cache::refresh_game(conn,game)?;
@@ -84,6 +87,7 @@ pub fn refresh_game(conn:&Connection,game:u32)->Result<()> {
 fn rebuild_in_transaction(conn:&Connection)->Result<()> {
     conn.execute_batch("DELETE FROM game_batting_stat_cache;DELETE FROM game_pitching_stat_cache;")?;
     batting_stat_cache::fill(conn,None)?;
+    history::refresh(conn, None)?;
     refresh_totals(conn,None)?;
     super::team_stat_cache::rebuild(conn)?;
     super::fielding_stat_cache::rebuild(conn)?;
@@ -128,6 +132,7 @@ pub fn rebuild(db: &DbClient) -> Result<()> {
 pub fn clear(conn:&Connection)->Result<()> {
     super::team_stat_cache::clear(conn)?;
     ensure_schema(conn)?;
+    history::clear(conn)?;
     super::fielding_stat_cache::clear(conn)?;
     conn.execute_batch("DELETE FROM game_batting_stat_cache;DELETE FROM game_pitching_stat_cache;DELETE FROM batting_stat_totals;DELETE FROM pitching_stat_totals;")?;
     conn.execute("UPDATE stat_cache_state SET version=?1,ready=1 WHERE id=1", [CACHE_VERSION])?;
@@ -159,6 +164,78 @@ mod tests {
             INSERT INTO count(game_id,seq,inning_seq,inning_tb,point) VALUES(1,1,1,'Top',1),(1,2,1,'Top',0),(2,1,1,'Top',2);
             INSERT INTO player_game_pitching_decision VALUES(1,10,'Win');").unwrap();
     }
+    #[test]
+    fn career_preserves_teams_and_replaces_games_across_seasons() {
+        use crate::repositories::statistics_repository::career::{Line, read};
+        let conn = fixture();
+        conn.execute_batch(
+            "
+            ALTER TABLE game ADD COLUMN season INTEGER DEFAULT 2024;
+            ALTER TABLE game ADD COLUMN game_type TEXT DEFAULT 'Regular';
+            ALTER TABLE player_info ADD COLUMN first_name TEXT DEFAULT 'First';
+            ALTER TABLE player_info ADD COLUMN last_name TEXT DEFAULT 'Last';
+            INSERT INTO player_info(id,team_id) VALUES(1,2),(10,2),(11,2);
+            CREATE TABLE team(id INTEGER PRIMARY KEY,name TEXT);
+            INSERT INTO team VALUES(1,'Old'),(2,'New');
+            CREATE TABLE game_roster(game_id INTEGER,player_id INTEGER,team_id INTEGER);
+            INSERT INTO game_roster VALUES(1,1,1),(2,1,2),(1,10,2),(2,10,1);
+            UPDATE game SET season=2026 WHERE id=2;
+            UPDATE player_game_pitching SET pitcher_id=11 WHERE game_id=1 AND count_seq=2;
+            UPDATE player_game_batting SET pitcher_id=11 WHERE game_id=1 AND count_seq=2;
+        ",
+        )
+        .unwrap();
+        rebuild_in_transaction(&conn).unwrap();
+        conn.execute("UPDATE team SET name='Renamed' WHERE id=1", [])
+            .unwrap();
+        refresh_game(&conn, 2).unwrap();
+        let rows = read(&conn, 1, false).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!((rows[0].year, rows[0].team.as_str()), (Some(2024), "Old"));
+        assert_eq!((rows[1].year, rows[1].team.as_str()), (Some(2026), "New"));
+        assert_eq!(rows[2].year, None);
+        let Line::Batter(total) = &rows[2].line else {
+            panic!()
+        };
+        assert_eq!(
+            (total.games, total.ab, total.single, total.double, total.ba),
+            (2, 3, 1, 1, 0.667)
+        );
+        let pitchers = read(&conn, 10, true).unwrap();
+        let Line::Pitcher {
+            faced,
+            finishes,
+            no_walks,
+            ..
+        } = &pitchers[2].line
+        else {
+            panic!()
+        };
+        assert_eq!((*faced, *finishes, *no_walks), (2, 0, 1));
+        let relief = read(&conn, 11, true).unwrap();
+        assert!(matches!(
+            relief[0].line,
+            Line::Pitcher {
+                faced: 1,
+                finishes: 1,
+                no_walks: 0,
+                ..
+            }
+        ));
+        conn.execute("UPDATE game SET season=2024 WHERE id=2", [])
+            .unwrap();
+        refresh_game(&conn, 2).unwrap();
+        let split = read(&conn, 1, false).unwrap();
+        assert_eq!(split.len(), 3);
+        assert_eq!((split[0].year, split[1].year), (Some(2024), Some(2024)));
+        conn.execute("UPDATE game SET game_type='Exhibition' WHERE id=2", [])
+            .unwrap();
+        refresh_game(&conn, 2).unwrap();
+        assert_eq!(read(&conn, 1, false).unwrap().len(), 2);
+        clear(&conn).unwrap();
+        assert!(read(&conn, 1, false).unwrap().is_empty());
+    }
+
     #[test]
     fn pinch_runner_scores_and_inherits_the_original_pitcher() {
         let conn = fixture();

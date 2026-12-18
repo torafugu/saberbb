@@ -387,3 +387,12 @@ td .table-cell-action { border: 0; background: transparent; }
 .notice-table .roster-button { color:#125cb5; font-size:inherit; text-align:left }
 .notice-table small { display:block; margin-top:4px; color:#536663; font-size:12px; line-height:1.55 }
 .notice-empty { padding:16px 20px; color:#526761 }
+
+.career-table { border-collapse: separate; border-spacing: 0; font-size: 15px; }
+.career-table th, .career-table td { padding: 9px 5px; border: 0; box-shadow: inset -1px -1px #e1e5e3; }
+.career-table thead th, .career-table tfoot :is(th,td) { background: #f0f2f1; color: inherit; font-weight: 500; }
+.career-table thead th { text-align: center; vertical-align: middle; }
+.career-table.vertical-labels thead span { display: inline-block; writing-mode: vertical-rl; text-orientation: upright; vertical-align: middle; }
+.career-table tbody td:first-child { text-align: center; }
+.career-table tbody td:nth-child(2) { min-width: 8em; text-align: left; color: #225696; }
+.career-table tfoot :is(th,td) { position: sticky; top: auto; bottom: 0; }
