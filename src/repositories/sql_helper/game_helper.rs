@@ -14,7 +14,7 @@ use tracing::info;
 use validator::Validate;
 
 const UPDATE_GAME_RESULT_SQL: &str =
-    "UPDATE game SET actual_date = ?1, away_points = ?2, home_points = ?3 WHERE id = ?4";
+    "UPDATE game SET actual_date = ?1, away_points = ?2, home_points = ?3, slot_pitching_baseline = 1 WHERE id = ?4";
 const INSERT_INNING_SQL: &str = "INSERT INTO inning (game_id, seq, tb) VALUES (?1, ?2, ?3)";
 const INSERT_COUNT_SQL: &str = "INSERT INTO count (
         game_id, inning_seq, inning_tb, seq, point, ball, strike, out, fielding_positions
@@ -29,6 +29,10 @@ pub fn update_game_result_header(
     game: &GameResult,
 ) -> Result<usize, AppError> {
     info!("update_game_result_header() started");
+    // Completed games predating simultaneous fixtures keep their old replay cutoff.
+    if !crate::repositories::fielding_scoring::has_column(tx, "game", "slot_pitching_baseline")? {
+        tx.execute_batch("ALTER TABLE game ADD COLUMN slot_pitching_baseline INTEGER NOT NULL DEFAULT 0")?;
+    }
 
     db_client.execute_tx(
         tx,

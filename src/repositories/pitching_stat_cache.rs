@@ -13,6 +13,22 @@ pub(super) fn load_season_before_game(
     conn: &Connection,
     game: &GameSchedule,
 ) -> Result<SeasonPitchingStats> {
+    // Unplayed games always use the new rule. Read-only replays can also
+    // point at a pre-upgrade database, where the marker does not exist.
+    let marker = if super::fielding_scoring::has_column(conn, "game", "slot_pitching_baseline")? {
+        "slot_pitching_baseline"
+    } else {
+        "0"
+    };
+    let legacy: bool = conn.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM game WHERE id=?1 AND actual_date IS NOT NULL
+                  AND actual_date!='1900-01-01' AND {marker}=0)"),
+        [game.id],
+        |row| row.get(0),
+    )?;
+    // Other clubs in the same date/sequence slot are simultaneous, even
+    // when replaying a saved game or resuming a partially committed round.
+    // Retain an earlier appearance by either club in a doubleheader.
     let mut query = conn.prepare_cached(
         "SELECT CASE WHEN p.team_id IN (?1,?2) THEN c.player_id END AS roster_pitcher,
                 SUM(c.outs), SUM(c.runs)
@@ -21,6 +37,7 @@ pub(super) fn load_season_before_game(
          LEFT JOIN player_info p ON p.id=c.player_id
          WHERE g.season=?3 AND g.game_type='Regular' AND g.actual_date!='1900-01-01'
            AND g.id!=?6 AND (g.actual_date,COALESCE(g.seq,0),g.id)<(?4,?5,?6)
+           AND (?7 OR (g.actual_date,COALESCE(g.seq,0)) < (?4,?5) OR p.team_id IN (?1,?2))
          GROUP BY roster_pitcher",
     )?;
     let mut rows = query.query(params![
@@ -30,6 +47,7 @@ pub(super) fn load_season_before_game(
         game.planned_date,
         game.seq,
         game.id,
+        legacy,
     ])?;
     let mut stats = SeasonPitchingStats::default();
     while let Some(row) = rows.next()? {
@@ -327,7 +345,7 @@ mod tests {
                  (12,2026,1,'2026-04-03','Regular');
              INSERT INTO game_pitching_stat_cache
                  SELECT id,1,18,4 FROM game;
-             INSERT INTO game_pitching_stat_cache VALUES (1,2,0,2),(1,3,27,3);",
+             INSERT INTO game_pitching_stat_cache VALUES (1,2,0,2),(1,3,27,3),(2,3,27,9);",
         )
         .unwrap();
         let game = GameSchedule {
@@ -343,6 +361,10 @@ mod tests {
             max_inning: 9,
             base_four_seam_speed: 40.833,
         };
+        let old = load_season_before_game(&conn, &game).unwrap();
+        assert_eq!(old.season_total, SeasonPitchingLine { outs: 108, runs: 26 });
+        conn.execute_batch("ALTER TABLE game ADD COLUMN slot_pitching_baseline INTEGER NOT NULL DEFAULT 0;
+                            UPDATE game SET slot_pitching_baseline=1 WHERE id=10;").unwrap();
         let stats = load_season_before_game(&conn, &game).unwrap();
         assert_eq!(stats.pitchers.len(), 2);
         assert_eq!(

@@ -151,6 +151,23 @@ set "SABERBB_DB=C:\path\to\saberbb.db"
 cargo run --release -- --process 40
 ```
 
+Automatic CLI and desktop rounds simulate independent fixtures with the same
+season, date and sequence in parallel. Weather, makeups and database writes stay
+in schedule order. Games sharing a team run sequentially, as do live manager rounds.
+The default worker limit follows the available CPU parallelism. Set a positive
+integer in `SABERBB_GAME_WORKERS` to cap the number of games in flight. For example,
+to run one game at a time in Windows Command Prompt:
+
+```cmd
+set "SABERBB_GAME_WORKERS=1"
+cargo run --release -- --process 5
+```
+
+With a fixed scheduled seed, worker count does not change the results. Pitcher
+evaluation now excludes other clubs' simultaneous games from the league baseline.
+This can change new simulations compared with older versions. Completed games
+retain their original cutoff for replay.
+
 Short flags are also available:
 
 ```sh
