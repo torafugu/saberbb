@@ -1,4 +1,5 @@
 pub(crate) mod bench;
+mod parallel;
 pub(crate) mod live;
 use live::CountControl;
 use crate::domain::shared::batter_pitch_history::PitchAdaptationMode;
@@ -464,7 +465,7 @@ pub struct GameService<R: GameRoundRepository> {
     pub repo: R,
 }
 
-impl<R: GameRoundRepository> GameService<R> {
+impl<R: GameRoundRepository + Sync> GameService<R> {
     pub fn process_game_round(&mut self) -> Result<()> {
         self.run_game_round(false, None)
     }
@@ -479,7 +480,7 @@ impl<R: GameRoundRepository> GameService<R> {
         self.run_game_round(false, Some((id, control)))
     }
 
-    fn run_game_round(&mut self, record_contact_states: bool, mut live: Option<(u32, &mut dyn CountControl)>) -> Result<()> {
+    fn run_game_round(&mut self, record_contact_states: bool, live: Option<(u32, &mut dyn CountControl)>) -> Result<()> {
         let simulation = ScheduledGameSimulation::new(self.repo.load_simulation_settings()?)?;
         let settings = simulation.settings();
         let master_seed = settings.scheduled_game_seed;
@@ -541,39 +542,8 @@ impl<R: GameRoundRepository> GameService<R> {
             self.repo.freeze_batting_timing_or_reference(season)?;
         }
 
-        for game_schedule in game_schedules {
-            let forecast = scheduled_weather(&game_schedule, master_seed);
-            let weather = self.repo.record_pregame_weather(game_schedule.id, forecast)?;
-            if weather == Weather::Rain {
-                info!(game_id = game_schedule.id, "game canceled before first pitch due to rain");
-                continue;
-            }
-            info!("new game started");
-
-            let rng = match master_seed {
-                Some(seed) => RealRng::from_seed(derived_seed(seed, game_schedule.id)),
-                None => RealRng::new(),
-            };
-            let control = if live.as_ref().is_some_and(|(id, _)| *id == game_schedule.id) {
-                live.take().map(|(_, c)| c)
-            } else {
-                None
-            };
-            let mut plans = Vec::new();
-            let result = simulation.simulate_controlled(
-                &self.repo,
-                game_schedule,
-                Box::new(rng),
-                None,
-                record_contact_states,
-                control,
-                Some(&mut plans),
-            )?;
-            if let Err(e) = self.repo.save_round_game(&result, &plans) {
-                eprintln!("{}:{}", t!("error", "function" => "save_game_result"), e);
-                return Err(e.into());
-            }
-        }
+        let limit = if live.is_some() { 1 } else { parallel::workers()? };
+        self.play_fixtures(&simulation, game_schedules, record_contact_states, live, limit)?;
 
         if complete_round && let Err(e) = self.repo.update_current_round_seq() {
             eprintln!("{}:{}", t!("error", "function" => "updated_game_result"), e);
@@ -2233,6 +2203,78 @@ mod tests {
             .filter(|e| e.position == Position::P && e.player_id >= 101).count() >= 2);
         assert_eq!(serde_json::to_value(result)?, serde_json::to_value(&scheduled.repo.saved_results[0])?);
         Ok(())
+    }
+
+    fn simultaneous_games() -> Vec<GameSchedule> {
+        (0..3u16)
+            .map(|i| {
+                let mut game = schedule(1);
+                game.id = 20 + u32::from(i);
+                game.stadium.is_dome = true;
+                game.away_team = team(1 + 2 * i, "Away", 1 + 200 * u32::from(i));
+                game.home_team = team(2 + 2 * i, "Home", 101 + 200 * u32::from(i));
+                game
+            })
+            .collect()
+    }
+
+    #[test]
+    fn simultaneous_games_match_serial_play_including_contact_logs() -> Result<()> {
+        let play = |limit| -> Result<Vec<GameResult>> {
+            let mut service = GameService {
+                repo: RecordingRepo::new(Vec::new()),
+            };
+            let simulation = ScheduledGameSimulation::new(service.repo.settings.clone())?;
+            service.play_fixtures(&simulation, simultaneous_games(), true, None, limit)?;
+            Ok(service.repo.saved_results)
+        };
+        let serial = play(1)?;
+        let parallel = play(3)?;
+        assert_eq!(
+            parallel.iter().map(|g| g.id).collect::<Vec<_>>(),
+            [20, 21, 22]
+        );
+        for (a, b) in serial.iter().zip(&parallel) {
+            assert!(!b.player_contact_states.is_empty());
+            assert!(
+                serde_json::to_vec(a)? == serde_json::to_vec(b)?,
+                "game {}",
+                a.id
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn simultaneous_games_stop_saving_at_the_first_failure() -> Result<()> {
+        let mut service = GameService {
+            repo: RecordingRepo::new(Vec::new()),
+        };
+        let simulation = ScheduledGameSimulation::new(service.repo.settings.clone())?;
+        service.repo.save_error_at = Some(1);
+        let error = service
+            .play_fixtures(&simulation, simultaneous_games(), false, None, 3)
+            .unwrap_err();
+        assert!(error.to_string().contains("21"));
+        assert_eq!(service.repo.save_calls, 2);
+        assert_eq!(service.repo.saved_results.len(), 1);
+        assert_eq!(service.repo.saved_results[0].id, 20);
+        assert_eq!(service.repo.update_calls, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn simultaneous_games_respect_limits_dates_and_doubleheaders() {
+        let mut games = simultaneous_games();
+        assert_eq!(parallel::batch_len(&games, 2), 2);
+        assert_eq!(parallel::batch_len(&games, 8), 3);
+        games[2].seq += 1;
+        assert_eq!(parallel::batch_len(&games, 8), 2);
+        games[2].seq -= 1;
+        games[2].planned_date += chrono::Duration::days(1);
+        assert_eq!(parallel::batch_len(&games, 8), 2);
+        games[1].away_team.id = games[0].home_team.id;
+        assert_eq!(parallel::batch_len(&games, 8), 1);
     }
 
     #[test]
