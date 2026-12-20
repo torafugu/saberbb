@@ -123,8 +123,46 @@ pub(crate) fn position(round: usize) -> Position {
         P, C, SS, CF, P, FB, SB, P, LF, TB, P, RF, P, C, P, SS, P, CF, P, P,
     ][round % 20]
 }
-pub(crate) fn team_index(round: usize, pick: usize, n: usize) -> usize {
-    if round % 2 == 0 { pick } else { n - 1 - pick }
+/// Pair rounds at the narrowest available level. Each pair gets a fresh
+/// lottery and its exact reverse, independent of the order of positions.
+pub(crate) fn draft_orders(
+    n: usize,
+    rounds: usize,
+    mut shuffle: impl FnMut(&mut [usize]),
+) -> Vec<Vec<usize>> {
+    let mut orders = vec![Vec::new(); rounds];
+    for depth in 0..4 {
+        for first in 0..rounds {
+            if !orders[first].is_empty() {
+                continue;
+            }
+            let other = (first + 1..rounds).find(|&r| {
+                orders[r].is_empty() && group(position(first), depth) == group(position(r), depth)
+            });
+            if other.is_none() && depth < 3 {
+                continue;
+            }
+            let mut order: Vec<_> = (0..n).collect();
+            shuffle(&mut order);
+            if let Some(second) = other {
+                orders[second] = order.iter().copied().rev().collect();
+            }
+            orders[first] = order;
+        }
+    }
+    orders
+}
+
+fn group(pos: Position, depth: u8) -> Position {
+    use Position::*;
+    match depth {
+        0 => pos,
+        1 if pos.is_middle_infielder() || pos.is_corner_infielder() => SS,
+        1 if pos.is_outfielder() => CF,
+        1 => pos,
+        2 if pos == P => P,
+        _ => DH,
+    }
 }
 
 #[cfg(test)]
@@ -169,10 +207,33 @@ mod tests {
         assert!(p.wear < w && p.permanent > 0.);
     }
     #[test]
-    fn snake_draft() {
+    fn draft_balances_each_position_and_pitching_staff() {
         for n in 4..=12 {
-            for i in 0..n {
-                assert_eq!(team_index(0, i, n) + team_index(1, i, n), n - 1);
+            for rounds in 40..=99 {
+                let mut seed = 0;
+                let orders = draft_orders(n, rounds, |order| {
+                    seed += 1;
+                    order.rotate_left(seed % n)
+                });
+                for order in &orders {
+                    let mut sorted = order.clone();
+                    sorted.sort();
+                    assert_eq!(sorted, (0..n).collect::<Vec<_>>());
+                }
+                for depth in 0..4 {
+                    let mut sums = std::collections::HashMap::new();
+                    for (r, order) in orders.iter().enumerate() {
+                        let entry = sums
+                            .entry(group(position(r), depth))
+                            .or_insert_with(|| vec![0i32; n]);
+                        for (pick, &team) in order.iter().enumerate() {
+                            entry[team] += 2 * pick as i32 + 1 - n as i32;
+                        }
+                    }
+                    for ranks in sums.values() {
+                        assert!(ranks.iter().all(|v| v.abs() < n as i32));
+                    }
+                }
             }
         }
     }

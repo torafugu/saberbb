@@ -1,6 +1,6 @@
 use super::*;
 use crate::domain::{
-    development::{Career, Origin, Skill, position, team_index},
+    development::{Career, Origin, Skill, draft_orders, position},
     random_provider::RandomProvider,
     shared::{
         player::{FielderType, Position},
@@ -37,7 +37,9 @@ pub fn founding_draft(players: u16, mut progress: impl FnMut(u16)) -> Result<Gen
     let mut factory = PlayerFactory::new(PlayerService { repo: repo.clone() });
     factory.load_player_probs()?;
     let mut rng = RealRng::new();
-    for round in 0..total / n {
+    use rand::seq::SliceRandom;
+    let orders = draft_orders(n, total / n, |order| order.shuffle(&mut rand::rng()));
+    for (round, order) in orders.iter().enumerate() {
         let pos = position(round);
         let kind = match pos {
             Position::P => FielderType::Pitcher,
@@ -118,7 +120,7 @@ pub fn founding_draft(players: u16, mut progress: impl FnMut(u16)) -> Result<Gen
         pool.sort_by(|a, b| b.0.total_cmp(&a.0));
         for (pick, (_, player, career)) in pool.into_iter().take(n).enumerate() {
             let overall = round * n + pick + 1;
-            selected.push((teams[team_index(round, pick, n)], player, career));
+            selected.push((teams[order[pick]], player, career));
             progress((overall - 1) as u16);
         }
     }
