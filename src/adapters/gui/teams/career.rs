@@ -1,4 +1,4 @@
-use super::{ErrorPanel, blocking, tr};
+use super::{ErrorPanel, bilingual, blocking, tr};
 use crate::application::viewing::career;
 use dioxus::prelude::*;
 
@@ -12,6 +12,12 @@ pub(super) fn Career(id: i64, pitcher: bool) -> Element {
         Some(Ok(None)) => rsx! {p{class:"empty",{tr("記録なし")}}},
         Some(Ok(Some(data))) => rsx! {
             section { class:"panel",
+                if let Some((origin, pick)) = &data.draft {
+                    p { {draft_label(origin, *pick)} }
+                }
+                if data.rows.is_empty() {
+                    p {class:"empty",{tr("記録なし")}}
+                } else {
                 h3 { {tr(if pitcher {"投手成績"}else{"打者成績"})} }
                 div { class:"table-scroll",
                     table { class:"career-table", class:if crate::I18nManager::global().is_japanese() {"vertical-labels"},
@@ -33,7 +39,20 @@ pub(super) fn Career(id: i64, pitcher: bool) -> Element {
                         } }
                     }
                 }
+                }
             }
         },
     }
+}
+
+fn draft_label(origin: &str, pick: u16) -> String {
+    let (ja, en) = match origin {
+        "HighSchool" => ("高卒", "High school"),
+        "University" => ("大卒", "University"),
+        _ => ("社会人", "Corporate league"),
+    };
+    bilingual(
+        format!("創設ドラフト 全体第{pick}位 ・ {ja}"),
+        format!("Founding draft #{pick} · {en}"),
+    )
 }

@@ -35,7 +35,7 @@ impl Operation {
 
 impl JobRequest {
     fn execute(self, mut progress: impl FnMut(JobProgress)) -> anyhow::Result<Option<management::GenerationReport>> {
-        let Self { operation, amount, season, diagnostics, delete_players, delete_games, process_games, teams } = self;
+        let Self { operation, amount, season, diagnostics, founding, delete_players, delete_games, process_games, teams } = self;
         match operation {
             Operation::Leagues => management::create_leagues(teams.get(..amount as usize).unwrap_or_default())?,
             Operation::Schedule => management::schedule_seasons_with_options(amount as u8, delete_games, process_games, |update| {
@@ -45,6 +45,9 @@ impl JobRequest {
                 };
                 progress(update);
             })?,
+            Operation::Generate if founding => return management::founding_draft(amount, |completed| {
+                progress(JobProgress { operation: Operation::Generate, amount, completed, season: None });
+            }).map(Some),
             Operation::Generate => return management::generate_characters_with_options(amount, delete_players, |completed| {
                 progress(JobProgress { operation: Operation::Generate, amount, completed, season: None });
             }).map(Some),
@@ -74,6 +77,7 @@ struct JobRequest {
     amount: u16,
     season: Option<u16>,
     diagnostics: bool,
+    founding: bool,
     delete_players: bool,
     delete_games: bool,
     process_games: bool,
@@ -368,6 +372,7 @@ fn GameWorkers(busy: bool) -> Element {
 
 #[component]
 fn OperationCard(operation: Operation, mut amount: Signal<String>, mut diagnostics: Signal<bool>, mut delete_players: Signal<bool>, mut delete_games: Signal<bool>, mut process_games: Signal<bool>, seasons: Vec<management::ScheduledSeason>, seasons_error: Option<String>, mut season: Signal<Option<u16>>, busy: bool) -> Element {
+    let mut founding = use_signal(|| false);
     let controller = use_context::<Controller>();
     let selected_season = season()
         .and_then(|year| seasons.iter().find(|entry| entry.season == year).copied())
@@ -410,8 +415,13 @@ fn OperationCard(operation: Operation, mut amount: Signal<String>, mut diagnosti
                 }
             }
             if operation == Operation::Generate {
+                label {class:"diagnostics-option",
+                    input {r#type:"checkbox",checked:founding(),disabled:busy,
+                        onchange:move |event| {founding.set(event.checked());delete_players.set(false);}}
+                    {bilingual("創設ドラフト（自動） 高卒・大卒・社会人から指名。選手のいない新リーグで各球団40〜99人分の総人数を指定".into(),"Founding draft (automatic) · Empty league, 40–99 players per team. Enter the league total.".into())}
+                }
                 label {class:"diagnostics-option",r#for:format!("manage-{id}-delete-players"),
-                    input {id:format!("manage-{id}-delete-players"),r#type:"checkbox",checked:delete_players(),disabled:busy,
+                    input {id:format!("manage-{id}-delete-players"),r#type:"checkbox",checked:delete_players(),disabled:busy || founding(),
                         onchange:move |event| delete_players.set(event.checked())}
                     {tr("既存選手と監督を削除")}
                 }
@@ -430,10 +440,10 @@ fn OperationCard(operation: Operation, mut amount: Signal<String>, mut diagnosti
                 onclick:move |_| {
                     if operation == Operation::Process {
                         if let Some(entry) = selected_season {
-                            controller.submit(JobRequest {operation, teams:[0;2], amount:entry.rounds, season:Some(entry.season), diagnostics:diagnostics(), delete_players:delete_players(), delete_games:delete_games(), process_games:process_games()});
+                            controller.submit(JobRequest {operation, teams:[0;2], amount:entry.rounds, season:Some(entry.season), diagnostics:diagnostics(), founding:founding(), delete_players:delete_players(), delete_games:delete_games(), process_games:process_games()});
                         }
                     } else if let Some(n)=operation.parse(&amount()) {
-                        controller.submit(JobRequest {operation, teams:[0;2], amount:n, season:None, diagnostics:diagnostics(), delete_players:delete_players(), delete_games:delete_games(), process_games:process_games()});
+                        controller.submit(JobRequest {operation, teams:[0;2], amount:n, season:None, diagnostics:diagnostics(), founding:founding(), delete_players:delete_players(), delete_games:delete_games(), process_games:process_games()});
                     }
                 },
                 {tr("実行")}}
@@ -516,7 +526,7 @@ fn LeagueSetup(busy: bool, refresh: u32) -> Element {
                     if !confirmed() {return;}
                     confirmed.set(false);
                     controller.submit(JobRequest {operation, amount:count() as u16, teams:teams(), season:None,
-                        diagnostics:false, delete_players:true, delete_games:true, process_games:false});
+                        diagnostics:false, founding:false, delete_players:true, delete_games:true, process_games:false});
                 },
                 {tr("実行")}
             }

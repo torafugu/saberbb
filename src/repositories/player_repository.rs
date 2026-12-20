@@ -91,18 +91,7 @@ pub struct SqlPlayerRepository {
     db_client: DbClient,
 }
 impl SqlPlayerRepository {
-    pub fn new() -> Result<Self> {
-        let db_client = DbClient { db: SqlDb::new()? };
-        Ok(Self { db_client })
-    }
-}
-
-impl PlayerRepository for SqlPlayerRepository {
-    #[tracing::instrument(skip(self, player), fields(team_id = %team_id), err)]
-    fn insert_player(&mut self, team_id: u16, player: &Player) -> Result<(), AppError> {
-        info!("insert_player() started");
-
-        self.db_client.transaction(|tx| {
+    pub(crate) fn insert_in(&self, tx: &Transaction, team_id: u16, player: &Player) -> Result<i64, AppError> {
             let has_recovery: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('player_info') WHERE name='base_recovery')",
                 [],
@@ -134,8 +123,21 @@ impl PlayerRepository for SqlPlayerRepository {
             self.insert_offense_skills(tx, generated_id as i64, &player.offense_skills)?;
             self.insert_defense_skills(tx, generated_id as i64, &player.defense_skills)?;
 
-            Ok(())
-        })
+            Ok(generated_id)
+    }
+
+    pub fn new() -> Result<Self> {
+        let db_client = DbClient { db: SqlDb::new()? };
+        Ok(Self { db_client })
+    }
+}
+
+impl PlayerRepository for SqlPlayerRepository {
+    #[tracing::instrument(skip(self, player), fields(team_id = %team_id), err)]
+    fn insert_player(&mut self, team_id: u16, player: &Player) -> Result<(), AppError> {
+        info!("insert_player() started");
+
+        self.db_client.transaction(|tx| self.insert_in(tx,team_id,player).map(|_| ()))
     }
 
     #[tracing::instrument(skip(self, tx, offense_skills), fields(player_id = %player_id), err)]

@@ -1,0 +1,219 @@
+use crate::domain::development::{
+    Career, Load, Origin,
+    Skill::{self, *},
+};
+use anyhow::{Result, ensure};
+use rusqlite::{Connection, params};
+use std::collections::HashMap;
+pub(crate) const SCHEMA: &str = include_str!("../../migrations/upgrades/player_development.sql");
+pub(crate) fn save(
+    c: &Connection,
+    id: i64,
+    year: u16,
+    p: Career,
+    pick: Option<usize>,
+) -> Result<()> {
+    c.execute("INSERT INTO player_development VALUES(?1,?2,?3,?4,?5) ON CONFLICT(player_id) DO UPDATE SET season=excluded.season,profile=excluded.profile",params![id,year,serde_json::to_string(&p)?,format!("{:?}",p.origin),pick.map(|v|v as i64)])?;
+    Ok(())
+}
+pub(crate) fn clear(c: &Connection) -> Result<()> {
+    for t in ["player_ability_history", "player_development"] {
+        if c.table_exists(None, t)? {
+            c.execute(&format!("DELETE FROM {t}"), [])?;
+        }
+    }
+    Ok(())
+}
+fn workloads(c: &Connection, year: u16) -> Result<HashMap<i64, Load>> {
+    let mut result = HashMap::<i64, Load>::new();
+    for (table, fields) in [
+        ("game_pitcher_workload", "SUM(w.pitches),0,0,0"),
+        (
+            "game_position_player_workload",
+            "0,SUM(w.batting),SUM(w.fielding),SUM(w.running)",
+        ),
+    ] {
+        if !c.table_exists(None, table)? {
+            continue;
+        }
+        let mut st=c.prepare(&format!("SELECT w.player_id,count(*),{fields} FROM game g JOIN {table} w ON g.id=w.game_id WHERE g.season=? AND g.actual_date IS NOT NULL GROUP BY w.player_id"))?;
+        let mut rows = st.query([year])?;
+        while let Some(r) = rows.next()? {
+            let l = result.entry(r.get(0)?).or_default();
+            l.games = l.games.max(r.get::<_, i64>(1)? as f64);
+            l.pitches += r.get::<_, f64>(2)?;
+            l.batting += r.get::<_, f64>(3)?;
+            l.fielding += r.get::<_, f64>(4)?;
+            l.running += r.get::<_, f64>(5)?;
+        }
+    }
+    Ok(result)
+}
+const ATTRS: &[(&str, &str, Skill, f64)] = &[
+    ("running_skills", "speed", Speed, 1.),
+    ("batter_info", "batting_eye", Eye, 1.),
+    ("batter_info", "bat_control", Precision, 1.),
+    ("batter_info", "swing_speed", Power, 1.),
+    ("pitcher_info", "velocity", Throw, 1.),
+    ("pitcher_info", "control", Precision, 1.),
+    ("pitcher_info", "stamina", Stamina, 1.),
+    ("fielder_info", "throw_speed", Throw, 1.),
+    ("fielder_info", "running_speed", Speed, 1.),
+    ("fielder_info", "reaction", Reaction, -1.),
+];
+
+/// Caller owns the cursor transaction. Store each defensive role separately.
+pub(crate) fn advance(c: &Connection, year: u16) -> Result<()> {
+    if !c.table_exists(None, "running_skills")?
+        || !c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM game WHERE season=? AND actual_date IS NOT NULL)",
+            [year],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Ok(());
+    }
+    c.execute_batch(SCHEMA)?;
+    let loads = workloads(c, year)?;
+    let mut profiles = HashMap::new();
+    let mut st=c.prepare("SELECT p.id,p.birth_date,d.season,d.profile,EXISTS(SELECT 1 FROM pitcher_info pi WHERE pi.player_id=p.id) FROM player_info p JOIN running_skills s ON s.player_id=p.id LEFT JOIN player_development d ON d.player_id=p.id")?;
+    let mut rows = st.query([])?;
+    while let Some(r) = rows.next()? {
+        let id: i64 = r.get(0)?;
+        if r.get::<_, Option<u16>>(2)?.is_some_and(|s| s > year) {
+            continue;
+        }
+        let before = if let Some(json) = r.get::<_, Option<String>>(3)? {
+            serde_json::from_str(&json)?
+        } else {
+            let birth: chrono::NaiveDate = r.get(1)?;
+            let date = chrono::NaiveDate::from_ymd_opt(year.into(), 4, 1).unwrap();
+            let mut seed = id as u64;
+            Career::new(
+                Origin::Existing,
+                (date - birth).num_days() as f64 / 365.2425,
+                || {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    (seed >> 11) as f64 / (1_u64 << 53) as f64
+                },
+            )
+        };
+        let mut after = before;
+        after.advance(loads.get(&id).copied().unwrap_or_default(), r.get(4)?);
+        profiles.insert(id, (before, after));
+    }
+    drop(rows);
+    let mut history=c.prepare("INSERT INTO player_ability_history VALUES(?,?,?,?,?) ON CONFLICT(player_id,season,attribute) DO UPDATE SET value=excluded.value,potential=excluded.potential")?;
+    for &(table, col, skill, sign) in ATTRS {
+        let role = if table == "fielder_info" {
+            "fielder_type"
+        } else {
+            "''"
+        };
+        let mut read = c.prepare(&format!("SELECT rowid,player_id,{col},{role} FROM {table}"))?;
+        let values = read
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, f64>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut update = c.prepare(&format!("UPDATE {table} SET {col}=? WHERE rowid=?"))?;
+        for (row, id, v, role) in values {
+            let Some((before, after)) = profiles.get(&id) else {
+                continue;
+            };
+            let name = format!("{table}.{col}{role}");
+            let cap = v + sign * before.deficit(skill);
+            let next = cap - sign * after.deficit(skill);
+            ensure!(next.is_finite(), "invalid ability for player {id}");
+            history.execute(params![id, year, name, v, cap])?;
+            history.execute(params![id, year + 1, name, next, cap])?;
+            update.execute(params![next, row])?;
+        }
+    }
+    for (id, (_, after)) in profiles {
+        save(c, id, year + 1, after, None)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn annual_updates_preserve_caps_and_are_idempotent() -> Result<()> {
+        let c = Connection::open_in_memory()?;
+        c.execute_batch("CREATE TABLE game(id INTEGER, season INTEGER, actual_date TEXT);
+ INSERT INTO game VALUES(1,2026,'2026-04-02'),(2,2027,'2027-04-02');
+ CREATE TABLE player_info(id INTEGER PRIMARY KEY,birth_date TEXT);
+ INSERT INTO player_info VALUES(1,'2008-01-01');
+ CREATE TABLE running_skills(player_id INTEGER,speed REAL);
+ INSERT INTO running_skills VALUES(1,7.4);
+ CREATE TABLE pitcher_info(player_id INTEGER,velocity REAL,control REAL,stamina REAL);
+ CREATE TABLE batter_info(player_id INTEGER,batting_eye REAL,bat_control REAL,swing_speed REAL);
+ INSERT INTO batter_info VALUES(1,-0.5,0.1,30.);
+ CREATE TABLE fielder_info(player_id INTEGER,fielder_type TEXT,throw_speed REAL,running_speed REAL,reaction REAL);
+ INSERT INTO fielder_info VALUES(1,'Outfielder',38.,7.3,0.4),(1,'CornerInfielder',37.,7.,0.5);
+ CREATE TABLE game_position_player_workload(game_id INTEGER,player_id INTEGER,fielding REAL,running REAL,batting REAL);
+ INSERT INTO game_position_player_workload VALUES(1,1,1.,1.,4.);")?;
+        let eye = || {
+            c.query_row("SELECT batting_eye FROM batter_info", [], |r| {
+                r.get::<_, f64>(0)
+            })
+        };
+        advance(&c, 2026)?;
+        let y = eye()?;
+        assert!(y > -0.5);
+        advance(&c, 2026)?;
+        assert_eq!(eye()?, y);
+        advance(&c, 2027)?;
+        assert_eq!(
+            c.query_row("SELECT count(*) FROM player_ability_history", [], |r| r
+                .get::<_, i64>(0))?,
+            30
+        );
+        assert!(c.query_row("SELECT max(potential)-min(potential) FROM player_ability_history WHERE attribute='batter_info.batting_eye'",[],|r|r.get::<_,f64>(0))?<1e-10);
+        Ok(())
+    }
+}
+
+/// Keep the personnel and draft record when only the schedule is reset.
+pub(crate) fn reset_games(c: &Connection, year: i32) -> Result<()> {
+    if c.table_exists(None, "player_ability_history")? {
+        c.execute("DELETE FROM player_ability_history", [])?;
+    }
+    if c.table_exists(None, "player_development")? {
+        c.execute("UPDATE player_development SET season=?1,profile=json_set(profile,'$.age',
+ (julianday(printf('%04d-04-01',?1))-julianday((SELECT birth_date FROM player_info WHERE id=player_development.player_id)))/365.2425)",[year])?;
+    }
+    Ok(())
+}
+
+pub(crate) fn draft_record(id: i64) -> Result<Option<(String, u16)>> {
+    use rusqlite::OptionalExtension;
+    let c = super::db::DbClient::new()?.get_conn()?;
+    if !c.table_exists(None, "player_development")? {
+        return Ok(None);
+    }
+    Ok(c.query_row("SELECT origin,draft_pick FROM player_development WHERE player_id=? AND draft_pick IS NOT NULL",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?)
+}
+
+/// Avoid a full name-table scan for every draft candidate.
+pub(crate) fn names(c: &Connection, language: &str) -> Result<(Vec<String>, Vec<String>)> {
+    let read = |sql: &str| -> Result<Vec<String>> {
+        let names = c
+            .prepare(sql)?
+            .query_map([language], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        ensure!(!names.is_empty(), "No names for {language}");
+        Ok(names)
+    };
+    Ok((
+        read("SELECT name FROM first_names WHERE country=? AND gender='M'")?,
+        read("SELECT name FROM last_names WHERE country=?")?,
+    ))
+}

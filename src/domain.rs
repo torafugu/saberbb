@@ -1,3 +1,4 @@
+pub(crate) mod development;
 pub(crate) mod registration;
 pub mod game_service;
 #[cfg(feature = "gui")]
