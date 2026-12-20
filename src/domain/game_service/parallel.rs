@@ -1,0 +1,142 @@
+//! Run disjoint fixtures in the same schedule slot against committed history.
+//! Weather, makeup scheduling and result writes stay on the round's owner.
+use super::*;
+
+pub(super) fn workers() -> Result<usize> {
+    match std::env::var("SABERBB_GAME_WORKERS") {
+        Ok(value) => {
+            let n = value
+                .parse::<usize>()
+                .context("SABERBB_GAME_WORKERS must be a positive integer")?;
+            ensure!(n > 0, "SABERBB_GAME_WORKERS must be a positive integer");
+            Ok(n)
+        }
+        Err(std::env::VarError::NotPresent) => {
+            Ok(std::thread::available_parallelism().map_or(1, usize::from))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+// Never reorder a doubleheader around another game. Stop at the first conflict,
+// even if its earlier fixture might eventually be rained out.
+pub(super) fn batch_len(games: &[GameSchedule], limit: usize) -> usize {
+    let first = &games[0];
+    let mut teams = BTreeSet::new();
+    games
+        .iter()
+        .take(limit)
+        .take_while(|g| {
+            g.season == first.season
+                && g.planned_date == first.planned_date
+                && g.seq == first.seq
+                && teams.insert(g.away_team.id)
+                && teams.insert(g.home_team.id)
+        })
+        .count()
+        .max(1)
+}
+
+type Played = (GameResult, Vec<Registration>);
+
+impl ScheduledGameSimulation {
+    fn play(
+        &self,
+        repo: &impl GameScheduleReader,
+        game: GameSchedule,
+        diagnostics: bool,
+        control: Option<&mut dyn CountControl>,
+    ) -> Result<Played> {
+        let rng = match self.settings().scheduled_game_seed {
+            Some(seed) => RealRng::from_seed(derived_seed(seed, game.id)),
+            None => RealRng::new(),
+        };
+        let mut plans = Vec::new();
+        let result = self.simulate_controlled(
+            repo,
+            game,
+            Box::new(rng),
+            None,
+            diagnostics,
+            control,
+            Some(&mut plans),
+        )?;
+        Ok((result, plans))
+    }
+}
+
+impl<R: GameRoundRepository + Sync> GameService<R> {
+    pub(super) fn play_fixtures(
+        &mut self,
+        simulation: &ScheduledGameSimulation,
+        games: Vec<GameSchedule>,
+        diagnostics: bool,
+        mut live: Option<(u32, &mut dyn CountControl)>,
+        limit: usize,
+    ) -> Result<()> {
+        let mut pending = games.into_iter();
+        while !pending.as_slice().is_empty() {
+            let n = batch_len(pending.as_slice(), limit);
+            let mut ready = Vec::with_capacity(n);
+            for game in pending.by_ref().take(n) {
+                let forecast = scheduled_weather(&game, simulation.settings().scheduled_game_seed);
+                if self.repo.record_pregame_weather(game.id, forecast)? == Weather::Rain {
+                    info!(
+                        game_id = game.id,
+                        "game canceled before first pitch due to rain"
+                    );
+                    continue;
+                }
+                ready.push(game);
+            }
+            if ready.is_empty() {
+                continue;
+            }
+            let repo = &self.repo;
+            let results = if ready.len() == 1 {
+                let game = ready.pop().unwrap();
+                let control = if live.as_ref().is_some_and(|(id, _)| *id == game.id) {
+                    live.take().map(|(_, c)| c)
+                } else {
+                    None
+                };
+                vec![simulation.play(repo, game, diagnostics, control)]
+            } else {
+                std::thread::scope(|scope| {
+                    let handles = ready
+                        .into_iter()
+                        .map(|game| {
+                            let id = game.id;
+                            std::thread::Builder::new()
+                                .name(format!("game-{id}"))
+                                .stack_size(8 * 1024 * 1024)
+                                .spawn_scoped(scope, move || {
+                                    simulation.play(repo, game, diagnostics, None)
+                                })
+                                .with_context(|| format!("starting game {id}"))
+                                .map(|handle| (id, handle))
+                        })
+                        .collect::<Vec<_>>();
+                    handles
+                        .into_iter()
+                        .map(|handle| {
+                            let (id, handle) = handle?;
+                            handle
+                                .join()
+                                .map_err(|_| anyhow::anyhow!("game {id} worker panicked"))?
+                        })
+                        .collect::<Vec<Result<Played>>>()
+                })
+            };
+            // Join every reader before writing. Commit in schedule order, stopping
+            // at the first error so that a retry sees an unbroken saved prefix.
+            for result in results {
+                let (game, plans) = result?;
+                self.repo
+                    .save_round_game(&game, &plans)
+                    .with_context(|| format!("saving game {}", game.id))?;
+            }
+        }
+        Ok(())
+    }
+}
