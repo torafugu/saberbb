@@ -82,6 +82,13 @@ impl SqlDb {
 
     pub fn get_conn(&self) -> Result<Object<SqliteManager>, DbError> {
         if tokio::runtime::Handle::try_current().is_ok() {
+            // Desktop jobs already run on a blocking worker. SQLite creation and
+            // recycling are synchronous, so an available permit normally completes
+            // on the first poll. Only wait off-runtime if the pool is busy.
+            use futures::FutureExt;
+            if let Some(result) = self.pool.get().now_or_never() {
+                return result.map_err(|e| DbError::Pool(Box::new(e)));
+            }
             let pool = self.pool.clone();
             std::thread::spawn(move || futures::executor::block_on(pool.get()))
                 .join()
@@ -162,7 +169,8 @@ impl DbClient {
         query: &str,
         params: &[&dyn rusqlite::ToSql],
     ) -> Result<usize, AppError> {
-        tx.execute(query, params).map_err(|e| AppError::Database(e))
+        // Thousands of pitch, count and play rows reuse the same few statements.
+        Ok(tx.prepare_cached(query)?.execute(params)?)
     }
 
     pub fn execute_insert_tx(
@@ -198,7 +206,7 @@ impl DbClient {
         T: FromRow<Error = AppError>,
     {
         let conn = self.get_conn()?;
-        let mut stmt = conn.prepare(query).map_err(|e| AppError::Database(e))?;
+        let mut stmt = conn.prepare_cached(query)?;
 
         let mut mapped_rows = stmt
             .query_map(params, |row| Ok(T::from_row(row)))
@@ -224,7 +232,7 @@ impl DbClient {
         T: FromRowWithCtx<Ctx, Error = AppError>,
     {
         let conn = self.get_conn()?;
-        let mut stmt = conn.prepare(query).map_err(|e| AppError::Database(e))?;
+        let mut stmt = conn.prepare_cached(query)?;
 
         let mut mapped_rows = stmt
             .query_map(params, |row| Ok(T::from_row_with_ctx(row, ctx)))
@@ -249,7 +257,7 @@ impl DbClient {
         T: FromRow<Error = AppError>,
     {
         let conn = self.get_conn()?;
-        let mut stmt = conn.prepare(query).map_err(|e| AppError::Database(e))?;
+        let mut stmt = conn.prepare_cached(query)?;
 
         let mapped_rows = stmt
             .query_map(params, |row| Ok(T::from_row(row)))
@@ -275,7 +283,7 @@ impl DbClient {
         T: FromRowWithCtx<Ctx, Error = AppError>,
     {
         let conn = self.get_conn()?;
-        let mut stmt = conn.prepare(query).map_err(|e| AppError::Database(e))?;
+        let mut stmt = conn.prepare_cached(query)?;
 
         let mapped_rows = stmt
             .query_map(params, |row| Ok(T::from_row_with_ctx(row, ctx)))

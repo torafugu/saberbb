@@ -73,13 +73,24 @@ fn affected_players(conn:&Connection,game:u32)->Result<Vec<i64>> {
 /// Called inside the game-result transaction, after all logs and pitching decisions.
 pub fn refresh_game(conn:&Connection,game:u32)->Result<()> {
     ensure_schema(conn)?;
-    let mut affected=affected_players(conn,game)?;
-    conn.execute("DELETE FROM game_batting_stat_cache WHERE game_id=?1",[game])?;
-    conn.execute("DELETE FROM game_pitching_stat_cache WHERE game_id=?1",[game])?;
-    batting_stat_cache::fill(conn,Some(game))?;
-    affected.extend(affected_players(conn,game)?);affected.sort_unstable();affected.dedup();
-    history::refresh(conn, Some(&affected))?;
-    for player in affected {refresh_totals(conn,Some(player))?;}
+    let mut affected = affected_players(conn, game)?;
+    if affected.is_empty() && is_ready(conn)? {
+        // No prior contribution to undo. Only touch this game's stats.
+        batting_stat_cache::fill(conn, Some(game))?;
+        history::append(conn, game)?;
+    } else {
+        // Replacing a game can remove appearances or change team attribution.
+        conn.execute("DELETE FROM game_batting_stat_cache WHERE game_id=?1", [game])?;
+        conn.execute("DELETE FROM game_pitching_stat_cache WHERE game_id=?1", [game])?;
+        batting_stat_cache::fill(conn, Some(game))?;
+        affected.extend(affected_players(conn, game)?);
+        affected.sort_unstable();
+        affected.dedup();
+        history::refresh(conn, Some(&affected))?;
+        for player in affected {
+            refresh_totals(conn, Some(player))?;
+        }
+    }
     super::team_stat_cache::refresh_game(conn,game)?;
     super::fielding_stat_cache::refresh_game(conn,game)?;
     Ok(())
@@ -164,6 +175,40 @@ mod tests {
             INSERT INTO count(game_id,seq,inning_seq,inning_tb,point) VALUES(1,1,1,'Top',1),(1,2,1,'Top',0),(2,1,1,'Top',2);
             INSERT INTO player_game_pitching_decision VALUES(1,10,'Win');").unwrap();
     }
+    #[test]
+    fn appending_games_matches_rebuilding_all_player_counts() -> Result<()> {
+        let conn = fixture();
+        conn.execute_batch(
+            "ALTER TABLE game ADD COLUMN season INTEGER DEFAULT 2026;
+             ALTER TABLE game ADD COLUMN game_type TEXT DEFAULT 'Regular';
+             CREATE TABLE team(id INTEGER PRIMARY KEY, name TEXT);
+             INSERT INTO team VALUES(1,'A'),(2,'B');
+             INSERT INTO player_info VALUES(1,1),(10,2);"
+        )?;
+        clear(&conn)?;
+        // An earlier fixture can be saved after a later one. Also replace the
+        // same game once to verify the slow path does not double its counts.
+        refresh_game(&conn, 2)?;
+        refresh_game(&conn, 1)?;
+        let tables = [
+            "batting_stat_totals", "pitching_stat_totals",
+            "player_batting_history", "player_pitching_history", "season_team_names",
+        ];
+        for table in tables {
+            conn.execute_batch(&format!("CREATE TEMP TABLE saved_{table} AS SELECT * FROM {table}"))?;
+        }
+        refresh_game(&conn, 1)?;
+        rebuild_in_transaction(&conn)?;
+        for table in tables {
+            let sql = format!(
+                "SELECT NOT EXISTS(SELECT * FROM saved_{table} EXCEPT SELECT * FROM {table})
+                    AND NOT EXISTS(SELECT * FROM {table} EXCEPT SELECT * FROM saved_{table})"
+            );
+            assert!(conn.query_row(&sql, [], |row| row.get::<_, bool>(0))?, "{table}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn career_preserves_teams_and_replaces_games_across_seasons() {
         use crate::repositories::statistics_repository::career::{Line, read};
