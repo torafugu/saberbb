@@ -324,6 +324,49 @@ fn GameModeSettings(catalog: Catalog, busy: bool) -> Element {
 }
 
 #[component]
+fn GameWorkers(busy: bool) -> Element {
+    let mut selected = use_signal(|| crate::config::load_app_config()
+        .map(|cfg| cfg.game_workers).map_err(|e| e.to_string()));
+    let mut error = use_signal(|| None::<String>);
+    let limit = match selected() {
+        Ok(limit) => limit.map_or(0, std::num::NonZeroUsize::get),
+        Err(message) => return rsx! { p { class:"validation", role:"alert", "{message}" } },
+    };
+    let auto = match std::env::var("SABERBB_GAME_WORKERS") {
+        Ok(value) => bilingual(format!("自動（環境変数：{value}）"), format!("Auto (environment: {value})")),
+        Err(_) => {
+            let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+            bilingual(format!("自動（CPU：{cpus}）"), format!("Auto (CPU: {cpus})"))
+        }
+    };
+    // Up to two six-team leagues can play six independent fixtures.
+    let choices = (1..=6).chain((limit > 6).then_some(limit));
+    rsx! {
+        label { r#for:"manage-game-workers", {bilingual("同時に進める試合数（並列数）".into(), "Concurrent games".into())} }
+        select { id:format!("manage-game-workers"), value:limit.to_string(), disabled:busy,
+            onchange:move |event| {
+                let Ok(number) = event.value().parse::<usize>() else { return };
+                let next = std::num::NonZeroUsize::new(number);
+                match crate::config::save_game_workers(next) {
+                    Ok(()) => { selected.set(Ok(next)); error.set(None); }
+                    Err(e) => error.set(Some(e.to_string())),
+                }
+            },
+            option { value:"0", selected:limit==0, "{auto}" }
+            for n in choices {
+                option { value:n.to_string(), selected:limit==n,
+                    {if n == 1 { bilingual("1（逐次処理）".into(),"1 (serial)".into()) } else { n.to_string() }}
+                }
+            }
+        }
+        p { class:"muted", {bilingual(
+            "同日開催の独立した試合に適用します。設定は自動保存されます。".into(),
+            "Applies to independent games on the same day. Saved automatically.".into())} }
+        if let Some(message) = error() { p { class:"validation", role:"alert", "{message}" } }
+    }
+}
+
+#[component]
 fn OperationCard(operation: Operation, mut amount: Signal<String>, mut diagnostics: Signal<bool>, mut delete_players: Signal<bool>, mut delete_games: Signal<bool>, mut process_games: Signal<bool>, seasons: Vec<management::ScheduledSeason>, seasons_error: Option<String>, mut season: Signal<Option<u16>>, busy: bool) -> Element {
     let controller = use_context::<Controller>();
     let selected_season = season()
@@ -379,6 +422,9 @@ fn OperationCard(operation: Operation, mut amount: Signal<String>, mut diagnosti
                         onchange:move |event| diagnostics.set(event.checked())}
                     {tr("診断付き")}
                 }
+            }
+            if operation == Operation::Process || (operation == Operation::Schedule && process_games()) {
+                GameWorkers { busy }
             }
             button {id:format!("manage-{id}-run"),class:"primary",disabled:busy || !valid,
                 onclick:move |_| {

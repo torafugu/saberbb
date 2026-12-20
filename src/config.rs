@@ -17,6 +17,8 @@ pub struct AppConfig {
     pub language: String,
     #[serde(default = "default_database_path")]
     pub database_path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_workers: Option<std::num::NonZeroUsize>,
     #[serde(
         default,
         rename = "simulation",
@@ -30,6 +32,7 @@ impl Default for AppConfig {
             version: default_version(),
             language: default_language(),
             database_path: default_database_path(),
+            game_workers: None,
             legacy_simulation: None,
         }
     }
@@ -88,6 +91,14 @@ fn default_language() -> String {
 
 fn default_database_path() -> PathBuf {
     proj_dirs().config_dir().join("saberbb.db")
+}
+
+#[cfg(feature = "gui")]
+pub(crate) fn save_game_workers(limit: Option<std::num::NonZeroUsize>) -> anyhow::Result<()> {
+    let mut config = load_saved_app_config()?;
+    config.game_workers = limit;
+    confy::store_path(proj_dirs().config_dir().join("default-config.toml"), &config)?;
+    Ok(())
 }
 
 /// Update only the language preference, retaining the database path and any legacy simulation settings.
@@ -486,6 +497,13 @@ mod tests {
         let result = load_config_path(&path);
         std::fs::remove_file(path)?;
         result
+    }
+
+    #[test]
+    fn concurrent_game_limit_is_optional_and_positive() {
+        assert!(read("game_workers = 0").is_err());
+        assert_eq!(read("game_workers = 3").unwrap().game_workers.unwrap().get(), 3);
+        assert!(read("language = 'ja-JP'").unwrap().game_workers.is_none());
     }
 
     #[test]

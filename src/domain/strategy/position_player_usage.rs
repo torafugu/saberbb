@@ -147,7 +147,7 @@ impl PositionPlayerWorkload {
 }
 
 /// Acute fatigue and a slower-moving workload that influences recovery.
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PositionPlayerRecovery {
     acute: f64,
     long_term_workload: f64,

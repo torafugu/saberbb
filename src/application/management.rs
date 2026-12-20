@@ -317,14 +317,19 @@ pub fn process_rounds(rounds: u16, analysis: bool) -> Result<()> {
 }
 
 pub fn process_rounds_with_progress(rounds: u16, analysis: bool, mut progress: impl FnMut(u16)) -> Result<()> {
-    let mut service = GameService { repo: app_context().game_repository.clone() };
+    let workers = crate::config::load_app_config()?.game_workers;
+    let mut service = GameService { repo: app_context().game_repository.clone().for_simulation() };
     let db = crate::repositories::db::DbClient::new()?;
     for index in 0..rounds {
         let mut conn = db.get_conn()?;
         prepare_next_round(&mut conn)
             .with_context(|| format!("processing failed after {index} completed rounds"))?;
         drop(conn);
-        let result = if analysis { service.analyze_game_round() } else { service.process_game_round() };
+        let result = match workers {
+            Some(limit) => service.process_with_workers(analysis, limit),
+            None if analysis => service.analyze_game_round(),
+            None => service.process_game_round(),
+        };
         result.with_context(|| format!("processing failed after {index} completed rounds"))?;
         progress(index + 1);
     }

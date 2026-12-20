@@ -24,6 +24,7 @@ mod fielding_stat_cache;
 
 pub mod team_stat_cache;
 
+mod season_workload;
 pub mod pitcher_workload;
 pub mod position_player_workload;
 

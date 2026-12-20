@@ -128,13 +128,24 @@ impl<R: GameRoundRepository + Sync> GameService<R> {
                         .collect::<Vec<Result<Played>>>()
                 })
             };
-            // Join every reader before writing. Commit in schedule order, stopping
-            // at the first error so that a retry sees an unbroken saved prefix.
-            for result in results {
-                let (game, plans) = result?;
-                self.repo
-                    .save_round_game(&game, &plans)
-                    .with_context(|| format!("saving game {}", game.id))?;
+            // Preserve the successful prefix on simulation failure. SQLite
+            // commits the prefix as one transaction, in schedule order.
+            let prefix = results.iter().take_while(|r| r.is_ok()).count();
+            if prefix > 0 {
+                let batch = results[..prefix]
+                    .iter()
+                    .flatten()
+                    .map(|(game, plans)| (game, plans.as_slice()))
+                    .collect::<Vec<_>>();
+                self.repo.save_round_batch(&batch).with_context(|| {
+                    format!(
+                        "saving games {:?}",
+                        batch.iter().map(|(g, _)| g.id).collect::<Vec<_>>()
+                    )
+                })?;
+            }
+            if let Some(error) = results.into_iter().find_map(Result::err) {
+                return Err(error);
             }
         }
         Ok(())

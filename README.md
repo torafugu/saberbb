@@ -154,8 +154,10 @@ cargo run --release -- --process 40
 Automatic CLI and desktop rounds simulate independent fixtures with the same
 season, date and sequence in parallel. Weather, makeups and database writes stay
 in schedule order. Games sharing a team run sequentially, as do live manager rounds.
-The default worker limit follows the available CPU parallelism. Set a positive
-integer in `SABERBB_GAME_WORKERS` to cap the number of games in flight. For example,
+Management lets you choose Auto or 1–6 concurrent games in the season processing
+tab and when processing a new schedule. Both views save the same setting, which
+also applies to CLI processing. Auto uses available CPU parallelism unless
+`SABERBB_GAME_WORKERS` specifies a positive integer. With Auto selected,
 to run one game at a time in Windows Command Prompt:
 
 ```cmd
