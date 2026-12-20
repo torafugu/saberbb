@@ -77,15 +77,13 @@ impl<R: PlayerRepository> PlayerFactory<R> {
     }
 
     pub fn generate_player(&mut self) -> Result<Player> {
-        info!("generate_player() started");
+        let kind = *choose_item_weighted(self.rng.as_mut(), &self.fielder_info_probs.fielder_type)?;
+        let position = self.assign_position(&kind)?;
+        self.generate_at(kind, position, self.service.load_random_name()?)
+    }
 
-        let mut player_info = self.assign_player_info()?;
-
-        let fielder_type_1st =
-            *choose_item_weighted(self.rng.as_mut(), &self.fielder_info_probs.fielder_type)?;
-
-        // NOTE: DH comes here.
-        let primary_position = self.assign_position(&fielder_type_1st)?;
+    pub(crate) fn generate_at(&mut self, fielder_type_1st: FielderType, primary_position: Position, name: super::shared::player::FullName) -> Result<Player> {
+        let mut player_info = self.assign_player_info(name)?;
         player_info.throw_side = if handedness::right_throw_only(primary_position) {
             RL::Right
         } else {
@@ -157,8 +155,8 @@ impl<R: PlayerRepository> PlayerFactory<R> {
         }
     }
 
-    fn assign_player_info(&mut self) -> Result<PlayerInfo, AppError> {
-        let name = self.service.load_random_name()?;
+    fn assign_player_info(&mut self, name: super::shared::player::FullName) -> Result<PlayerInfo, AppError> {
+
 
         // TODO: Consider uniqueness and ability for uniform number
         let age = self.rng.gamma(self.player_info_probs.age).round() as u8;

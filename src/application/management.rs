@@ -10,6 +10,8 @@ use crate::repositories::manager_repository::SqlManagerRepository;
 use crate::I18nManager;
 
 mod leagues;
+mod founding;
+pub use founding::founding_draft;
 #[cfg(feature = "gui")]
 pub(crate) mod pitching;
 #[cfg(feature = "gui")]
@@ -68,6 +70,7 @@ pub fn delete_games() -> Result<()> {
 }
 
 fn reset_game_data(conn: &rusqlite::Connection, year: i32) -> Result<()> {
+    crate::repositories::development::reset_games(conn, year)?;
     if conn.table_exists(None, "registration_history")? {
         conn.execute("DELETE FROM registration_history", [])?;
     }
@@ -117,6 +120,7 @@ pub fn delete_players_and_managers() -> Result<()> {
 }
 
 fn clear_personnel(tx: &rusqlite::Connection) -> Result<()> {
+    crate::repositories::development::clear(tx)?;
     if tx.table_exists(None, "bullpen_policy")? { tx.execute("DELETE FROM bullpen_policy", [])?; }
     if tx.table_exists(None, "pitcher_roles")? { tx.execute("DELETE FROM pitcher_roles", [])?; }
     if tx.table_exists(None, "registration_history")? {
@@ -344,7 +348,14 @@ fn prepare_next_round(conn: &mut rusqlite::Connection) -> Result<()> {
     anyhow::ensure!(status.past_pending_games == 0, "Unprocessed games remain before the active season; inspect the season cursor before continuing.");
     let next = status.pending_rounds.first().context("No scheduled games remain. Create a schedule first.")?;
     if (next.season, next.round_seq) != (status.current_season, status.current_round_seq) {
-        crate::domain::holdout_schedule::align_cursor(conn, (status.current_season, status.current_round_seq), next)?;
+        let tx = conn.transaction()?;
+        let changed = tx.execute("UPDATE game_season SET current_season=?1,current_round_seq=?2 WHERE current_season=?3 AND current_round_seq=?4",
+            rusqlite::params![next.season,next.round_seq,status.current_season,status.current_round_seq])?;
+        ensure!(changed == 1, "Season cursor changed during processing");
+        for year in status.current_season..next.season {
+            crate::repositories::development::advance(&tx, year)?;
+        }
+        tx.commit()?;
     }
     Ok(())
 }
