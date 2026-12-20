@@ -600,6 +600,15 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
             && !h.html().contains("id=\"manage-generate-amount\""),
         "schedule tab must offer the delete games and process games options checked by default in English"
     );
+    let old_workers = crate::config::load_app_config()?.game_workers;
+    h.input("manage-game-workers","change","2").await?;
+    anyhow::ensure!(crate::config::load_app_config()?.game_workers.map(|n| n.get()) == Some(2));
+    h.click("management-process").await?;
+    anyhow::ensure!(h.html().contains("Concurrent games") && h.html().contains(r#"id="manage-game-workers" value="2""#));
+    h.input("manage-game-workers","change","0").await?;
+    anyhow::ensure!(crate::config::load_app_config()?.game_workers.is_none());
+    crate::config::save_game_workers(old_workers)?;
+    h.click("management-schedule").await?;
     h.click("nav-7").await?;
     let batting = h.html();
     anyhow::ensure!(
@@ -666,6 +675,10 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
             && h.html().matches("scope=\"row\"").count() == 16,
         "Baserunning must show steal and extra-base policies in English"
     );
+    // The legacy rotation criteria below are only displayed with roles disabled.
+    let mut usage_settings = original.clone();
+    usage_settings.pitcher_roles = false;
+    save_balance_settings(&usage_settings)?;
     h.click("tactics-player-usage").await?;
     let usage = h.html();
     anyhow::ensure!(
@@ -725,6 +738,7 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
         "Player usage must be available in Japanese after a language switch"
     );
     h.save(output, "tactics-player-usage-japanese")?;
+    save_balance_settings(&original)?;
     h.click("tactics-batting").await?;
     anyhow::ensure!(
         h.html().contains("選手レベルの打撃傾向")
@@ -745,6 +759,7 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
             && h.html().contains("スケジュール済みの試合がありません"),
         "process tab must replace the round input with an empty season selector"
     );
+    anyhow::ensure!(h.html().contains("並列数"));
     h.save(output,"management-error")?;
     h.click("management-generate").await?;
     h.input("manage-generate-amount","input","0").await?;

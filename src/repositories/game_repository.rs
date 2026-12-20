@@ -37,6 +37,13 @@ use tracing::info;
 pub use crate::domain::registration::automatic::Registration;
 
 pub trait GameResultWriter {
+    fn save_round_batch(&mut self, games: &[(&GameResult, &[Registration])]) -> Result<(), AppError> {
+        for &(game, plans) in games {
+            self.save_round_game(game, plans)?;
+        }
+        Ok(())
+    }
+
     fn save_round_game(&mut self, game: &GameResult, plans: &[Registration]) -> Result<(), AppError> {
         if !plans.is_empty() {
             return Err(AppError::Internal(anyhow::anyhow!(
@@ -211,6 +218,7 @@ impl<T> GameRepository for T where
 #[derive(Clone, Debug)]
 pub struct SqlGameRepository {
     db_client: DbClient,
+    workload: Option<std::sync::Arc<super::season_workload::Cache>>,
 }
 
 #[derive(Clone, Default)]
@@ -340,7 +348,7 @@ fn batting_timing_reference(
 impl SqlGameRepository {
     /// Read-only access for full-game diagnostic simulations.
     pub fn read_only(path: &std::path::Path) -> Result<Self> {
-        Ok(Self { db_client:DbClient {db:SqlDb::read_only(path)?} })
+        Ok(Self { db_client:DbClient {db:SqlDb::read_only(path)?}, workload: None })
     }
 
     pub(crate) fn save_simulation_settings(&self, settings: &SimulationConfig) -> Result<()> {
@@ -466,7 +474,7 @@ impl SqlGameRepository {
         let db_client = DbClient { db: SqlDb::new()? };
         let mut conn = db_client.get_conn()?;
         super::weather::upgrade(&mut conn)?;
-        Ok(Self { db_client })
+        Ok(Self { db_client, workload: None })
     }
 }
 impl GameResultWriter for SqlGameRepository {
@@ -476,6 +484,30 @@ impl GameResultWriter for SqlGameRepository {
 
     #[tracing::instrument(skip(self, game, plans), fields(game_id = %game.id), err)]
     fn save_round_game(&mut self, game: &GameResult, plans: &[Registration]) -> Result<(), AppError> {
+        self.save_round_batch(&[(game, plans)])
+    }
+
+    fn save_round_batch(&mut self, games: &[(&GameResult, &[Registration])]) -> Result<(), AppError> {
+        // Only independent teams share a batch. Finish roster reads before
+        // taking the SQLite writer lock, including for career-ending injuries.
+        let retirements = games.iter().map(|(game, _)| self.retirements(game))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.db_client.transaction(|tx| {
+            for (&(game, plans), retired) in games.iter().zip(&retirements) {
+                self.write_game(tx, game, plans, retired)?;
+            }
+            Ok(())
+        })
+    }
+}
+
+impl SqlGameRepository {
+    pub(crate) fn for_simulation(mut self) -> Self {
+        self.workload = Some(Default::default());
+        self
+    }
+
+    fn retirements(&self, game: &GameResult) -> Result<Vec<Registration>, AppError> {
         info!("save_game_result() started");
         // A retirement also closes a manually managed roster spot on the injury date.
         // Keep player_info and all historical contributions intact.
@@ -500,72 +532,75 @@ impl GameResultWriter for SqlGameRepository {
                 ..Default::default()
             });
         }
-        self.db_client.transaction(|tx| {
-            if !super::fielding_scoring::has_column(tx, "count", "fielding_positions")? {
-                tx.execute_batch("ALTER TABLE count ADD COLUMN fielding_positions TEXT")?;
-            }
-            update_game_result_header(&self.db_client, tx, game)?;
-            for plan in plans.iter().chain(&retirements) {
-                super::registration::save_plan(tx, game, plan).map_err(AppError::Internal)?;
-            }
-            if !tx.table_exists(None, "game_roster")? {
-                tx.execute_batch(include_str!("../../migrations/ddl/game_roster_table.sql"))?;
-            }
-            tx.execute("DELETE FROM game_roster WHERE game_id=?1", [game.id])?;
-            {
-                let mut insert = tx.prepare(
-                    "INSERT INTO game_roster(game_id,team_id,player_id,position) VALUES(?1,?2,?3,?4)"
-                )?;
-                for (&id, &(team, position)) in &game.game_roster {
-                    insert.execute((game.id, team, id, position))?;
-                }
-            }
-            super::batting_stat_cache::ensure_catcher_pitch_columns(tx)?;
-            super::fielding_scoring::ensure_schema(tx)?;
+        Ok(retirements)
+    }
 
-            for inning in &game.innings {
-                insert_inning_with_counts(&self.db_client, tx, game.id, inning)?;
+    fn write_game(&self, tx: &rusqlite::Transaction, game: &GameResult,
+                  plans: &[Registration], retirements: &[Registration]) -> Result<(), AppError> {
+        if !super::fielding_scoring::has_column(tx, "count", "fielding_positions")? {
+            tx.execute_batch("ALTER TABLE count ADD COLUMN fielding_positions TEXT")?;
+        }
+        update_game_result_header(&self.db_client, tx, game)?;
+        for plan in plans.iter().chain(retirements) {
+            super::registration::save_plan(tx, game, plan).map_err(AppError::Internal)?;
+        }
+        if !tx.table_exists(None, "game_roster")? {
+            tx.execute_batch(include_str!("../../migrations/ddl/game_roster_table.sql"))?;
+        }
+        tx.execute("DELETE FROM game_roster WHERE game_id=?1", [game.id])?;
+        {
+            let mut insert = tx.prepare(
+                "INSERT INTO game_roster(game_id,team_id,player_id,position) VALUES(?1,?2,?3,?4)"
+            )?;
+            for (&id, &(team, position)) in &game.game_roster {
+                insert.execute((game.id, team, id, position))?;
             }
+        }
+        super::batting_stat_cache::ensure_catcher_pitch_columns(tx)?;
+        super::fielding_scoring::ensure_schema(tx)?;
 
-            for player_game_entry in &game.player_entries {
-                insert_player_game_entry(&self.db_client, tx, game.id, player_game_entry)?;
-            }
+        for inning in &game.innings {
+            insert_inning_with_counts(&self.db_client, tx, game.id, inning)?;
+        }
 
-            for player_game_pitching in &game.player_pitchings {
-                insert_player_game_pitching(&self.db_client, tx, game.id, player_game_pitching)?;
-            }
+        for player_game_entry in &game.player_entries {
+            insert_player_game_entry(&self.db_client, tx, game.id, player_game_entry)?;
+        }
 
-            for player_game_batting in &game.player_battings {
-                insert_player_game_batting(&self.db_client, tx, game.id, player_game_batting)?;
-            }
+        for player_game_pitching in &game.player_pitchings {
+            insert_player_game_pitching(&self.db_client, tx, game.id, player_game_pitching)?;
+        }
 
-            for state in &game.player_contact_states {
-                crate::repositories::sql_helper::game_stat_helper::insert_contact_state(
-                    &self.db_client, tx, game.id, state,
-                )?;
-            }
+        for player_game_batting in &game.player_battings {
+            insert_player_game_batting(&self.db_client, tx, game.id, player_game_batting)?;
+        }
 
-            for player_game_fielding in &game.player_fieldings {
-                insert_player_game_fielding(&self.db_client, tx, game.id, player_game_fielding)?;
-            }
+        for state in &game.player_contact_states {
+            crate::repositories::sql_helper::game_stat_helper::insert_contact_state(
+                &self.db_client, tx, game.id, state,
+            )?;
+        }
 
-            for candidate in &game.player_fielding_candidates {
-                insert_player_game_fielding_candidate(&self.db_client, tx, game.id, candidate)?;
-            }
+        for player_game_fielding in &game.player_fieldings {
+            insert_player_game_fielding(&self.db_client, tx, game.id, player_game_fielding)?;
+        }
 
-            for player_game_running in &game.player_runnings {
-                insert_player_game_running(&self.db_client, tx, game.id, player_game_running)?;
-            }
+        for candidate in &game.player_fielding_candidates {
+            insert_player_game_fielding_candidate(&self.db_client, tx, game.id, candidate)?;
+        }
 
-            super::pitcher_workload::record_game(tx, game.id)?;
-            super::bullpen::record(tx, game)?;
-            super::position_player_workload::record_game(tx, game)?;
-            super::player_injuries::record_game(tx, game)?;
-            refresh_player_game_pitching_decisions(&self.db_client, tx, game.id)?;
-            crate::repositories::stat_cache::refresh_game(tx,game.id).map_err(AppError::Internal)?;
+        for player_game_running in &game.player_runnings {
+            insert_player_game_running(&self.db_client, tx, game.id, player_game_running)?;
+        }
 
-            Ok(())
-        })
+        super::pitcher_workload::record_game(tx, game.id)?;
+        super::bullpen::record(tx, game)?;
+        super::position_player_workload::record_game(tx, game)?;
+        super::player_injuries::record_game(tx, game)?;
+        refresh_player_game_pitching_decisions(&self.db_client, tx, game.id)?;
+        crate::repositories::stat_cache::refresh_game(tx,game.id).map_err(AppError::Internal)?;
+
+        Ok(())
     }
 }
 
@@ -815,6 +850,9 @@ impl GameScheduleReader for SqlGameRepository {
 
     fn load_pitcher_workload(&self, game: &GameSchedule) -> Result<BTreeMap<i64, f64>, AppError> {
         let conn = self.db_client.get_conn()?;
+        if let Some(cache) = &self.workload {
+            return Ok(cache.pitchers(&conn, game)?);
+        }
         Ok(super::pitcher_workload::load_before_game(&conn, game)?)
     }
 
@@ -823,6 +861,9 @@ impl GameScheduleReader for SqlGameRepository {
         game: &GameSchedule,
     ) -> Result<BTreeMap<i64, f64>, AppError> {
         let conn = self.db_client.get_conn()?;
+        if let Some(cache) = &self.workload {
+            return Ok(cache.fielders(&conn, game)?);
+        }
         Ok(super::position_player_workload::load_before_game(
             &conn, game,
         )?)
@@ -1759,6 +1800,7 @@ mod tests {
         let pool: SqlitePool = Pool::builder(manager).max_size(16).build().unwrap();
         (
             SqlGameRepository {
+                workload: None,
                 db_client: DbClient {
                     db: SqlDb::from_pool(pool),
                 },
@@ -3587,8 +3629,14 @@ mod tests {
         };
 
         assert!(repo.update_game_result(&game).is_err());
+        seed_game(&repo, 2, 2026, 1, 2, None);
+        let mut valid = game.clone();
+        valid.id = 2;
+        valid.innings[0].counts.pop();
+        assert!(repo.save_round_batch(&[(&valid, &[]), (&game, &[])]).is_err());
 
         let conn = conn(&repo);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM game WHERE actual_date IS NOT NULL", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
         let (actual_date, away_points, home_points): (Option<String>, u8, u8) = conn
             .query_row(
                 "SELECT actual_date, away_points, home_points FROM game WHERE id = 1",

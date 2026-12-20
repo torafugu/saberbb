@@ -467,20 +467,24 @@ pub struct GameService<R: GameRoundRepository> {
 
 impl<R: GameRoundRepository + Sync> GameService<R> {
     pub fn process_game_round(&mut self) -> Result<()> {
-        self.run_game_round(false, None)
+        self.run_game_round(false, None, parallel::workers()?)
     }
 
     /// Run the same games while collecting detailed contact diagnostics.
     pub fn analyze_game_round(&mut self) -> Result<()> {
-        self.run_game_round(true, None)
+        self.run_game_round(true, None, parallel::workers()?)
     }
 
     #[cfg(feature = "gui")]
     pub(crate) fn process_live_round(&mut self, id: u32, control: &mut dyn CountControl) -> Result<()> {
-        self.run_game_round(false, Some((id, control)))
+        self.run_game_round(false, Some((id, control)), 1)
     }
 
-    fn run_game_round(&mut self, record_contact_states: bool, live: Option<(u32, &mut dyn CountControl)>) -> Result<()> {
+    pub(crate) fn process_with_workers(&mut self, diagnostics: bool, limit: std::num::NonZeroUsize) -> Result<()> {
+        self.run_game_round(diagnostics, None, limit.get())
+    }
+
+    fn run_game_round(&mut self, record_contact_states: bool, live: Option<(u32, &mut dyn CountControl)>, limit: usize) -> Result<()> {
         let simulation = ScheduledGameSimulation::new(self.repo.load_simulation_settings()?)?;
         let settings = simulation.settings();
         let master_seed = settings.scheduled_game_seed;
@@ -542,7 +546,6 @@ impl<R: GameRoundRepository + Sync> GameService<R> {
             self.repo.freeze_batting_timing_or_reference(season)?;
         }
 
-        let limit = if live.is_some() { 1 } else { parallel::workers()? };
         self.play_fixtures(&simulation, game_schedules, record_contact_states, live, limit)?;
 
         if complete_round && let Err(e) = self.repo.update_current_round_seq() {

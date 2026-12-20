@@ -97,7 +97,7 @@ fn pickoff_columns(conn: &Connection) -> Result<(&'static str, &'static str)> {
     })
 }
 
-fn pitch_equivalents(pitches: u32, pickoffs: u32) -> f64 {
+pub(super) fn pitch_equivalents(pitches: u32, pickoffs: u32) -> f64 {
     f64::from(pitches) + f64::from(pickoffs) * PICKOFF_PITCH_EQUIVALENTS
 }
 
@@ -201,7 +201,7 @@ pub(super) fn load_before_game(
             LEFT JOIN game_pitcher_workload w ON w.game_id=b.game_id AND w.player_id=b.player_id
             LEFT JOIN pitcher_info s ON s.player_id=b.player_id
             WHERE p.team_id IN (?1,?2) AND (b.warmup>0 OR b.slow_share>0)
-            AND (g.actual_date,COALESCE(g.seq,0),g.id)<(?3,?4,?5)",
+            AND (g.actual_date,COALESCE(g.seq,0),g.id)<(?3,?4,?5) ORDER BY b.rowid",
         )?;
         let mut rows = q.query((
             game.away_team.id,
