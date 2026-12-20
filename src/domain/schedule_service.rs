@@ -21,6 +21,14 @@ impl<R: ScheduleRepository> ScheduleService<R> {
             .load_game_season()
             .context(t!("error", "function" => "load_game_season"))?;
 
+        // The stored start date is a month/day template. Reusing its year
+        // interleaves workload and injury histories across different seasons.
+        let season = game_season
+            .season
+            .checked_add(1)
+            .context("season overflow")?;
+        let opening = season_opening(game_season.start_date, season)?;
+
         // 2. load all leagues to schedule
         let leagues = self
             .repo
@@ -36,7 +44,7 @@ impl<R: ScheduleRepository> ScheduleService<R> {
             );
 
             let mut dequed_teams = VecDeque::from(league.teams.clone());
-            let mut current_date = game_season.start_date;
+            let mut current_date = opening;
             let teams = dequed_teams.len() as u16;
             let odd = teams % 2 == 1;
             let mut game_schedules = Vec::new();
@@ -83,7 +91,7 @@ impl<R: ScheduleRepository> ScheduleService<R> {
 
                         game_schedules.push(GameSchedule {
                             id: 0, // Dummy
-                            season: game_season.season + 1,
+                            season,
                             round_seq,
                             seq: day_offset + 1,
                             planned_date: game_date,
@@ -122,6 +130,14 @@ impl<R: ScheduleRepository> ScheduleService<R> {
 
         Ok(())
     }
+}
+
+fn season_opening(template: NaiveDate, season: u16) -> Result<NaiveDate> {
+    let year = i32::from(season);
+    template
+        .with_year(year)
+        .or_else(|| NaiveDate::from_ymd_opt(year, 2, 28))
+        .context("invalid season start")
 }
 
 pub(crate) fn next_playable_date(mut current_date: NaiveDate) -> NaiveDate {
@@ -200,6 +216,7 @@ mod tests {
         for schedule in schedules {
             assert_eq!(schedule.id, 0);
             assert_eq!(schedule.season, 2027); // 2026 + 1
+            assert_eq!(schedule.planned_date.year(), i32::from(schedule.season));
             assert!(matches!(schedule.game_type, GameType::Regular));
         }
     }
@@ -296,16 +313,34 @@ mod tests {
     }
 
     #[test]
+    fn repeated_seasons_use_their_own_calendar() {
+        let mut service = ScheduleService {
+            repo: RecordingRepo::new(vec![league(1, 1)]),
+        };
+        service.repo.game_season.start_date = NaiveDate::from_ymd_opt(2024, 2, 29).unwrap();
+        for year in 2026..=2030 {
+            service.repo.game_season.season = year - 1;
+            service.schedule_season().unwrap();
+            let opening = service.repo.saved_batches.last().unwrap()[0].planned_date;
+            let day = if year == 2028 { 29 } else { 28 };
+            assert_eq!(
+                opening,
+                next_playable_date(NaiveDate::from_ymd_opt(year.into(), 2, day).unwrap())
+            );
+        }
+    }
+
+    #[test]
     fn schedule_season_skips_monday_start_date() {
         let mut repo = RecordingRepo::new(vec![league(1, 1)]);
-        repo.game_season.start_date = NaiveDate::from_ymd_opt(2026, 4, 6).unwrap();
+        repo.game_season.start_date = NaiveDate::from_ymd_opt(2026, 4, 5).unwrap();
         let mut service = ScheduleService { repo };
 
         service.schedule_season().unwrap();
 
         assert_eq!(
             service.repo.saved_batches[0][0].planned_date,
-            NaiveDate::from_ymd_opt(2026, 4, 7).unwrap()
+            NaiveDate::from_ymd_opt(2027, 4, 6).unwrap()
         );
     }
 

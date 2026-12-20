@@ -1,13 +1,18 @@
 """Read a PR #519 or newer SaberBB save without mutating it. Python 3.10+."""
 import argparse
-from collections import Counter, defaultdict
-from datetime import date
 import json
 import os
-from pathlib import Path
 import sqlite3
 import statistics as stats
 import sys
+from collections import Counter, defaultdict
+from datetime import date
+from pathlib import Path
+
+if __package__:
+    from .career_defense import defense
+else:
+    from career_defense import defense
 
 
 def ratio(x, y):
@@ -23,9 +28,13 @@ def rates(c):
     hits = c["single"] + c["double"] + c["triple"] + c["homerun"]
     obp = ratio(hits + c["bb"] + c["hbp"], c["ab"] + c["bb"] + c["hbp"] + c["sf"])
     slg = ratio(hits + c["double"] + 2*c["triple"] + 3*c["homerun"], c["ab"])
-    return dict(pa=c["pa"], avg=ratio(hits, c["ab"]), obp=obp, slg=slg,
-                ops=obp+slg if obp is not None and slg is not None else None,
-                hr=c["homerun"], outs=c["outs"], era=ratio(27*c["earned_runs"], c["outs"]))
+    denominator = c["ab"] - c["so"] - c["homerun"] + c["sf"]
+    return {"bip": denominator+c["sh"], "babip": ratio(hits-c["homerun"],denominator),
+                "k_rate": ratio(c["so"],c["pa"]), "bb_rate": ratio(c["bb"],c["pa"]),
+                "hbp_rate": ratio(c["hbp"],c["pa"]), "hbp": c["hbp"], "bb": c["bb"], "so": c["so"],
+                "pa": c["pa"], "avg": ratio(hits, c["ab"]), "obp": obp, "slg": slg,
+                "ops": obp+slg if obp is not None and slg is not None else None,
+                "hr": c["homerun"], "outs": c["outs"], "era": ratio(27*c["earned_runs"], c["outs"])}
 
 
 def ranks(records):
@@ -47,8 +56,8 @@ def summarize(players, counts, abilities):
     grouped = {}
     for key, xs in values.items():
         top = sorted(xs, reverse=True)[:6 if key.startswith("pitcher") else 9]
-        grouped[key] = dict(n=len(xs), mean=stats.mean(xs), sd=stats.pstdev(xs),
-                            top_mean=stats.mean(top))
+        grouped[key] = {"n": len(xs), "mean": stats.mean(xs), "sd": stats.pstdev(xs),
+                            "top_mean": stats.mean(top)}
     return dict(players=len(players), **rates(totals), abilities=grouped)
 
 
@@ -62,9 +71,9 @@ def movement(players, counts, current, following):
     result = {}
     for key, values in pairs.items():
         x, y = zip(*values)
-        result[key] = dict(n=len(x), mean_change=stats.mean(y),
-                           exposure="outs" if key.startswith("pitcher") else "pa",
-                           correlation=correlation(x, y))
+        result[key] = {"n": len(x), "mean_change": stats.mean(y),
+                           "exposure": "outs" if key.startswith("pitcher") else "pa",
+                           "correlation": correlation(x, y)}
     return result
 
 
@@ -83,8 +92,8 @@ def audit(db):
             slot = (p["draft_pick"]-1) % len(teams) + 1
             for role in {p["position"], "pitchers" if p["position"] == "P" else "hitters"}:
                 draft[p["team_id"], role].append(slot)
-    report = {"draft": [dict(team=t, name=teams[t]["name"], role=k,
-                             picks=len(v), mean_slot=stats.mean(v))
+    report = {"draft": [{"team": t, "name": teams[t]["name"], "role": k,
+                             "picks": len(v), "mean_slot": stats.mean(v)}
                         for (t, k), v in sorted(draft.items())], "seasons": [], "warnings": []}
     history = defaultdict(lambda: defaultdict(dict))
     for year, pid, attr, value in db.execute("""SELECT season,player_id,attribute,value
@@ -99,11 +108,12 @@ def audit(db):
                                        runs=scored, allowed=allowed)
     if not results:
         raise ValueError("No completed regular season games")
+    rollup, report["calendar"] = defense(db, results, report["warnings"])
     previous = {}
     for year, games in sorted(results.items()):
         counts = defaultdict(Counter)
         affiliations = {}
-        for table, cols in [("batting","ab,single,double,triple,homerun,pa,bb,hbp,sf"),
+        for table, cols in [("batting","ab,single,double,triple,homerun,pa,bb,hbp,sf,sh,so"),
                             ("pitching","outs,earned_runs")]:
             for row in db.execute(f"SELECT player_id,team_id,{cols} FROM player_{table}_history WHERE season=?", (year,)):
                 pid = row["player_id"]
@@ -140,12 +150,13 @@ def audit(db):
             diff = [games[t]["w"]-games[t]["l"] for t in ids]
             valid = [v for v in pct.values() if v is not None]
             summary = summarize(players, counts, history[year])
-            summary.update(year=year,league=league,
+            membership = {pid:t for t,ps in by_team.items() for pid in ps}
+            summary.update(year=year,league=league, defense=rollup(year,ids,membership),
                 runs_per_team_game=sum(games[t]["runs"] for t in ids)/sum(games[t]["g"] for t in ids),
                 max_gap=(max(diff)-min(diff))/2, win_pct_sd=stats.pstdev(valid) if valid else None,
                 previous_rank_correlation=rho,
                 teams=[dict(id=t,name=names.get(t,teams[t]["name"]),win_pct=pct[t],rank=rank.get(t),
-                            **games[t],**summarize(by_team[t],counts,history[year]))
+                            defense=rollup(year,[t],membership), **games[t],**summarize(by_team[t],counts,history[year]))
                        for t in sorted(ids,key=lambda t:rank.get(t,999))],
                 age={a:summarize(ps,counts,history[year]) for a,ps in sorted(ages.items())},
                 next_year=movement(players,counts,history[year],history.get(year+1,{})))
@@ -174,6 +185,13 @@ def main():
         for s in report["seasons"]:
             print(s["year"], s["league"], *("-" if s[k] is None else round(s[k],4) for k in
                   ("avg","ops","era","runs_per_team_game","max_gap","win_pct_sd","previous_rank_correlation")))
+        print("Year League Allowed ER Unearned Unknown Gap Errors BB HBP 180+")
+        for s in report["seasons"]:
+            print(s["year"],s["league"],*(s["defense"][k] for k in
+                ("allowed","earned","unearned","unclassified","attribution_gap",
+                 "errors","bb","hbp","appearances_180_plus")))
+        for warning in report["warnings"]:
+            print(warning,file=sys.stderr)
     else:
         print(data)
 
