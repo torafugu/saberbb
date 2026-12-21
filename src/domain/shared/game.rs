@@ -302,6 +302,7 @@ impl GameResult {
     ) {
         let player_batting = PlayerGameBatting {
             fielding_misplays: None,
+            hbp_avoided: metrics.hbp_avoided,
             catcher_blocked: metrics.catcher_blocked,
             catcher_passed_ball: metrics.catcher_passed_ball,
             signed_length_offset_m: metrics.signed_length_offset_m,

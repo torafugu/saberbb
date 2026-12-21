@@ -102,7 +102,12 @@ fn has_batting_column(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
     )
 }
 
-pub(super) fn ensure_catcher_pitch_columns(conn: &Connection) -> rusqlite::Result<()> {
+pub(super) fn ensure_pitch_outcome_columns(conn: &Connection) -> rusqlite::Result<()> {
+    if !has_batting_column(conn, "hbp_avoided")? {
+        conn.execute_batch(
+            "ALTER TABLE player_game_batting ADD COLUMN hbp_avoided INTEGER CHECK (hbp_avoided IN (0,1));",
+        )?;
+    }
     if !has_batting_column(conn, "catcher_blocked")? {
         conn.execute_batch(
             "ALTER TABLE player_game_batting ADD COLUMN catcher_blocked INTEGER CHECK (catcher_blocked IN (0,1));",
