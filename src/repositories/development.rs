@@ -1,3 +1,4 @@
+pub(crate) mod pitches;
 use crate::domain::development::{
     Career, Load, Origin,
     Skill::{self, *},
@@ -17,7 +18,7 @@ pub(crate) fn save(
     Ok(())
 }
 pub(crate) fn clear(c: &Connection) -> Result<()> {
-    for t in ["player_ability_history", "player_development"] {
+    for t in ["pitch_development_history", "pitch_development", "player_ability_history", "player_development"] {
         if c.table_exists(None, t)? {
             c.execute(&format!("DELETE FROM {t}"), [])?;
         }
@@ -135,6 +136,7 @@ pub(crate) fn advance(c: &Connection, year: u16) -> Result<()> {
             update.execute(params![next, row])?;
         }
     }
+    pitches::advance(c, year, &profiles)?;
     for (id, (_, after)) in profiles {
         save(c, id, year + 1, after, None)?;
     }
@@ -183,6 +185,9 @@ mod tests {
 
 /// Keep the personnel and draft record when only the schedule is reset.
 pub(crate) fn reset_games(c: &Connection, year: i32) -> Result<()> {
+    if c.table_exists(None, "pitch_development_history")? {
+        c.execute("DELETE FROM pitch_development_history", [])?;
+    }
     if c.table_exists(None, "player_ability_history")? {
         c.execute("DELETE FROM player_ability_history", [])?;
     }

@@ -6,6 +6,7 @@ use crate::{
 
 #[derive(Default)]
 pub(crate) struct CareerTable {
+    pub pitches: Vec<crate::domain::development::pitches::Pitch>,
     pub draft: Option<(String, u16)>,
     pub columns: Vec<&'static str>,
     pub rows: Vec<Vec<String>>,
@@ -17,6 +18,12 @@ pub(crate) fn load(id: i64, pitcher: bool) -> anyhow::Result<Option<CareerTable>
     let mut result = table(entries);
     if let Some(record) = crate::repositories::development::draft_record(id)? {
         result.get_or_insert_with(CareerTable::default).draft = Some(record);
+    }
+    if pitcher {
+        let pitches = crate::repositories::development::pitches::progress(id)?;
+        if !pitches.is_empty() {
+            result.get_or_insert_with(CareerTable::default).pitches = pitches;
+        }
     }
     Ok(result)
 }

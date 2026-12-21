@@ -15,6 +15,12 @@ pub(super) fn Career(id: i64, pitcher: bool) -> Element {
                 if let Some((origin, pick)) = &data.draft {
                     p { {draft_label(origin, *pick)} }
                 }
+                if !data.pitches.is_empty() {
+                    h3 { {bilingual("球種別の習熟度と上限".into(), "Pitch mastery and potential".into())} }
+                    for pitch in &data.pitches {
+                        div { "{pitch.kind}　{pitch.mastery:.1} / {pitch.cap:.1}　", {stage(pitch.mastery, pitch.learned)} }
+                    }
+                }
                 if data.rows.is_empty() {
                     p {class:"empty",{tr("記録なし")}}
                 } else {
@@ -55,4 +61,19 @@ fn draft_label(origin: &str, pick: u16) -> String {
         format!("創設ドラフト 全体第{pick}位 ・ {ja}"),
         format!("Founding draft #{pick} · {en}"),
     )
+}
+
+fn stage(mastery: f64, learned: bool) -> String {
+    let (ja, en) = if mastery < 20. {
+        ("練習中", "Training")
+    } else if mastery < 40. {
+        ("試投中", "Testing")
+    } else if learned && mastery < 60. {
+        ("限定起用", "Limited use")
+    } else if mastery >= 80. {
+        ("得意球", "Plus pitch")
+    } else {
+        ("実戦使用", "Active")
+    };
+    bilingual(ja.into(), en.into())
 }

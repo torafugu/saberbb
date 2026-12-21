@@ -111,7 +111,11 @@ impl PitchLocationSettings {
     }
 
     pub(crate) fn error_std_dev(self, control: f64) -> f64 {
-        let control_error = 1.0 - sigmoid(self.effective_control(control));
+        self.pitch_error_std_dev(control, 1.0)
+    }
+
+    fn pitch_error_std_dev(self, control: f64, precision_scale: f64) -> f64 {
+        let control_error = (1.0 - sigmoid(self.effective_control(control))) * precision_scale;
         // Preserve the handling of invalid abilities by the random provider.
         let base_error = if self.error_floor > 0.0 && control_error < self.error_floor {
             self.error_floor
@@ -279,7 +283,12 @@ pub(crate) fn create_pitch_for_call_with_execution(
             pitch_skill.pitch_type, pitch_skill.spin_efficiency
         )));
     }
-    let pitch_effect = hanging_pitch_effect.unwrap_or_else(|| rng.normal_factor_std_1_percent());
+    let precision_scale = crate::domain::development::pitches::error_scale(
+        pitch_skill.pitch_type, pitch_skill.control,
+    );
+    let pitch_effect = hanging_pitch_effect.unwrap_or_else(|| {
+        1.0 + (rng.normal_factor_std_1_percent() - 1.0) * precision_scale
+    });
     let base_spin_angle = pitcher.base_spin_angle();
     let pitch_spin_angle = (pitch_skill.spin_angle * pitch_effect).clamp(-180.0, 180.0);
 
@@ -304,7 +313,8 @@ pub(crate) fn create_pitch_for_call_with_execution(
         rng,
         pitch_call.target_zone.zone(),
         aim_location,
-        location_settings.error_std_dev(pitcher.control) * fatigue.location_error_scale(),
+        location_settings.pitch_error_std_dev(pitcher.control, precision_scale)
+            * fatigue.location_error_scale(),
     );
 
     Ok(PitchedBall {
@@ -841,7 +851,11 @@ mod tests {
             ..settings
         };
         let widened = roll(fatigue, trial);
-        let scale = trial.error_std_dev(pitcher.control) / settings.error_std_dev(pitcher.control);
+        let precision = crate::domain::development::pitches::error_scale(
+            pitch_type, pitcher.select_pitch_skill(pitch_type).control,
+        );
+        let scale = trial.pitch_error_std_dev(pitcher.control, precision)
+            / settings.pitch_error_std_dev(pitcher.control, precision);
         assert_eq!(widened.aim_location, aim);
         assert_eq!(widened.speed, tired.speed);
         assert_eq!(widened.spin_rate, tired.spin_rate);

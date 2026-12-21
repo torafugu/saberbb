@@ -1,5 +1,6 @@
 //! Annual progression. A player's ceiling is anchored once in native units.
 //! A deficit is the distance below that ceiling, never a multiplier on a raw rating.
+pub(crate) mod pitches;
 use super::shared::player::Position;
 use serde::{Deserialize, Serialize};
 
