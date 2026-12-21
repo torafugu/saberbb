@@ -138,7 +138,7 @@ mod tests {
     use crate::domain::resolver::pitching_resolver::create_pitch;
     use crate::domain::shared::{
         ball::BallLocation,
-        player::{Position, RL},
+        player::Position,
     };
     use crate::domain::strategy::baserunning_strategy::StealKind;
     use crate::domain::test_support::{active_runner, game_state};
@@ -175,7 +175,7 @@ mod tests {
         let mut pitch = create_pitch(game.rng.as_mut(), &pitcher, None, 40.833).unwrap();
         pitch.actual_location = BallLocation { x: 0.0, y: 1.2 };
         let seq = game.count_seq;
-        game.resolve_take(101, batter.id, &pitch, RL::Right, &catcher);
+        game.resolve_take(101, batter.id, &pitch, &batter.batter, &catcher);
         game.resolve_steal(
             seq,
             StealAttempt {
@@ -219,7 +219,7 @@ mod tests {
                 .steal_base_runner_time_against(Base::First, Base::Second, pitcher.throw_side)
                 .unwrap();
             let seq = game.count_seq;
-            game.resolve_take(101, batter.id, &pitch, RL::Right, &catcher);
+            game.resolve_take(101, batter.id, &pitch, &batter.batter, &catcher);
             game.resolve_steal(
                 seq,
                 StealAttempt {

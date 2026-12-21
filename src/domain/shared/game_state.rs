@@ -23,7 +23,7 @@ use crate::domain::resolver::fielding_resolver::{
 use crate::domain::resolver::fielding_timing::DefenseTimeCalculator;
 use crate::domain::resolver::pitching_resolver::{
     MatchupContext, PitchDisplacement, PitchLocationSettings, PitchTimingEyeCompression,
-    PitchTimingObservation,
+    PitchTimingObservation, StrikeZoneDimensions,
     calculate_ball_movement, calculate_hanging_pitch_effect,
     calculate_location_bias, calculate_pitch_offset_with_timing, create_expected_pitch,
     create_pitch_for_call_with_execution, low_pitch_block_probability,
@@ -2020,23 +2020,22 @@ impl GameState {
         swing_decision.location_y = pitched_ball.actual_location.y;
         let decision_count_seq = self.count_seq;
         self.record_position_fatigue_pitch(batter_id, batter.swing_speed);
-        let swing_execution = if bunt {
+        let location_call = pitched_ball.actual_location.call(batter.batting_side);
+        let swing_execution = if location_call == PitchResult::HitByPitch
+            || (hit_and_run && location_call == PitchResult::WildPitch)
+        {
+            // Self-protection takes priority over an offensive sign.
+            swing_decision.probability = 0.0;
+            SwingExecution::Take
+        } else if bunt {
             // Pull the bat back on pitches outside the zone.
-            if matches!(pitched_ball.actual_location.call(batter.batting_side), PitchResult::Strike) {
+            if location_call == PitchResult::Strike {
                 swing_decision.probability = 1.0;
                 SwingExecution::Swing
             } else {
                 swing_decision.probability = 0.0;
                 SwingExecution::Take
             }
-        } else if hit_and_run
-            && matches!(
-                pitched_ball.actual_location.call(batter.batting_side),
-                PitchResult::WildPitch | PitchResult::HitByPitch
-            )
-        {
-            swing_decision.probability = 0.0;
-            SwingExecution::Take
         } else {
             if hit_and_run {
                 // Let the batter protect the runner by expanding the offering zone.
@@ -2102,7 +2101,7 @@ impl GameState {
                 pitcher_id,
                 batter_id,
                 &pitched_ball,
-                batter.batting_side,
+                &batter,
                 &catcher,
             );
         } else if bunt {
@@ -2222,13 +2221,24 @@ impl GameState {
         pitcher_id: i64,
         batter_id: i64,
         pitched_ball: &PitchedBall,
-        batting_side: RL,
+        batter: &BatterInfo,
         catcher: &CatcherInfo,
     ) {
         info!("Take");
 
         let location = pitched_ball.actual_location;
-        let mut pitch_result = location.call(batting_side);
+        let mut pitch_result = location.call(batter.batting_side);
+        let hbp_avoided = (pitch_result == PitchResult::HitByPitch).then(|| {
+            let probability = avoidance_probability(
+                pitched_ball.flight_time,
+                batter.batting_eye,
+                location.x.abs() - BallLocation::BODY_EDGE_X,
+            );
+            self.rng.random() < probability
+        });
+        if hbp_avoided == Some(true) {
+            pitch_result = PitchResult::Ball;
+        }
         let catcher_blocked = if self.catcher_blocking
             && pitch_result == PitchResult::WildPitch
             && location.y < BallLocation::WILD_PITCH_LOW_Y
@@ -2270,6 +2280,7 @@ impl GameState {
             pitcher_id,
             batter_id,
             PlayerGameBattingMetrics {
+                hbp_avoided,
                 catcher_blocked,
                 catcher_passed_ball: catcher_passed_ball.then_some(true),
                 ..Default::default()
@@ -3139,6 +3150,22 @@ impl InningState {
     }
 }
 
+/// Lateral clearance for a pitch already inside the batter's standing area.
+/// Initial tuning in seconds and metres. Eye affects recognition, not movement.
+fn avoidance_probability(flight_s: f64, eye: f64, penetration: f64) -> f64 {
+    const REACTION_S: f64 = 0.10;
+    const ACCELERATION_M_S2: f64 = 14.0;
+    const CLEARANCE_SPREAD_M: f64 = 0.035;
+    let recognition_s = 0.18 - 0.025 * eye.tanh();
+    let available_s = flight_s - recognition_s - REACTION_S;
+    if available_s <= 0.0 {
+        return 0.0;
+    }
+    let movement_m = 0.5 * ACCELERATION_M_S2 * available_s.powi(2);
+    let required_m = penetration * StrikeZoneDimensions::default().half_width_m;
+    sigmoid((movement_m - required_m) / CLEARANCE_SPREAD_M)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3997,7 +4024,7 @@ mod tests {
             pitch.actual_location = BallLocation { x: 0.0, y: 1.2 };
             let seq = game.count_seq;
 
-            game.resolve_take(101, batter.id, &pitch, RL::Right, &catcher);
+            game.resolve_take(101, batter.id, &pitch, &batter.batter, &catcher);
             game.resolve_steal(
                 seq,
                 StealAttempt {
@@ -4055,7 +4082,7 @@ mod tests {
             };
             let seq = game.count_seq;
 
-            game.resolve_take(101, batter.id, &pitch, RL::Right, &catcher);
+            game.resolve_take(101, batter.id, &pitch, &batter.batter, &catcher);
             game.resolve_steal(
                 seq,
                 StealAttempt {
@@ -4081,6 +4108,52 @@ mod tests {
     }
 
     #[test]
+    fn avoidance_depends_on_time_eye_and_required_clearance() {
+        let p = avoidance_probability(0.42, 0.0, 0.6);
+        assert!(p > 0.0 && p < 1.0);
+        assert_eq!(avoidance_probability(0.2, 0.0, 0.1), 0.0);
+        assert!(avoidance_probability(0.45, 0.0, 0.6) > p);
+        assert!(avoidance_probability(0.42, 1.0, 0.6) > p);
+        assert!(avoidance_probability(0.42, 0.0, 0.9) < p);
+    }
+
+    #[test]
+    fn avoidance_preserves_counts_awards_and_wild_pitch_priority() {
+        for (side, sign) in [(RL::Right, -1.0), (RL::Left, 1.0)] {
+            for (x, flight, balls, avoided, outcome) in [
+                (2.0, 0.50, 1, Some(true), BattingResult::Take),
+                (2.0, 0.50, 3, Some(true), BattingResult::Walk),
+                (2.0, 0.20, 3, Some(false), BattingResult::HitByPitch),
+                (1.8, 0.20, 1, None, BattingResult::Take),
+                (-2.0, 0.20, 1, None, BattingResult::Take),
+                (3.3, 0.50, 1, None, BattingResult::WildPitch),
+            ] {
+                let mut game = game_state();
+                game.advance_half_inning().unwrap();
+                let mut batter = game.active_batter_for_count().unwrap();
+                batter.batter.batting_side = side;
+                game.prepare_plate_appearance(batter.runner());
+                game.inning_state.ball = balls;
+                let catcher = game.current_catcher().unwrap().catcher;
+                let pitcher = crate::domain::test_support::pitcher_info();
+                let mut pitch = create_pitch(game.rng.as_mut(), &pitcher, None, 40.833).unwrap();
+                pitch.actual_location = BallLocation { x: sign * x, y: 0.0 };
+                pitch.flight_time = flight;
+                game.resolve_take(101, batter.id, &pitch, &batter.batter, &catcher);
+                let record = &game.game_result.player_battings[0];
+                assert_eq!(record.hbp_avoided, avoided);
+                assert_eq!(record.result, outcome);
+                if outcome == BattingResult::Take {
+                    assert_eq!(game.inning_state.ball, balls + 1);
+                    assert_eq!(game.inning_state.active_batter.unwrap().id, batter.id);
+                } else if matches!(outcome, BattingResult::Walk | BattingResult::HitByPitch) {
+                    assert_eq!(game.inning_state.runners.runner_1st.unwrap().id, batter.id);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn catcher_block_trial_preserves_ordinary_ball_four() {
         let play = |x, y, enabled, skill| {
             let mut game = game_state();
@@ -4095,7 +4168,7 @@ mod tests {
             let pitcher = crate::domain::test_support::pitcher_info();
             let mut pitch = create_pitch(game.rng.as_mut(), &pitcher, None, 40.833).unwrap();
             pitch.actual_location = BallLocation { x, y };
-            game.resolve_take(101, batter.id, &pitch, RL::Right, &catcher);
+            game.resolve_take(101, batter.id, &pitch, &batter.batter, &catcher);
             assert_eq!(
                 game.game_result.player_battings[0].result,
                 BattingResult::Walk

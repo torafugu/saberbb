@@ -60,5 +60,6 @@ CREATE TABLE player_game_batting (
     catcher_blocked INTEGER CHECK (catcher_blocked IN (0,1)),
     catcher_passed_ball INTEGER CHECK (catcher_passed_ball IN (0,1)),
     fielding_misplays TEXT CHECK (json_valid(fielding_misplays) OR fielding_misplays IS NULL),
+    hbp_avoided INTEGER CHECK (hbp_avoided IN (0,1)),
     PRIMARY KEY (game_id, count_seq)
 );

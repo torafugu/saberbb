@@ -157,6 +157,9 @@ pub struct PlayerGamePitching {
 pub struct PlayerGameBattingMetrics {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catcher_blocked: Option<bool>,
+    /// None for non-candidates and legacy records, false for an actual HBP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hbp_avoided: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catcher_passed_ball: Option<bool>,
     #[serde(default)]
@@ -223,6 +226,7 @@ impl PlayerGameBattingMetrics {
 impl Default for PlayerGameBattingMetrics {
     fn default() -> Self {
         Self {
+            hbp_avoided: None,
             catcher_blocked: None,
             catcher_passed_ball: None,
             signed_length_offset_m: None,
@@ -262,6 +266,9 @@ pub struct PlayerGameBatting {
     /// None when no block was attempted or the game predates blocking.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catcher_blocked: Option<bool>,
+    /// None for non-candidates and legacy records, false for an actual HBP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hbp_avoided: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catcher_passed_ball: Option<bool>,
     #[serde(default)]

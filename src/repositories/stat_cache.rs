@@ -753,7 +753,7 @@ mod tests {
     #[test]
     fn passed_balls_charge_runs_as_unearned_instead_of_uncertain() {
         let conn = fixture();
-        super::batting_stat_cache::ensure_catcher_pitch_columns(&conn).unwrap();
+        super::batting_stat_cache::ensure_pitch_outcome_columns(&conn).unwrap();
         conn.execute_batch(
             r#"DELETE FROM count;
                DELETE FROM player_game_batting;
@@ -886,8 +886,8 @@ mod tests {
     #[test]
     fn blocked_ball_four_is_rebuilt_as_an_ordinary_walk() {
         let conn = fixture();
-        super::batting_stat_cache::ensure_catcher_pitch_columns(&conn).unwrap();
-        super::batting_stat_cache::ensure_catcher_pitch_columns(&conn).unwrap();
+        super::batting_stat_cache::ensure_pitch_outcome_columns(&conn).unwrap();
+        super::batting_stat_cache::ensure_pitch_outcome_columns(&conn).unwrap();
         conn.execute_batch(
             "DELETE FROM count;
              DELETE FROM player_game_batting;

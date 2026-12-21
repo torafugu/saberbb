@@ -256,6 +256,7 @@ pub struct BallLocation {
     pub y: f64,
 }
 impl BallLocation {
+    pub(crate) const BODY_EDGE_X: f64 = 1.8;
     pub(crate) const WILD_PITCH_LOW_Y: f64 = -2.2;
 
     // Determine whether this is a ball (outside the strike zone)
@@ -265,14 +266,14 @@ impl BallLocation {
             return PitchResult::WildPitch;
         }
 
-        // 2. Hit by pitch (entering the batter's standing position / body area)
+        // 2. Potential hit by pitch. The batter may still dodge in resolve_take.
         // For right-handed batters: norm_x is largely negative (inside) and at body height (y)
         let body_side_x = if batting_side == RL::Right {
             -self.x
         } else {
             self.x
         };
-        if body_side_x > 1.8 && self.y.abs() < 2.5 {
+        if body_side_x > Self::BODY_EDGE_X && self.y.abs() < 2.5 {
             return PitchResult::HitByPitch;
         }
 

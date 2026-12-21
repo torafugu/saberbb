@@ -556,7 +556,7 @@ impl SqlGameRepository {
                 insert.execute((game.id, team, id, position))?;
             }
         }
-        super::batting_stat_cache::ensure_catcher_pitch_columns(tx)?;
+        super::batting_stat_cache::ensure_pitch_outcome_columns(tx)?;
         super::fielding_scoring::ensure_schema(tx)?;
 
         for inning in &game.innings {
@@ -3499,6 +3499,7 @@ mod tests {
             player_pitchings: Vec::new(),
             player_battings: vec![crate::domain::shared::game_stats::PlayerGameBatting {
                 fielding_misplays: None,
+                hbp_avoided: None,
                 catcher_blocked: None,
                 catcher_passed_ball: None,
                 signed_length_offset_m: None,
