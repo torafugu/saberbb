@@ -2,6 +2,7 @@ pub(crate) mod pitches;
 use crate::domain::development::{
     Career, Load, Origin,
     Skill::{self, *},
+    aptitude::Traits,
 };
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, params};
@@ -18,7 +19,12 @@ pub(crate) fn save(
     Ok(())
 }
 pub(crate) fn clear(c: &Connection) -> Result<()> {
-    for t in ["pitch_development_history", "pitch_development", "player_ability_history", "player_development"] {
+    for t in [
+        "pitch_development_history",
+        "pitch_development",
+        "player_ability_history",
+        "player_development",
+    ] {
         if c.table_exists(None, t)? {
             c.execute(&format!("DELETE FROM {t}"), [])?;
         }
@@ -53,10 +59,10 @@ fn workloads(c: &Connection, year: u16) -> Result<HashMap<i64, Load>> {
 const ATTRS: &[(&str, &str, Skill, f64)] = &[
     ("running_skills", "speed", Speed, 1.),
     ("batter_info", "batting_eye", Eye, 1.),
-    ("batter_info", "bat_control", Precision, 1.),
+    ("batter_info", "bat_control", BatControl, 1.),
     ("batter_info", "swing_speed", Power, 1.),
-    ("pitcher_info", "velocity", Throw, 1.),
-    ("pitcher_info", "control", Precision, 1.),
+    ("pitcher_info", "velocity", Velocity, 1.),
+    ("pitcher_info", "control", Command, 1.),
     ("pitcher_info", "stamina", Stamina, 1.),
     ("fielder_info", "throw_speed", Throw, 1.),
     ("fielder_info", "running_speed", Speed, 1.),
@@ -75,17 +81,19 @@ pub(crate) fn advance(c: &Connection, year: u16) -> Result<()> {
         return Ok(());
     }
     c.execute_batch(SCHEMA)?;
+    ensure_traits(c)?;
     let loads = workloads(c, year)?;
     let mut profiles = HashMap::new();
-    let mut st=c.prepare("SELECT p.id,p.birth_date,d.season,d.profile,EXISTS(SELECT 1 FROM pitcher_info pi WHERE pi.player_id=p.id) FROM player_info p JOIN running_skills s ON s.player_id=p.id LEFT JOIN player_development d ON d.player_id=p.id")?;
+    let mut st=c.prepare("SELECT p.id,p.birth_date,d.season,d.profile,EXISTS(SELECT 1 FROM pitcher_info pi WHERE pi.player_id=p.id),p.natural_traits FROM player_info p JOIN running_skills s ON s.player_id=p.id LEFT JOIN player_development d ON d.player_id=p.id")?;
     let mut rows = st.query([])?;
     while let Some(r) = rows.next()? {
         let id: i64 = r.get(0)?;
         if r.get::<_, Option<u16>>(2)?.is_some_and(|s| s > year) {
             continue;
         }
-        let before = if let Some(json) = r.get::<_, Option<String>>(3)? {
-            serde_json::from_str(&json)?
+        let saved = r.get::<_, Option<String>>(3)?;
+        let mut before = if let Some(json) = &saved {
+            serde_json::from_str(json)?
         } else {
             let birth: chrono::NaiveDate = r.get(1)?;
             let date = chrono::NaiveDate::from_ymd_opt(year.into(), 4, 1).unwrap();
@@ -99,6 +107,15 @@ pub(crate) fn advance(c: &Connection, year: u16) -> Result<()> {
                 },
             )
         };
+        let traits = match r.get::<_, Option<String>>(5)? {
+            Some(json) => serde_json::from_str(&json)?,
+            None => {
+                let traits = Traits::new(id as u64);
+                save_traits(c, id, traits)?;
+                traits
+            }
+        };
+        before.individualize(traits, saved.is_some());
         let mut after = before;
         after.advance(loads.get(&id).copied().unwrap_or_default(), r.get(4)?);
         profiles.insert(id, (before, after));
@@ -168,11 +185,18 @@ mod tests {
             })
         };
         advance(&c, 2026)?;
+        let traits = || {
+            c.query_row("SELECT natural_traits FROM player_info", [], |row| {
+                row.get::<_, String>(0)
+            })
+        };
+        let original = traits()?;
         let y = eye()?;
         assert!(y > -0.5);
         advance(&c, 2026)?;
         assert_eq!(eye()?, y);
         advance(&c, 2027)?;
+        assert_eq!(traits()?, original);
         assert_eq!(
             c.query_row("SELECT count(*) FROM player_ability_history", [], |r| r
                 .get::<_, i64>(0))?,
@@ -221,4 +245,24 @@ pub(crate) fn names(c: &Connection, language: &str) -> Result<(Vec<String>, Vec<
         read("SELECT name FROM first_names WHERE country=? AND gender='M'")?,
         read("SELECT name FROM last_names WHERE country=?")?,
     ))
+}
+
+pub(crate) fn ensure_traits(c: &Connection) -> rusqlite::Result<()> {
+    if !c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('player_info') WHERE name='natural_traits')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        c.execute_batch(include_str!("../../migrations/upgrades/natural_traits.sql"))?;
+    }
+    Ok(())
+}
+pub(crate) fn save_traits(c: &Connection, id: i64, t: Traits) -> rusqlite::Result<()> {
+    let json = serde_json::to_string(&t)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    c.execute(
+        "UPDATE player_info SET natural_traits=? WHERE id=?",
+        params![json, id],
+    )?;
+    Ok(())
 }

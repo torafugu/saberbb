@@ -5,6 +5,7 @@ mod season;
 mod career;
 #[cfg(any(feature = "desktop", feature = "gui-tests"))]
 pub(super) mod window;
+#[cfg(test)]
 use abilities::player_tables;
 use super::locale::{bilingual, tr};
 use super::{
@@ -420,7 +421,7 @@ fn player_detail(p: &Player, status: &viewing::RosterStatus, show_abilities: boo
             }
         }
         if show_abilities {
-            for (index, table) in player_tables(p, &status.grades).into_iter().enumerate() {
+            for (index, table) in abilities::assessed_tables(p, &status.grades, status.staff.as_ref()).into_iter().enumerate() {
                 DataTable {
                     key: "player-{p.info.id}-{index}",
                     show_heading: table.title != "守備能力",

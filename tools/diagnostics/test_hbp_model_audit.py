@@ -37,7 +37,8 @@ class AvoidanceTests(unittest.TestCase):
         """)
 
     def test_current_model_and_alternatives(self):
-        model = MODELS["current"]
+        self.assertEqual(MODELS["current"], MODELS["C"])
+        model = MODELS["previous"]
         self.assertEqual(model.avoidance(0.2, 1, 0.01), 0)
         self.assertAlmostEqual(model.avoidance(0.42, 0, 0.1372), 0.5)
         self.assertGreater(model.avoidance(0.42, 1, 0.1372), 0.5)
@@ -54,7 +55,7 @@ class AvoidanceTests(unittest.TestCase):
         for key, label in [("speed_kmh", "[120,130)"), ("pitch_type", "Slider"),
                            ("penetration_cm", "[10,15)"), ("pitcher_control", ">=1")]:
             self.assertEqual(r["breakdowns"][key][label]["candidates"], 2)
-        expected = [r["models"][k]["expected_hbp"] for k in ("current", "A", "B", "C")]
+        expected = [r["models"][k]["expected_hbp"] for k in ("previous", "A", "B", "C")]
         self.assertAlmostEqual(expected[0], 2 / (1 + math.exp((0.1372 - 0.108) / 0.035)))
         self.assertTrue(all(x < y for x, y in zip(expected, expected[1:])))
         self.assertEqual(legacy["untracked_hbp"], 1)

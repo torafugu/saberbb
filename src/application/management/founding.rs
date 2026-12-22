@@ -64,14 +64,18 @@ pub fn founding_draft(players: u16, mut progress: impl FnMut(u16)) -> Result<Gen
                 _ => (Origin::Corporate, rng.gen_range(23, 28) as u8),
             };
             let bio = PlayerBio::generate(age, date, &mut rng);
-            let career = Career::new(
+            let mut career = Career::new(
                 origin,
                 (date - bio.birth_date).num_days() as f64 / 365.2425,
                 || rng.range_f64(0., 1.),
             );
+            let traits = crate::domain::development::aptitude::Traits::new(rand::random());
+            career.durability *= 0.9 + 0.2 * traits.resilience;
+            // Preserve draft readiness while varying the remaining learnable gap.
+            let adjustment = |s| career.deficit(s) - traits.bonus(s);
             player.info.bio = Some(bio);
             player.info.uniform_number = (round + 1) as u8;
-            player.offense_skills.running.speed -= career.deficit(Skill::Speed);
+            player.offense_skills.running.speed -= adjustment(Skill::Speed);
             let d = &mut player.defense_skills;
             for f in [
                 d.catcher.as_mut().map(|c| &mut c.fielder_info),
@@ -83,9 +87,9 @@ pub fn founding_draft(players: u16, mut progress: impl FnMut(u16)) -> Result<Gen
             .into_iter()
             .flatten()
             {
-                f.running_speed -= career.deficit(Skill::Speed);
-                f.throw_speed -= career.deficit(Skill::Throw);
-                f.reaction += career.deficit(Skill::Reaction);
+                f.running_speed -= adjustment(Skill::Speed);
+                f.throw_speed -= adjustment(Skill::Throw);
+                f.reaction += adjustment(Skill::Reaction);
             }
             let score = if let Some(p) = player
                 .defense_skills
@@ -93,9 +97,9 @@ pub fn founding_draft(players: u16, mut progress: impl FnMut(u16)) -> Result<Gen
                 .as_mut()
                 .filter(|_| pos == Position::P)
             {
-                p.velocity -= career.deficit(Skill::Throw);
-                p.control -= career.deficit(Skill::Precision);
-                p.stamina -= career.deficit(Skill::Stamina);
+                p.velocity -= adjustment(Skill::Velocity);
+                p.control -= adjustment(Skill::Command);
+                p.stamina -= adjustment(Skill::Stamina);
                 p.velocity - 40.5 + p.control + 0.5 * p.stamina
             } else {
                 let b = player
@@ -103,24 +107,26 @@ pub fn founding_draft(players: u16, mut progress: impl FnMut(u16)) -> Result<Gen
                     .batter
                     .as_mut()
                     .context("Missing batter")?;
-                b.batting_eye -= career.deficit(Skill::Eye);
-                b.bat_control -= career.deficit(Skill::Precision);
-                b.swing_speed -= career.deficit(Skill::Power);
+                b.batting_eye -= adjustment(Skill::Eye);
+                b.bat_control -= adjustment(Skill::BatControl);
+                b.swing_speed -= adjustment(Skill::Power);
                 b.batting_eye
                     + b.bat_control
                     + 0.5 * b.swing_speed
                     + player.offense_skills.running.speed
             };
+            career.individualize(traits, false);
             pool.push((
                 score + (28 - age) as f64 * 0.12 + rng.range_f64(-0.4, 0.4),
                 player,
                 career,
+                traits,
             ));
         }
         pool.sort_by(|a, b| b.0.total_cmp(&a.0));
-        for (pick, (_, player, career)) in pool.into_iter().take(n).enumerate() {
+        for (pick, (_, player, career, traits)) in pool.into_iter().take(n).enumerate() {
             let overall = round * n + pick + 1;
-            selected.push((teams[order[pick]], player, career));
+            selected.push((teams[order[pick]], player, career, traits));
             progress((overall - 1) as u16);
         }
     }
@@ -132,8 +138,8 @@ pub fn founding_draft(players: u16, mut progress: impl FnMut(u16)) -> Result<Gen
         .collect::<rusqlite::Result<Vec<_>>>()?;
     ensure!(teams == current, "Teams changed during the draft");
     tx.execute_batch(development::SCHEMA)?;
-    for (index, (team, player, career)) in selected.into_iter().enumerate() {
-        let id = repo.insert_in(&tx, team, &player)?;
+    for (index, (team, player, career, traits)) in selected.into_iter().enumerate() {
+        let id = repo.insert_in(&tx, team, &player, traits)?;
         development::save(&tx, id, year, career, Some(index + 1))?;
     }
     tx.commit()?;

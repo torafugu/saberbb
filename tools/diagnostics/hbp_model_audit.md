@@ -22,10 +22,10 @@ python3 tools/diagnostics/hbp_model_audit.py --season 2028 > hbp_models_2028.jso
 
 | モデル | 認識時間の基準 | 反応時間 | 加速度 |
 |---|---:|---:|---:|
-| current | 180 ms | 100 ms | 14 m/s² |
+| previous | 180 ms | 100 ms | 14 m/s² |
 | A | 200 ms | 110 ms | 10 m/s² |
 | B | 220 ms | 110 ms | 8 m/s² |
-| C | 230 ms | 120 ms | 6 m/s² |
+| C（current） | 230 ms | 120 ms | 6 m/s² |
 
 すべてのモデルで動作誤差は 3.5 cm です。`models` の `expected_hbp` は
 `modeled_candidates` 球について回避失敗確率を合計した値です。

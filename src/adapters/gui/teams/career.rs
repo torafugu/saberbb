@@ -16,9 +16,9 @@ pub(super) fn Career(id: i64, pitcher: bool) -> Element {
                     p { {draft_label(origin, *pick)} }
                 }
                 if !data.pitches.is_empty() {
-                    h3 { {bilingual("球種別の習熟度と上限".into(), "Pitch mastery and potential".into())} }
+                    h3 { {bilingual("球種の習得状況".into(), "Pitch development".into())} }
                     for pitch in &data.pitches {
-                        div { "{pitch.kind}　{pitch.mastery:.1} / {pitch.cap:.1}　", {stage(pitch.mastery, pitch.learned)} }
+                        div { "{pitch.kind}　", {stage(pitch.mastery, pitch.learned)} }
                     }
                 }
                 if data.rows.is_empty() {

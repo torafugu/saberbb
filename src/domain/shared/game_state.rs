@@ -3153,10 +3153,10 @@ impl InningState {
 /// Lateral clearance for a pitch already inside the batter's standing area.
 /// Initial tuning in seconds and metres. Eye affects recognition, not movement.
 fn avoidance_probability(flight_s: f64, eye: f64, penetration: f64) -> f64 {
-    const REACTION_S: f64 = 0.10;
-    const ACCELERATION_M_S2: f64 = 14.0;
+    const REACTION_S: f64 = 0.12;
+    const ACCELERATION_M_S2: f64 = 6.0;
     const CLEARANCE_SPREAD_M: f64 = 0.035;
-    let recognition_s = 0.18 - 0.025 * eye.tanh();
+    let recognition_s = 0.23 - 0.025 * eye.tanh();
     let available_s = flight_s - recognition_s - REACTION_S;
     if available_s <= 0.0 {
         return 0.0;
