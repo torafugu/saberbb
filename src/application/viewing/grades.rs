@@ -1,7 +1,7 @@
 use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
 
-fn grade(value: f64) -> &'static str {
+pub(super) fn grade(value: f64) -> &'static str {
     if value <= -2.0 {
         "E"
     } else if value < -1.0 {

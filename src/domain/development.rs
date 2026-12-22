@@ -1,5 +1,6 @@
 //! Annual progression. A player's ceiling is anchored once in native units.
 //! A deficit is the distance below that ceiling, never a multiplier on a raw rating.
+pub(crate) mod aptitude;
 pub(crate) mod pitches;
 use super::shared::player::Position;
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,8 @@ pub(crate) struct Career {
     cognition: f64,
     wear: f64,
     permanent: f64,
+    #[serde(default)]
+    pub curves: Option<[aptitude::Curve; 9]>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -43,9 +46,11 @@ pub(crate) enum Skill {
     Throw,
     Power,
     Eye,
-    Precision,
+    BatControl,
     Stamina,
     Reaction,
+    Velocity,
+    Command,
 }
 impl Career {
     pub fn new(origin: Origin, age: f64, mut draw: impl FnMut() -> f64) -> Self {
@@ -68,9 +73,11 @@ impl Career {
             cognition: 1. - (0.55 + 0.4 * draw()) * (-0.1 * years).exp(),
             wear: 0.,
             permanent: 0.,
+            curves: None,
         }
     }
     pub fn advance(&mut self, l: Load, pitcher: bool) {
+        self.advance_skills(l);
         let exposure = if pitcher {
             l.pitches / 2600.
         } else {
@@ -95,22 +102,30 @@ impl Career {
         self.permanent = (self.permanent + 0.035 * excess).min(0.6);
         self.age += 1.;
     }
-    pub fn deficit(&self, s: Skill) -> f64 {
+    fn weights(s: Skill) -> (f64, f64, f64, f64, f64) {
         use Skill::*;
         // Peak age, decline onset, physical/technical weights, span in native units.
-        let (peak, onset, p, t, span) = match s {
+        match s {
             Speed => (23., 25., 0.95, 0.05, 2.0),
-            Throw => (24., 26., 0.75, 0.25, 5.0),
+            Throw | Velocity => (24., 26., 0.75, 0.25, 5.0),
             Power => (28., 31., 0.7, 0.3, 4.0),
             Eye => (23., 26., 0.1, 0.1, 1.6),
-            Precision => (24., 27., 0.15, 0.7, 1.5),
+            BatControl | Command => (24., 27., 0.15, 0.7, 1.5),
             Stamina => (27., 30., 0.8, 0.2, 2.0),
             Reaction => (23., 26., 0.4, 0.1, 0.15),
-        };
+        }
+    }
+    pub fn deficit(&self, s: Skill) -> f64 {
+        let (peak, onset, p, t, span) = Self::weights(s);
         let a = self.age - self.maturity;
         let body = (0.004 * (peak - a).max(0.).powi(2)
             + 0.003 * self.decline * (a - onset).max(0.).powi(2))
         .min(1.);
+        if let Some(curves) = &self.curves {
+            let curve = curves[s as usize];
+            return span * p * (body + self.wear + self.permanent)
+                + curve.span * (1. - curve.mastery);
+        }
         span * (p * (body + self.wear + self.permanent)
             + t * (1. - self.technique)
             + (1_f64 - p - t).max(0.) * (1. - self.cognition))

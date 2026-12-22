@@ -32,11 +32,12 @@ class Model:
 
 
 MODELS = {
-    "current": Model(180, 100, 14),
+    "previous": Model(180, 100, 14),
     "A": Model(200, 110, 10),
     "B": Model(220, 110, 8),
     "C": Model(230, 120, 6),
 }
+MODELS["current"] = MODELS["C"]
 COMPLETED = """g.game_type='Regular' AND g.actual_date!='1900-01-01'"""
 EYE = "batter_info.batting_eye"
 CONTROL = "pitcher_info.control"

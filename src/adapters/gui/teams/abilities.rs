@@ -36,8 +36,54 @@ macro_rules! ratings {
     };
 }
 
+use crate::application::viewing::scouting::Staff;
+struct DisplayRatings<'a> {
+    id: i64,
+    grades: &'a AbilityGrades,
+    staff: Option<&'a Staff>,
+}
+impl DisplayRatings<'_> {
+    fn display(&self, group: &str, field: &str, value: f64) -> String {
+        match self.staff {
+            Some(s) => s.rating(self.id, group, field, value),
+            None => self.grades.display(group, field, value),
+        }
+    }
+}
+#[cfg(test)]
 pub(super) fn player_tables(player: &Player, grades: &AbilityGrades) -> Vec<TableData> {
+    assessed_tables(player, grades, None)
+}
+pub(super) fn assessed_tables(
+    player: &Player,
+    grades: &AbilityGrades,
+    staff: Option<&Staff>,
+) -> Vec<TableData> {
+    let grades = &DisplayRatings {
+        id: player.info.id,
+        grades,
+        staff,
+    };
     let mut tables = Vec::new();
+    if let Some(observer) = staff {
+        let traits = observer.potential(
+            player.info.id,
+            player.defense_skills.position == Position::P,
+        );
+        if !traits.is_empty() {
+            let title = super::bilingual(
+                "監督・コーチによる資質評価（推定）".into(),
+                "Staff assessment of potential (estimated)".into(),
+            );
+            tables.push(two_columns(
+                &title,
+                traits
+                    .into_iter()
+                    .map(|(ja, en, grade)| (super::bilingual(ja.into(), en.into()), grade))
+                    .collect(),
+            ));
+        }
+    }
     if let Some(b) = &player.offense_skills.batter {
         let mut rows = vec![
             field("batter_type", b.batter_type),
@@ -154,7 +200,14 @@ pub(super) fn player_tables(player: &Player, grades: &AbilityGrades) -> Vec<Tabl
             catching,
             reach_height
         ));
-        fields.push(field("reach_range", format!("{:.2}", f.reach_range)));
+        fields.push(field(
+            "reach_range",
+            if staff.is_some() {
+                grades.display("fielder_info", "reach_range", f.reach_range)
+            } else {
+                format!("{:.2}", f.reach_range)
+            },
+        ));
         if pos == Position::C
             && let Some(c) = &defense.catcher
         {
@@ -172,7 +225,7 @@ pub(super) fn player_tables(player: &Player, grades: &AbilityGrades) -> Vec<Tabl
     tables
 }
 
-fn repertoire(pitcher: &PitcherInfo, grades: &AbilityGrades) -> TableData {
+fn repertoire(pitcher: &PitcherInfo, grades: &DisplayRatings) -> TableData {
     let rows = pitcher
         .pitch_skills
         .iter()
