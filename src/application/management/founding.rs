@@ -71,19 +71,10 @@ pub fn founding_draft(players: u16, mut progress: impl FnMut(u16)) -> Result<Gen
                 || rng.range_f64(0., 1.),
             );
             let traits = crate::domain::development::aptitude::Traits::new(rand::random());
-            career.durability *= 0.9 + 0.2 * traits.resilience;
-            // Preserve draft readiness while varying the remaining learnable gap.
-            career.individualize(traits, false);
+            career.apply_traits(traits);
             let adjust = |s, value: &mut f64, fielding| {
-                let (mean, sd) = factory.draft_scale(s, fielding);
-                let talent = traits.blend(s, *value, mean, sd);
-                let direction = if matches!(s, Skill::Reaction) {
-                    -1.
-                } else {
-                    1.
-                };
-                let cap = talent - direction * career.draft_center_shift(s);
-                *value = cap - direction * career.deficit(s);
+                let cap = career.draft_ceiling(traits, s, *value, factory.draft_scale(s, fielding));
+                *value = cap - s.direction() * career.deficit(s);
             };
             player.info.bio = Some(bio);
             player.info.uniform_number = (round + 1) as u8;

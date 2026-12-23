@@ -90,3 +90,37 @@ class TalentAuditTests(unittest.TestCase):
         c.execute("UPDATE player_development SET profile=json_set(profile,'$.body',1)")
         with self.assertRaisesRegex(ValueError, "Omit"):
             collect(c, founding=True)
+
+    def test_direct_outputs_preserve_names_and_reject_database_aliases(self):
+        import csv
+        import io
+        import os
+        import tempfile
+        from contextlib import redirect_stderr
+        from pathlib import Path
+        from unittest.mock import patch
+        from trait_audit import main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)/"league.sqlite"
+            out = Path(tmp)/"summary.json"
+            table = Path(tmp)/"players.csv"
+            self.db.execute("UPDATE player_info SET last_name='駿田', first_name='恭史'")
+            self.db.commit()
+            with sqlite3.connect(source) as db:
+                self.db.backup(db)
+            original = source.read_bytes()
+            with patch.dict(os.environ, SABERBB_DB=str(source)):
+                with patch("sys.argv", ["audit", "--output", str(out), "--csv-output", str(table)]):
+                    main()
+                self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["players"], 4)
+                self.assertTrue(table.read_bytes().startswith(bytes.fromhex("ef bb bf")))
+                with table.open(encoding="utf-8-sig", newline="") as stream:
+                    data = list(csv.DictReader(stream))
+                self.assertEqual(len(data), 12)
+                self.assertEqual(data[0]["last_name"]+data[0]["first_name"], "駿田恭史")
+                for x, y in [(out, source), (source, table), (table, table)]:
+                    with patch("sys.argv", ["audit", "--output", str(x), "--csv-output", str(y)]):
+                        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                            main()
+                self.assertEqual(source.read_bytes(), original)
