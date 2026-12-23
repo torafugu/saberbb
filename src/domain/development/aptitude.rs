@@ -46,16 +46,24 @@ impl Traits {
             Reaction => 0.6 * self.vision + 0.4 * self.spatial,
         }
     }
-    // Native-unit adjustment to newly generated ceilings only.
-    pub fn bonus(self, s: Skill) -> f64 {
-        let span = match s {
-            Speed => 0.4,
-            Velocity | Throw => 1.6,
-            Power => 1.4,
-            Reaction => 0.04,
-            _ => 0.45,
+    /// Blend independent, centered factory talent and standardized shared traits.
+    /// The weighted uniform inputs have variance sum(weight²)/12.
+    pub fn blend(self, s: Skill, raw: f64, mean: f64, sd: f64) -> f64 {
+        let (weight, primary): (f64, f64) = match s {
+            Speed => (0.65, 1.),
+            Throw => (0.55, 0.75),
+            Power => (0.60, 0.80),
+            Eye => (0.40, 0.75),
+            BatControl => (0.40, 0.65),
+            Stamina => (0.55, 0.70),
+            Reaction => (0.50, 0.60),
+            Velocity => (0.60, 0.75),
+            Command => (0.40, 0.80),
         };
-        (self.affinity(s) - 0.5) * span
+        let z =
+            (self.affinity(s) - 0.5) * (12. / (primary.powi(2) + (1. - primary).powi(2))).sqrt();
+        let sign = if matches!(s, Reaction) { -1. } else { 1. };
+        mean + (1. - weight * weight).sqrt() * (raw - mean) + sign * weight * z * sd
     }
 }
 /// Storage order in player_development.profile. Append new skills only with a migration.
@@ -74,6 +82,9 @@ impl Career {
     pub fn individualize(&mut self, traits: Traits, legacy: bool) {
         if self.curves.is_some() {
             return;
+        }
+        if !legacy {
+            self.body = Some(super::body::Body::generate(traits.seed));
         }
         let mut rng = StdRng::seed_from_u64(traits.seed ^ 0xcab7f52);
         self.curves = Some(SKILLS.map(|s| {
@@ -183,8 +194,11 @@ mod tests {
         let before = t;
         t.explosiveness = 1.;
         for s in [Velocity, Speed, Power, Throw] {
-            assert!(t.bonus(s) > before.bonus(s));
+            assert!(t.blend(s, 0., 0., 1.) > before.blend(s, 0., 0., 1.));
         }
-        assert_eq!(t.bonus(Command), before.bonus(Command));
+        assert_eq!(
+            t.blend(Command, 0., 0., 1.),
+            before.blend(Command, 0., 0., 1.)
+        );
     }
 }

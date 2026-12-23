@@ -53,6 +53,7 @@ pub fn games(season: u16, league: u16, team: u16, catalog: &Catalog) -> Result<V
 pub fn game(id: u32) -> Result<GameDetail> { Ok(app_context().game_repository.load_game_detail(id)?) }
 pub fn players(team: u16) -> Result<Vec<Player>> { Ok(app_context().game_repository.load_team_players(team)?) }
 mod grades;
+pub(crate) mod growth;
 pub(crate) mod scouting;
 pub(crate) mod career;
 pub(crate) mod player_season;
@@ -61,6 +62,7 @@ pub use grades::AbilityGrades;
 pub struct RosterStatus {
     pub(crate) training: std::collections::BTreeMap<i64, crate::domain::registration::farm::Window>,
     pub grades: AbilityGrades,
+    pub(crate) growth: growth::History,
     pub(crate) staff: Option<scouting::Staff>,
     pub date: NaiveDate,
     pub season: u16,
@@ -84,10 +86,12 @@ pub fn roster_status(team: u16) -> Result<RosterStatus> {
         )
         .optional()?
         .unwrap_or_else(|| (Local::now().date_naive(), None));
+    let staff = scouting::Staff::load(&conn, team)?;
     Ok(RosterStatus {
         training: Default::default(),
         grades: AbilityGrades::load(&conn)?,
-        staff: scouting::Staff::load(&conn, team)?,
+        growth: growth::History::load(&conn,team,staff.is_none())?,
+        staff,
         date,
         season: season.unwrap_or(date.year() as u16),
         seed: crate::repositories::simulation_settings::read_for_replay(&conn)?.scheduled_game_seed,

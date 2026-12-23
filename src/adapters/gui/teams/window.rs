@@ -17,6 +17,17 @@ pub(in crate::adapters::gui) fn provide_player_window() {
     use_context_provider(|| PlayerWindow::new(None));
 }
 
+// Notify the child even when the selected player did not change.
+pub(in crate::adapters::gui) fn refresh_on_change(team: Signal<Option<u16>>, refresh: Signal<u32>) {
+    let slot = consume_context::<PlayerWindow>();
+    use_effect(move || {
+        let _ = (team(), refresh());
+        if let Some(tx) = slot.peek().as_ref() {
+            tx.send_modify(|_| {});
+        }
+    });
+}
+
 // The headless harness hosts the same independent VirtualDom as the desktop window.
 #[cfg(feature = "gui-tests")]
 #[derive(Clone, Default)]
@@ -75,6 +86,7 @@ pub(in crate::adapters::gui) fn open(team: u16, id: i64, name: &str) {
 
 fn player_window(rx: watch::Receiver<Selection>) -> Element {
     let mut selected = use_signal(|| rx.borrow().clone());
+    let mut revision = use_signal(|| 0u32);
     let mut detail = use_signal(|| DetailTab::Abilities);
     let mut lang = use_context_provider(|| Signal::new(selected.peek().lang));
     use_future(move || {
@@ -90,6 +102,7 @@ fn player_window(rx: watch::Receiver<Selection>) -> Element {
                     }
                     window.set_focus();
                 }
+                revision += 1;
                 let current = selected.peek();
                 if (current.team, current.id, current.lang) != (next.team, next.id, next.lang) {
                     drop(current);
@@ -102,6 +115,7 @@ fn player_window(rx: watch::Receiver<Selection>) -> Element {
     });
     let player = use_resource(move || {
         let Selection { team, id, .. } = selected();
+        let rev = revision();
         async move {
             let result = blocking(move || {
                 let player = viewing::players(team)?
@@ -110,7 +124,7 @@ fn player_window(rx: watch::Receiver<Selection>) -> Element {
                 Ok((player, viewing::roster_status(team)?))
             })
             .await;
-            (team, id, result)
+            (team, id, rev, result)
         }
     });
     let Selection { team, id, name, .. } = selected();
@@ -118,8 +132,8 @@ fn player_window(rx: watch::Receiver<Selection>) -> Element {
     let data = player.read();
     let current = data
         .as_ref()
-        .filter(|(t, p, _)| (*t, *p) == (team, id))
-        .map(|(_, _, result)| result);
+        .filter(|(t, p, rev, _)| (*t, *p, *rev) == (team, id, revision()))
+        .map(|(_, _, _, result)| result);
     rsx! {
         style { {include_str!("../style.css")} }
         div { class: "player-window", aria_label: name,
@@ -127,7 +141,7 @@ fn player_window(rx: watch::Receiver<Selection>) -> Element {
                 None => rsx! {p {class:"loading",{tr("選手を読み込み中…")}}},
                 Some(Err(e)) => rsx! {ErrorPanel {message:e.clone()}},
                 Some(Ok((None, _))) => rsx! {p {class:"empty",{bilingual("選手が見つかりません。".into(), "Player not found.".into())}}},
-                Some(Ok((Some(p), status))) => player_view(p, status, 0, detail, None),
+                Some(Ok((Some(p), status))) => player_view(p, status, revision(), detail, None),
             }
         }
     }

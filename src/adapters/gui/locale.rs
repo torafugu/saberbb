@@ -76,7 +76,7 @@ pub fn translate(source:&str,language:Language)->String {
         "手動操作"=>"Manual", "負傷による入れ替え"=>"Injury", "成績による入れ替え"=>"Performance",
         "疲労による入れ替え"=>"Fatigue", "公示を読み込み中…"=>"Loading transactions…",
         "該当する公示はありません。"=>"No matching transactions.",
-        "選手の能力"=>"Player abilities", "今シーズンの成績"=>"This season", "通算成績"=>"Career",
+        "選手の能力"=>"Player abilities", "成長記録"=>"Growth history", "今シーズンの成績"=>"This season", "通算成績"=>"Career",
         "QS率"=>"QS%", "無四球"=>"No-walk CG", "交代完了"=>"GF", "投球データ"=>"Pitch data",
         "球速(km/h)"=>"Speed (km/h)", "最高"=>"Max", "平均"=>"Avg", "投球割合"=>"Pitch mix",
         "全体"=>"Overall", "対左"=>"vs L", "対右"=>"vs R", "奪三振内訳"=>"K share", "空振り率"=>"SwStr%",

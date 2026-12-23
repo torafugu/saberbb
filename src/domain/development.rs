@@ -1,6 +1,7 @@
 //! Annual progression. A player's ceiling is anchored once in native units.
 //! A deficit is the distance below that ceiling, never a multiplier on a raw rating.
 pub(crate) mod aptitude;
+mod body;
 pub(crate) mod pitches;
 use super::shared::player::Position;
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,8 @@ pub(crate) struct Career {
     cognition: f64,
     wear: f64,
     permanent: f64,
+    #[serde(default)]
+    body: Option<[body::Body; 9]>,
     #[serde(default)]
     pub curves: Option<[aptitude::Curve; 9]>,
 }
@@ -73,6 +76,7 @@ impl Career {
             cognition: 1. - (0.55 + 0.4 * draw()) * (-0.1 * years).exp(),
             wear: 0.,
             permanent: 0.,
+            body: None,
             curves: None,
         }
     }
@@ -115,18 +119,24 @@ impl Career {
             Reaction => (23., 26., 0.4, 0.1, 0.15),
         }
     }
+    // E[U²] = 1/3 in individualize(). Shift the ceiling's center by the
+    // other two thirds of the cohort's mean learning gap to keep average
+    // draft readiness stable without coupling talent to the player's mastery.
+    pub fn draft_center_shift(&self, s: Skill) -> f64 {
+        let reference = Self::new(self.origin, self.age, || 0.5);
+        let (_, _, p, t, span) = Self::weights(s);
+        span * (t * (1. - reference.technique) + (1. - p - t).max(0.) * (1. - reference.cognition))
+            * (2. / 3.)
+    }
+
     pub fn deficit(&self, s: Skill) -> f64 {
-        let (peak, onset, p, t, span) = Self::weights(s);
-        let a = self.age - self.maturity;
-        let body = (0.004 * (peak - a).max(0.).powi(2)
-            + 0.003 * self.decline * (a - onset).max(0.).powi(2))
-        .min(1.);
+        let (_, _, p, t, span) = Self::weights(s);
+        let body = self.physical_gap(s);
         if let Some(curves) = &self.curves {
             let curve = curves[s as usize];
-            return span * p * (body + self.wear + self.permanent)
-                + curve.span * (1. - curve.mastery);
+            return span * p * body + curve.span * (1. - curve.mastery);
         }
-        span * (p * (body + self.wear + self.permanent)
+        span * (p * body
             + t * (1. - self.technique)
             + (1_f64 - p - t).max(0.) * (1. - self.cognition))
     }

@@ -32,6 +32,7 @@ pub fn founding_draft(players: u16, mut progress: impl FnMut(u16)) -> Result<Gen
     let year: u16 = db.query_row("SELECT current_season FROM game_season", [], |r| r.get(0))?;
     let date = NaiveDate::from_ymd_opt(year.into(), 4, 1).context("Invalid founding season")?;
     let (first, last) = development::names(db, &I18nManager::global().lang_db())?;
+    let mut samples = Vec::new();
     let mut selected = Vec::with_capacity(total);
     let repo = app_context().player_repository.clone();
     let mut factory = PlayerFactory::new(PlayerService { repo: repo.clone() });
@@ -72,10 +73,25 @@ pub fn founding_draft(players: u16, mut progress: impl FnMut(u16)) -> Result<Gen
             let traits = crate::domain::development::aptitude::Traits::new(rand::random());
             career.durability *= 0.9 + 0.2 * traits.resilience;
             // Preserve draft readiness while varying the remaining learnable gap.
-            let adjustment = |s| career.deficit(s) - traits.bonus(s);
+            career.individualize(traits, false);
+            let adjust = |s, value: &mut f64, fielding| {
+                let (mean, sd) = factory.draft_scale(s, fielding);
+                let talent = traits.blend(s, *value, mean, sd);
+                let direction = if matches!(s, Skill::Reaction) {
+                    -1.
+                } else {
+                    1.
+                };
+                let cap = talent - direction * career.draft_center_shift(s);
+                *value = cap - direction * career.deficit(s);
+            };
             player.info.bio = Some(bio);
             player.info.uniform_number = (round + 1) as u8;
-            player.offense_skills.running.speed -= adjustment(Skill::Speed);
+            adjust(
+                Skill::Speed,
+                &mut player.offense_skills.running.speed,
+                false,
+            );
             let d = &mut player.defense_skills;
             for f in [
                 d.catcher.as_mut().map(|c| &mut c.fielder_info),
@@ -87,9 +103,9 @@ pub fn founding_draft(players: u16, mut progress: impl FnMut(u16)) -> Result<Gen
             .into_iter()
             .flatten()
             {
-                f.running_speed -= adjustment(Skill::Speed);
-                f.throw_speed -= adjustment(Skill::Throw);
-                f.reaction += adjustment(Skill::Reaction);
+                adjust(Skill::Speed, &mut f.running_speed, true);
+                adjust(Skill::Throw, &mut f.throw_speed, true);
+                adjust(Skill::Reaction, &mut f.reaction, true);
             }
             let score = if let Some(p) = player
                 .defense_skills
@@ -97,9 +113,9 @@ pub fn founding_draft(players: u16, mut progress: impl FnMut(u16)) -> Result<Gen
                 .as_mut()
                 .filter(|_| pos == Position::P)
             {
-                p.velocity -= adjustment(Skill::Velocity);
-                p.control -= adjustment(Skill::Command);
-                p.stamina -= adjustment(Skill::Stamina);
+                adjust(Skill::Velocity, &mut p.velocity, false);
+                adjust(Skill::Command, &mut p.control, false);
+                adjust(Skill::Stamina, &mut p.stamina, false);
                 p.velocity - 40.5 + p.control + 0.5 * p.stamina
             } else {
                 let b = player
@@ -107,15 +123,14 @@ pub fn founding_draft(players: u16, mut progress: impl FnMut(u16)) -> Result<Gen
                     .batter
                     .as_mut()
                     .context("Missing batter")?;
-                b.batting_eye -= adjustment(Skill::Eye);
-                b.bat_control -= adjustment(Skill::BatControl);
-                b.swing_speed -= adjustment(Skill::Power);
+                adjust(Skill::Eye, &mut b.batting_eye, false);
+                adjust(Skill::BatControl, &mut b.bat_control, false);
+                adjust(Skill::Power, &mut b.swing_speed, false);
                 b.batting_eye
                     + b.bat_control
                     + 0.5 * b.swing_speed
                     + player.offense_skills.running.speed
             };
-            career.individualize(traits, false);
             pool.push((
                 score + (28 - age) as f64 * 0.12 + rng.range_f64(-0.4, 0.4),
                 player,
@@ -124,6 +139,28 @@ pub fn founding_draft(players: u16, mut progress: impl FnMut(u16)) -> Result<Gen
             ));
         }
         pool.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (rank, (_, p, _, _)) in pool.iter().enumerate() {
+            let f = p.fielder_at(pos)?;
+            let mut values = serde_json::json!({
+                "speed":p.offense_skills.running.speed,
+                "throw_speed":f.throw_speed, "reaction":f.reaction
+            });
+            if pos == Position::P {
+                let arm = p
+                    .defense_skills
+                    .pitcher
+                    .as_ref()
+                    .context("Missing pitcher")?;
+                values["velocity"] = arm.velocity.into();
+                values["control"] = arm.control.into();
+                values["stamina"] = arm.stamina.into();
+            } else if let Some(b) = &p.offense_skills.batter {
+                values["swing_speed"] = b.swing_speed.into();
+                values["batting_eye"] = b.batting_eye.into();
+                values["bat_control"] = b.bat_control.into();
+            }
+            samples.push((rank < n, values.to_string()));
+        }
         for (pick, (_, player, career, traits)) in pool.into_iter().take(n).enumerate() {
             let overall = round * n + pick + 1;
             selected.push((teams[order[pick]], player, career, traits));
@@ -138,6 +175,7 @@ pub fn founding_draft(players: u16, mut progress: impl FnMut(u16)) -> Result<Gen
         .collect::<rusqlite::Result<Vec<_>>>()?;
     ensure!(teams == current, "Teams changed during the draft");
     tx.execute_batch(development::SCHEMA)?;
+    development::save_draft_sample(&tx, year, &samples)?;
     for (index, (team, player, career, traits)) in selected.into_iter().enumerate() {
         let id = repo.insert_in(&tx, team, &player, traits)?;
         development::save(&tx, id, year, career, Some(index + 1))?;

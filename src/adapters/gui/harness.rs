@@ -383,6 +383,10 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
             if tab == "pitchers" {
                 h.save(output, "player-detail")?;
             }
+            anyhow::ensure!(detail.contains("初期能力") && detail.contains("潜在資質"), "missing initial abilities or traits");
+            h.click("player-tab-growth").await?;
+            let growth = h.html();
+            anyhow::ensure!(growth.contains("前年からの変化") && growth.contains("走塁速度") && !growth.contains("初期能力"), "missing annual growth table");
             h.click("player-tab-season").await?;
             let season = h.html();
             anyhow::ensure!(
@@ -1083,7 +1087,7 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
         anyhow::ensure!(profile.contains(&format!("<h2>{name}</h2>")) && !profile.contains("id=\"player-back\""), "wrong player window for {name}");
         child.save(output, &format!("live-player-{side}"))?;
         anyhow::ensure!(profile.contains("id=\"player-tab-abilities\" class=\"active\""), "stale tab for {name}");
-        for tab in ["career", "abilities", "season"] {
+        for tab in ["career", "abilities", "growth", "season"] {
             child.click(&format!("player-tab-{tab}")).await?;
             anyhow::ensure!(!child.html().contains("class=\"error\""), "player window failed on {tab}");
         }
