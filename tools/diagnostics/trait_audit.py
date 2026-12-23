@@ -8,6 +8,7 @@ import statistics as stats
 import sys
 from collections import defaultdict
 from itertools import combinations
+from pathlib import Path
 
 if __package__:
     from .diagnostic_db import db_from_env
@@ -249,6 +250,12 @@ def summarize(rows, founding=False):
     return report
 
 
+def write_csv(rows, stream):
+    writer = csv.DictWriter(stream, fieldnames=list(rows[0]), lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(rows)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--start", type=int)
@@ -256,21 +263,38 @@ def main():
     parser.add_argument("--founding-525", action="store_true",
                         help="Only for leagues created by the original PR #525 additive draft model")
     parser.add_argument("--csv", action="store_true", help="Print individual rows instead of JSON")
+    parser.add_argument("--output", type=Path, help="Write JSON directly as UTF-8")
+    parser.add_argument("--csv-output", type=Path, help="Write CSV directly as UTF-8 with BOM")
     args = parser.parse_args()
+    if args.csv and (args.output or args.csv_output):
+        parser.error("--csv is for stdout only. Use --csv-output to write a file.")
     try:
-        with sqlite3.connect(db_from_env().resolve().as_uri()+"?mode=ro", uri=True) as db:
+        source = db_from_env().resolve()
+        outputs = [p.resolve() for p in (args.output, args.csv_output) if p]
+        for x, y in combinations([source, *outputs], 2):
+            if x == y or (x.exists() and y.exists() and x.samefile(y)):
+                parser.error("Database and output paths must be distinct.")
+        for path in outputs:
+            if path.exists() and not path.is_file():
+                parser.error(f"Not a regular file: {path}")
+        with sqlite3.connect(source.as_uri()+"?mode=ro", uri=True) as db:
             db.execute("BEGIN")
             rows = collect(db, args.start, args.end, args.founding_525)
             report = summarize(rows, args.founding_525)
             if not args.csv:
                 report["draft_pairs"] = draft_pairs(db)
         if args.csv:
-            writer = csv.DictWriter(sys.stdout, fieldnames=list(rows[0]), lineterminator="\n")
-            writer.writeheader()
-            writer.writerows(rows)
+            write_csv(rows, sys.stdout)
+        elif args.output or args.csv_output:
+            if args.output:
+                args.output.write_text(json.dumps(report, indent=2, allow_nan=False)+"\n",
+                                       encoding="utf-8")
+            if args.csv_output:
+                with args.csv_output.open("w", encoding="utf-8-sig", newline="") as stream:
+                    write_csv(rows, stream)
         else:
             print(json.dumps(report, indent=2, allow_nan=False))
-    except (ValueError, sqlite3.Error, KeyError) as err:
+    except (ValueError, sqlite3.Error, KeyError, OSError) as err:
         parser.exit(1, f"{err}\n")
 
 

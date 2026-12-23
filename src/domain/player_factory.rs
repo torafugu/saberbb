@@ -21,6 +21,19 @@ use anyhow::Result;
 use std::collections::HashMap;
 use tracing::info;
 
+pub(crate) fn draft_distribution(p: super::shared::prob::NormalParam) -> (f64, f64) {
+    // Match normal_random's independent folded normal skew term.
+    let k = std::f64::consts::FRAC_2_PI;
+    let folded = if p.std_dev > 0. {
+        let z = p.mean.abs() / p.std_dev;
+        // Player scales are centered or far from zero.
+        if z > 6. { p.mean.abs() } else { p.std_dev * k.sqrt() }
+    } else { p.mean.abs() };
+    let variance = (p.mean*p.mean + p.std_dev*p.std_dev - folded*folded).max(0.);
+    ((p.mean + p.skew*folded)*p.coefficient + p.offset,
+     (p.std_dev.powi(2) + p.skew.powi(2)*variance).sqrt()*p.coefficient.abs())
+}
+
 pub struct PlayerFactory<R: PlayerRepository> {
     service: PlayerService<R>,
     rng: Box<dyn RandomProvider>,
@@ -63,16 +76,7 @@ impl<R: PlayerRepository> PlayerFactory<R> {
             Command => self.pitcher_info_probs.control,
             Stamina => self.pitcher_info_probs.stamina,
         };
-        // Match normal_random's independent folded normal skew term.
-        let k = std::f64::consts::FRAC_2_PI;
-        let folded = if p.std_dev > 0. {
-            let z = p.mean.abs() / p.std_dev;
-            // Player scales are centered or far from zero.
-            if z > 6. { p.mean.abs() } else { p.std_dev * k.sqrt() }
-        } else { p.mean.abs() };
-        let variance = (p.mean*p.mean + p.std_dev*p.std_dev - folded*folded).max(0.);
-        ((p.mean + p.skew*folded)*p.coefficient + p.offset,
-         (p.std_dev.powi(2) + p.skew.powi(2)*variance).sqrt()*p.coefficient.abs())
+        draft_distribution(p)
     }
 
     pub fn load_player_probs(&mut self) -> Result<(), AppError> {

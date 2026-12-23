@@ -55,6 +55,16 @@ pub(crate) enum Skill {
     Velocity,
     Command,
 }
+impl Skill {
+    pub fn direction(self) -> f64 {
+        if matches!(self, Skill::Reaction) {
+            -1.
+        } else {
+            1.
+        }
+    }
+}
+
 impl Career {
     pub fn new(origin: Origin, age: f64, mut draw: impl FnMut() -> f64) -> Self {
         let years = match origin {
@@ -80,6 +90,22 @@ impl Career {
             curves: None,
         }
     }
+    pub fn apply_traits(&mut self, traits: aptitude::Traits) {
+        self.durability *= 0.9 + 0.2 * traits.resilience;
+        self.individualize(traits, false);
+    }
+
+    pub fn draft_ceiling(
+        &self,
+        traits: aptitude::Traits,
+        s: Skill,
+        raw: f64,
+        scale: (f64, f64),
+    ) -> f64 {
+        let talent = traits.blend(s, raw, scale.0, scale.1);
+        talent - s.direction() * self.draft_center_shift(s)
+    }
+
     pub fn advance(&mut self, l: Load, pitcher: bool) {
         self.advance_skills(l);
         let exposure = if pitcher {

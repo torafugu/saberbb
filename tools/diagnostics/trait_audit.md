@@ -3,9 +3,10 @@
 Python 3.10 以上、環境変数 `SABERBB_DB` を使用。データベースは読み取り専用で開く。最初の年度更新を済ませてから実行する。診断ファイルにはゲーム中に隠している実数が含まれる。
 
 ```sh
-python3 tools/diagnostics/trait_audit.py > trait_audit.json
-python3 tools/diagnostics/trait_audit.py --csv > player_growth.csv
+python3 tools/diagnostics/trait_audit.py --output trait_audit.json --csv-output player_growth.csv
 ```
+
+JSONはUTF-8、CSVはExcel向けのUTF-8 BOM付きで直接書き出す。片方のみの指定も可能。従来の標準出力と `--csv` も使用できる。試合を進めずに仮想選手を分析する場合は [キャリア診断](career_audit.md) を参照。
 
 年度指定の例は `--start 2026 --end 2031`。指定しなければ最初と最後の能力履歴を使う。年度更新時に翌年の能力が記録されるため、比較可能な年度は成績の年度と異なることがある。両端の年度に同じ選手の同じ能力が存在する場合のみ採用。守備は複数ポジションの平均、投球は本職投手、打撃は野手を対象とする。
 
