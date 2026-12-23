@@ -59,3 +59,34 @@ class TalentAuditTests(unittest.TestCase):
         self.db.execute("DELETE FROM player_ability_history")
         with self.assertRaisesRegex(ValueError, "snapshots"):
             collect(self.db)
+
+    def test_age_learning_and_pool(self):
+        from trait_audit import adjusted, draft_pairs
+        c = self.db
+        self.assertIsNone(draft_pairs(c))
+        c.executescript("""
+        ALTER TABLE player_development ADD COLUMN season;
+        UPDATE player_development SET season=2028,profile=json_set(profile,'$.age',20.5);
+        CREATE TABLE player_learning_history(player_id,season,gaps);
+        INSERT INTO player_learning_history VALUES(1,2026,'[0.1,0,0,0,0,0,0,1,0]'),
+            (1,2028,'[0.09,0,0,0,0,0,0,0.9,0]');
+        CREATE TABLE founding_ability_sample(selected,ratings);
+        INSERT INTO founding_ability_sample VALUES(1,'{"speed":1,"velocity":3}'),
+          (1,'{"speed":2,"velocity":4}'),(0,'{"speed":3,"velocity":1}');
+        """)
+        rows = collect(c)
+        result = summarize(rows)
+        p = next(r for r in rows if r['id'] == 1 and r['skill'] == 'velocity')
+        self.assertAlmostEqual(p['physical_growth'], .36)
+        self.assertAlmostEqual(p['learned_growth'], .36)
+        self.assertAlmostEqual(p['learning_fraction'], .1)
+        self.assertAlmostEqual(p['attainment'], .5)
+        self.assertAlmostEqual(p['peak_age'], 20.5)
+        self.assertEqual(result['skills']['velocity']['boundary_peaks'], 4)
+        self.assertEqual(adjusted([1, 2, 3], [3, 2, 4], [1, 1, 2]), dict(n=2, r=-1.))
+        pair = draft_pairs(c)[0]
+        self.assertEqual(pair['selected'], dict(n=2, r=1.))
+        self.assertLess(pair['pool']['r'], 0)
+        c.execute("UPDATE player_development SET profile=json_set(profile,'$.body',1)")
+        with self.assertRaisesRegex(ValueError, "Omit"):
+            collect(c, founding=True)

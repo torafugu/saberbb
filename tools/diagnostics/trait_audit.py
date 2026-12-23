@@ -2,6 +2,7 @@
 import argparse
 import csv
 import json
+import math
 import sqlite3
 import statistics as stats
 import sys
@@ -57,6 +58,64 @@ def snapshots(db):
     return result
 
 
+def exists(db, table):
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                           (table,)).fetchone())
+
+
+def draft_pairs(db):
+    if not exists(db, "founding_ability_sample"):
+        return None
+    pool = [(chosen, json.loads(raw)) for chosen, raw in db.execute(
+        "SELECT selected, ratings FROM founding_ability_sample")]
+    result = []
+    for x, y in combinations(sorted(SKILLS), 2):
+        row = dict(x=x, y=y)
+        for name, selected in (("pool", False), ("selected", True)):
+            pairs = [(p[x], p[y]) for chosen, p in pool
+                     if (chosen or not selected) and x in p and y in p]
+            if pairs:
+                r = corr(*zip(*pairs))
+                row[name] = dict(n=len(pairs), r=-r if r is not None and "reaction" in (x, y) else r)
+        if "pool" in row:
+            result.append(row)
+    return result or None
+
+
+def adjusted(xs, ys, groups):
+    buckets = defaultdict(list)
+    for x, y, group in zip(xs, ys, groups):
+        if group is not None:
+            buckets[group].append((x, y))
+    a, b = [], []
+    for pairs in buckets.values():
+        if len(pairs) < 2:
+            continue
+        mx, my = map(stats.mean, zip(*pairs))
+        for x, y in pairs:
+            a.append(x-mx)
+            b.append(y-my)
+    return dict(n=len(a), r=corr(a, b))
+
+
+def matched(data):
+    # Largest contrast among adjacent initial ratings within one origin.
+    by_origin = defaultdict(list)
+    for row in data:
+        by_origin[row["origin"]].append(row)
+    limit = stats.pstdev(r["initial"] for r in data) * .05
+    pairs = []
+    for group in by_origin.values():
+        group.sort(key=lambda r: r["initial"])
+        for a, b in zip(group, group[1:]):
+            if b["initial"]-a["initial"] <= limit:
+                pairs.append((a, b))
+    if not pairs:
+        return None
+    return [{k: r[k] for k in ("id", "origin", "initial", "growth", "final")}
+            for r in max(pairs, key=lambda pair: abs(pair[0]["growth"]-pair[1]["growth"]))]
+
+
 def collect(db, start=None, end=None, founding=False):
     if "natural_traits" not in {r[1] for r in db.execute("PRAGMA table_info(player_info)")}:
         raise ValueError("PR #525 natural_traits missing. Advance the season after upgrading.")
@@ -67,16 +126,27 @@ def collect(db, start=None, end=None, founding=False):
     end = max(history) if end is None else end
     if start not in history or end not in history or start >= end:
         raise ValueError(f"Select two increasing snapshot years from {sorted(history)}")
-    people = db.execute("""
+    gaps = {}
+    if exists(db, "player_learning_history"):
+        gaps = {(pid, year): json.loads(raw) for pid, year, raw in db.execute(
+            "SELECT player_id,season,gaps FROM player_learning_history WHERE season IN (?,?)",
+            (start, end))}
+    profile_year = "d.season" if "season" in {r[1] for r in db.execute(
+        "PRAGMA table_info(player_development)")} else "NULL"
+    people = db.execute(f"""
         SELECT p.id,p.last_name,p.first_name,p.natural_traits,d.origin,d.draft_pick,d.profile,
-               s.position FROM player_info p JOIN player_development d ON d.player_id=p.id
+               s.position,{profile_year} FROM player_info p JOIN player_development d ON d.player_id=p.id
         JOIN defense_skills s ON s.player_id=p.id ORDER BY p.id""")
     records = []
-    for pid, last, first, raw, origin, pick, profile, pos in people:
+    for pid, last, first, raw, origin, pick, profile, pos, year in people:
         if raw is None or (founding and pick is None):
             continue
         traits = json.loads(raw)
-        curves = json.loads(profile).get("curves")
+        profile = json.loads(profile)
+        if founding and profile.get("body"):
+            raise ValueError("New draft model detected. Omit --founding-525.")
+        curves = profile.get("curves")
+        age = profile["age"] + start - year if year and "age" in profile else None
         for i, (key, (column, span, weights)) in enumerate(SKILLS.items()):
             if (pid, key) not in history[start] or (pid, key) not in history[end]:
                 continue
@@ -93,6 +163,17 @@ def collect(db, start=None, end=None, founding=False):
                        growth=(b-a)*unit*sign, ceiling=cap*unit, headroom=(cap-a)*unit*sign,
                        latest_rate=curves[i]["rate"] if curves else None,
                        latest_mastery=curves[i]["mastery"] if curves else None)
+            observed = [(y, sign*values[pid, key][0]) for y, values in history.items()
+                        if start <= y <= end and (pid, key) in values]
+            peak = max(sorted(observed), key=lambda entry: entry[1])[0]
+            row.update(start_age=age, peak_age=age+peak-start if age is not None else None,
+                       peak_at_boundary=peak in (start, end), learned_growth=None,
+                       physical_growth=None, learning_fraction=None)
+            if (pid, start) in gaps and (pid, end) in gaps:
+                room = gaps[pid, start][i]
+                learned = room - gaps[pid, end][i]
+                row.update(learned_growth=learned*unit, physical_growth=row["growth"]-learned*unit,
+                           learning_fraction=learned/room if room > 1e-8 else None)
             row.update({k: v for k, v in traits.items() if k != "seed"})
             if founding:
                 bonus = span * (sum(traits[k]*w for k, w in weights.items()) - .5)
@@ -118,7 +199,29 @@ def summarize(rows, founding=False):
         by_origin = defaultdict(list)
         for r in data:
             by_origin[r["origin"]].append(r["growth"])
+        minimum = max(1e-8, .05*stats.pstdev(initial))
+        for r in data:
+            r["attainment"] = r["growth"]/r["headroom"] if r["headroom"] >= minimum else None
+        def related(field, other):
+            pairs = [(r[field], r[other]) for r in data if r[field] is not None and r[other] is not None]
+            return corr(*zip(*pairs)) if pairs else None
+
+        def distribution(field):
+            xs = [r[field] for r in data if r[field] is not None]
+            return spread(xs) if xs else None
+
         report["skills"][key] = dict(
+            matched_example=matched(data), observed_peak_age=distribution("peak_age"),
+            boundary_peaks=sum(r["peak_at_boundary"] for r in data),
+            attainment=distribution("attainment"), minimum_headroom=minimum,
+            learned_growth=distribution("learned_growth"), physical_growth=distribution("physical_growth"),
+            learning_fraction=distribution("learning_fraction"),
+            r_learning_attainment=related("learning", "attainment"),
+            r_learning_fraction=related("learning", "learning_fraction"),
+            r_learning_rate=related("learning", "latest_rate"),
+            r_trait_rate={t: related(t, "latest_rate") for t in SKILLS[key][2]},
+            r_trait_ceiling={t: corr([r[t] for r in data], [orient*r["ceiling"] for r in data])
+                             for t in SKILLS[key][2]},
             growth=spread(growth), initial_headroom=spread(headroom),
             growth_by_origin={k: spread(v) for k, v in by_origin.items()},
             r_headroom_growth=corr(headroom, growth),
@@ -136,6 +239,12 @@ def summarize(rows, founding=False):
         pair = dict(x=x, y=y, n=len(ids))
         for field in ["initial", "final", "growth"] + (["without_bonus"] if founding else []):
             pair["r_"+field] = corr(values(x, field), values(y, field))
+        group = [skills[x][pid] for pid in ids]
+        for field, labels in (
+                ("origin", [r["origin"] for r in group]),
+                ("origin_age", [(r["origin"], math.floor(r["start_age"]))
+                                if r["start_age"] is not None else None for r in group])):
+            pair["growth_within_"+field] = adjusted(values(x, "growth"), values(y, "growth"), labels)
         report["pairs"].append(pair)
     return report
 
@@ -145,19 +254,22 @@ def main():
     parser.add_argument("--start", type=int)
     parser.add_argument("--end", type=int)
     parser.add_argument("--founding-525", action="store_true",
-                        help="Only for leagues created by the PR #525 founding draft or later")
+                        help="Only for leagues created by the original PR #525 additive draft model")
     parser.add_argument("--csv", action="store_true", help="Print individual rows instead of JSON")
     args = parser.parse_args()
     try:
         with sqlite3.connect(db_from_env().resolve().as_uri()+"?mode=ro", uri=True) as db:
             db.execute("BEGIN")
             rows = collect(db, args.start, args.end, args.founding_525)
+            report = summarize(rows, args.founding_525)
+            if not args.csv:
+                report["draft_pairs"] = draft_pairs(db)
         if args.csv:
             writer = csv.DictWriter(sys.stdout, fieldnames=list(rows[0]), lineterminator="\n")
             writer.writeheader()
             writer.writerows(rows)
         else:
-            print(json.dumps(summarize(rows, args.founding_525), indent=2, allow_nan=False))
+            print(json.dumps(report, indent=2, allow_nan=False))
     except (ValueError, sqlite3.Error, KeyError) as err:
         parser.exit(1, f"{err}\n")
 

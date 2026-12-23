@@ -192,6 +192,7 @@ pub(super) fn injury_text(severity: InjurySeverity) -> String {
 #[derive(Clone, Copy, PartialEq)]
 enum DetailTab {
     Abilities,
+    Growth,
     Season,
     Career,
 }
@@ -211,13 +212,14 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
     ];
     let mode = use_context::<super::app::GameMode>();
     let controller = use_context::<super::management::Controller>();
-    let managed = (mode.team)() == Some(team);
+    let observer = (mode.team)();
+    let managed = observer == Some(team);
     let mut saving = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let mut revision = use_signal(|| 0u32);
     let disabled = saving() || (mode.saving)() || controller.state.read().busy;
     let limit = crate::domain::registration::LIMIT;
-    let roster = use_resource(use_reactive((&team, &refresh, &revision()), |(team, _, _)| async move {
+    let roster = use_resource(use_reactive((&team, &refresh, &revision(), &observer), |(team, _, _, _)| async move {
         blocking(move || {
             let players = viewing::players(team)?;
             let board = viewing::registration(team, &players)?;
@@ -238,6 +240,7 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
     };
     if let Some(id) = selected()
         && let Some(Ok((players, _, status, _))) = roster.read().as_ref()
+        && status.staff.is_some() == observer.is_some()
         && let Some(player) = players.iter().find(|p| p.info.id == id)
     {
         return player_view(player, status, refresh, detail, Some(selected));
@@ -374,6 +377,7 @@ fn player_view(
             }
             for (destination, key, label) in [
                 (DetailTab::Abilities, "abilities", "選手の能力"),
+                (DetailTab::Growth, "growth", "成長記録"),
                 (DetailTab::Season, "season", "今シーズンの成績"),
                 (DetailTab::Career, "career", "通算成績"),
             ] {
@@ -387,7 +391,13 @@ fn player_view(
             }
         }
         {player_detail(player, status, detail() == DetailTab::Abilities)}
-        if detail() == DetailTab::Season {
+        if detail() == DetailTab::Growth {
+            p { class: "muted", {bilingual(
+                "括弧内は前年からの変化です。↑ 向上 · ↓ 低下 · → 表示上の変化なし。反応時間は短縮が向上です。年度更新後に新しい列が追加されます。".into(),
+                "Parentheses show annual changes. ↑ Better · ↓ Worse · → No visible change. Faster reactions count as improvement. A column is added at each rollover.".into()
+            )} }
+            {abilities::annual(player, status)}
+        } else if detail() == DetailTab::Season {
             season::Season {
                 key: "{id}-{status.season}-{refresh}",
                 id, year: status.season, pitcher: player.defense_skills.position == Position::P,
@@ -421,7 +431,7 @@ fn player_detail(p: &Player, status: &viewing::RosterStatus, show_abilities: boo
             }
         }
         if show_abilities {
-            for (index, table) in abilities::assessed_tables(p, &status.grades, status.staff.as_ref()).into_iter().enumerate() {
+            for (index, table) in abilities::initial_tables(p, status).into_iter().chain(abilities::assessed_tables(p, &status.grades, status.staff.as_ref())).enumerate() {
                 DataTable {
                     key: "player-{p.info.id}-{index}",
                     show_heading: table.title != "守備能力",

@@ -396,3 +396,14 @@ td .table-cell-action { border: 0; background: transparent; }
 .career-table tbody td:first-child { text-align: center; }
 .career-table tbody td:nth-child(2) { min-width: 8em; text-align: left; color: #225696; }
 .career-table tfoot :is(th,td) { position: sticky; top: auto; bottom: 0; }
+
+.growth-record table { font-variant-numeric: tabular-nums; }
+.growth-record td:first-child, .growth-record th:first-child {
+  position: sticky; left: 0; text-align: left; z-index: 1;
+  box-shadow: 1px 0 #d9e2df;
+}
+.growth-record td:first-child { background: white; }
+.growth-record th:first-child { z-index: 2; background: #edf4f1; color: #17242c; }
+.growth-record td span { display: block; font-size: .9em; }
+.growth-record .gain { color: #09644e; }
+.growth-record .loss { color: #ae3629; }

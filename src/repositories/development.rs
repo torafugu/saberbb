@@ -23,7 +23,9 @@ pub(crate) fn clear(c: &Connection) -> Result<()> {
         "pitch_development_history",
         "pitch_development",
         "player_ability_history",
+        "player_learning_history",
         "player_development",
+        "founding_ability_sample",
     ] {
         if c.table_exists(None, t)? {
             c.execute(&format!("DELETE FROM {t}"), [])?;
@@ -154,7 +156,16 @@ pub(crate) fn advance(c: &Connection, year: u16) -> Result<()> {
         }
     }
     pitches::advance(c, year, &profiles)?;
-    for (id, (_, after)) in profiles {
+    let mut learning = c.prepare(
+        "INSERT OR REPLACE INTO player_learning_history(player_id,season,gaps) VALUES(?,?,?)",
+    )?;
+    for (id, (before, after)) in profiles {
+        for (season, profile) in [(year, before), (year + 1, after)] {
+            if let Some(curves) = profile.curves {
+                let gaps = curves.map(|c| c.span * (1. - c.mastery));
+                learning.execute(params![id, season, serde_json::to_string(&gaps)?])?;
+            }
+        }
         save(c, id, year + 1, after, None)?;
     }
     Ok(())
@@ -212,6 +223,9 @@ pub(crate) fn reset_games(c: &Connection, year: i32) -> Result<()> {
     if c.table_exists(None, "pitch_development_history")? {
         c.execute("DELETE FROM pitch_development_history", [])?;
     }
+    if c.table_exists(None, "player_learning_history")? {
+        c.execute("DELETE FROM player_learning_history", [])?;
+    }
     if c.table_exists(None, "player_ability_history")? {
         c.execute("DELETE FROM player_ability_history", [])?;
     }
@@ -264,5 +278,20 @@ pub(crate) fn save_traits(c: &Connection, id: i64, t: Traits) -> rusqlite::Resul
         "UPDATE player_info SET natural_traits=? WHERE id=?",
         params![json, id],
     )?;
+    Ok(())
+}
+
+/// Anonymous candidate ratings for comparing the entire pool with selected players.
+pub(crate) fn save_draft_sample(
+    c: &Connection,
+    year: u16,
+    samples: &[(bool, String)],
+) -> Result<()> {
+    c.execute_batch("DELETE FROM founding_ability_sample")?;
+    let mut insert =
+        c.prepare("INSERT INTO founding_ability_sample(season,selected,ratings) VALUES(?,?,?)")?;
+    for (selected, values) in samples {
+        insert.execute(params![year, selected, values])?;
+    }
     Ok(())
 }

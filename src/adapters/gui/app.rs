@@ -58,6 +58,8 @@ pub fn App() -> Element {
     });
     use_context_provider(|| GameMode { team, saving, error, writer });
     let mut refresh = use_signal(|| 0u32);
+    #[cfg(any(feature = "desktop", feature = "gui-tests"))]
+    super::teams::window::refresh_on_change(team, refresh);
     super::management::provide_controller(refresh);
     let catalog = use_resource(move || {
         refresh();

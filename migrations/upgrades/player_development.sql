@@ -13,3 +13,16 @@ CREATE TABLE IF NOT EXISTS player_ability_history (
  potential REAL NOT NULL,
  PRIMARY KEY(player_id,season,attribute)
 );
+
+CREATE TABLE IF NOT EXISTS founding_ability_sample (
+ season INTEGER NOT NULL,
+ selected INTEGER NOT NULL,
+ ratings TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS player_learning_history (
+ player_id INTEGER NOT NULL REFERENCES player_info(id) ON DELETE CASCADE,
+ season INTEGER NOT NULL,
+ gaps TEXT NOT NULL,
+ PRIMARY KEY(player_id, season)
+);
