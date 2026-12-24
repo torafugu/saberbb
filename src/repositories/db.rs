@@ -353,6 +353,7 @@ fn setup_database(conn: &mut Connection, migrations_dir: &Path) -> Result<()> {
     if super::fielding_scoring::has_column(&tx, "stadium", "home_team_id")? {
         super::home_stadiums::assign(&tx)?;
     }
+    super::development::clear(&tx)?;
     super::pitcher_workload::clear(&tx)?;
     super::position_player_workload::clear(&tx)?;
     super::player_injuries::clear(&tx)?;

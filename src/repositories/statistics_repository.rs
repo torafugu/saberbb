@@ -59,7 +59,23 @@ impl SqlStatRepository {
     }
 }
 
+// Only statistics use the last club of a departed player. Roster queries must
+// continue to use player_info.team_id, which is NULL after separation.
+pub(super) fn historical_players(conn: &rusqlite::Connection) -> rusqlite::Result<&'static str> {
+    Ok(if conn.table_exists(None, "season_turnover")? {
+        "(SELECT p.id,p.first_name,p.last_name,COALESCE(p.team_id,x.team_id) AS team_id
+          FROM player_info p LEFT JOIN season_turnover x ON x.outgoing=p.id)"
+    } else {
+        "player_info"
+    })
+}
+
 impl SqlStatRepository {
+    fn historical_players(&self) -> Result<&'static str, AppError> {
+        let conn = self.db_client.get_conn()?;
+        Ok(historical_players(&conn)?)
+    }
+
     fn cached_standings(&self, season: Option<u16>) -> Result<Vec<Standing>, AppError> {
         // Read the small per-game cache for a season, never the pitch/event logs.
         let totals = if season.is_some() {
@@ -95,8 +111,8 @@ impl SqlStatRepository {
         crate::repositories::stat_cache::ensure_ready(&self.db_client).map_err(AppError::Internal)?;
         self.db_client.query_rows(
             &format!("SELECT {BATTING_COLUMNS}
-              FROM batting_stat_totals s JOIN player_info pi ON pi.id=s.player_id
-              WHERE ?1 IS NULL OR pi.team_id=?1 ORDER BY s.player_id"),
+              FROM batting_stat_totals s JOIN {players} pi ON pi.id=s.player_id
+              WHERE ?1 IS NULL OR pi.team_id=?1 ORDER BY s.player_id", players = self.historical_players()?),
             params![team],
         )
     }
@@ -105,8 +121,8 @@ impl SqlStatRepository {
         crate::repositories::stat_cache::ensure_ready(&self.db_client).map_err(AppError::Internal)?;
         self.db_client.query_rows(
             &format!("SELECT {PITCHING_COLUMNS}
-              FROM pitching_stat_totals s JOIN player_info pi ON pi.id=s.player_id
-              WHERE ?1 IS NULL OR pi.team_id=?1 ORDER BY s.player_id"),
+              FROM pitching_stat_totals s JOIN {players} pi ON pi.id=s.player_id
+              WHERE ?1 IS NULL OR pi.team_id=?1 ORDER BY s.player_id", players = self.historical_players()?),
             params![team],
         )
     }
@@ -121,6 +137,7 @@ impl SqlStatRepository {
         crate::repositories::stat_cache::ensure_ready(&self.db_client).map_err(AppError::Internal)?;
         self.db_client.query_rows(
             &season_stats_query(
+                self.historical_players()?,
                 "game_batting_stat_cache",
                 super::batting_stat_cache::COUNTS,
                 BATTING_COLUMNS,
@@ -138,6 +155,7 @@ impl SqlStatRepository {
         crate::repositories::stat_cache::ensure_ready(&self.db_client).map_err(AppError::Internal)?;
         self.db_client.query_rows(
             &season_stats_query(
+                self.historical_players()?,
                 "game_pitching_stat_cache",
                 super::pitching_stat_cache::COUNTS,
                 PITCHING_COLUMNS,
@@ -155,6 +173,7 @@ impl SqlStatRepository {
         crate::repositories::stat_cache::ensure_ready(&self.db_client).map_err(AppError::Internal)?;
         self.db_client.query_rows(
             &season_stats_query(
+                self.historical_players()?,
                 "game_batting_stat_cache",
                 super::batting_stat_cache::COUNTS,
                 BATTING_COLUMNS,
@@ -173,6 +192,7 @@ impl SqlStatRepository {
         crate::repositories::stat_cache::ensure_ready(&self.db_client).map_err(AppError::Internal)?;
         self.db_client.query_rows(
             &season_stats_query(
+                self.historical_players()?,
                 "game_pitching_stat_cache",
                 super::pitching_stat_cache::COUNTS,
                 PITCHING_COLUMNS,
@@ -190,6 +210,7 @@ enum SeasonScope {
 }
 
 fn season_stats_query(
+    players: &str,
     cache: &str,
     counts: &str,
     columns: &str,
@@ -235,7 +256,7 @@ fn season_stats_query(
             GROUP BY c.player_id
         )
         SELECT {columns} FROM season_totals s
-        JOIN player_info pi ON pi.id=s.player_id{join}
+        JOIN {players} pi ON pi.id=s.player_id{join}
         WHERE {filter}{qualification} ORDER BY s.player_id"
     )
 }
@@ -345,7 +366,7 @@ mod tests {
 
             CREATE TABLE player_info (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                team_id INTEGER NOT NULL,
+                team_id INTEGER,
                 first_name TEXT NOT NULL,
                 last_name TEXT NOT NULL,
                 age INTEGER NOT NULL,
@@ -648,6 +669,11 @@ mod tests {
             .unwrap();
         }
 
+        conn.execute_batch(
+            "CREATE TABLE season_turnover(outgoing INTEGER PRIMARY KEY,team_id INTEGER);
+             INSERT INTO season_turnover VALUES(10,1);
+             UPDATE player_info SET team_id=NULL WHERE id=10;"
+        ).unwrap();
         let batting = repo.load_qualified_batting_stats(2026, None).unwrap();
         let batters: Vec<_> = batting.iter().map(|s| (s.batter.info.id, s.pa, s.ab)).collect();
         assert_eq!(batters, [(10, 16, 14), (30, 12, 11)]);

@@ -20,12 +20,14 @@ pub(crate) struct Notice {
 }
 
 pub(crate) fn list(conn: &Connection) -> rusqlite::Result<Vec<Notice>> {
-    if !conn.table_exists(None, "registration_history")? {
+    let has_moves = conn.table_exists(None, "registration_history")?;
+    let has_turnover = conn.table_exists(None, "season_turnover")?;
+    if !has_moves && !has_turnover {
         return Ok(Vec::new());
     }
     // Use the injury known on the announcement date, even after recovery.
     let mut injuries = std::collections::HashMap::<i64, PlayerInjury>::new();
-    if conn.table_exists(None, "game_player_injury")? {
+    if has_moves && conn.table_exists(None, "game_player_injury")? {
         let mut stmt = conn.prepare(
             "SELECT i.player_id,i.region,i.severity,i.injured_on,i.eligible_on,h.id
              FROM registration_history h JOIN game_player_injury i ON i.player_id=h.player_id
@@ -46,16 +48,29 @@ pub(crate) fn list(conn: &Connection) -> rusqlite::Result<Vec<Notice>> {
             }
         }
     }
-    conn.prepare(
-        "SELECT h.id, h.moved_on, COALESCE(t.name, '#' || h.team_id),
+    // Keep offseason events out of the first-team promotion and demotion history.
+    let mut sources = Vec::new();
+    if has_moves {
+        sources.push("SELECT id,moved_on,team_id,player_id,active,eligible_on,reason FROM registration_history");
+    }
+    if has_turnover {
+        sources.push("SELECT -2*outgoing, printf('%04d-12-31',season),team_id,outgoing,0,NULL,reason
+                      FROM season_turnover WHERE reason!='retirement'
+                      UNION ALL SELECT -2*outgoing-1,printf('%04d-12-31',season),team_id,incoming,1,NULL,'rookie'
+                      FROM season_turnover");
+    }
+    let events = sources.join(" UNION ALL ");
+    conn.prepare(&format!(
+        "WITH events(id,moved_on,team_id,player_id,active,eligible_on,reason) AS ({events})
+         SELECT h.id, h.moved_on, COALESCE(t.name, '#' || h.team_id),
                 COALESCE(p.first_name,''), COALESCE(p.last_name,'#' || h.player_id),
                 d.position, h.active, h.eligible_on, h.reason, h.team_id, h.player_id
-         FROM registration_history h
+         FROM events h
          LEFT JOIN team t ON t.id=h.team_id
          LEFT JOIN player_info p ON p.id=h.player_id
          LEFT JOIN defense_skills d ON d.player_id=h.player_id
          ORDER BY h.moved_on DESC, h.team_id, h.id DESC",
-    )?
+    ))?
     .query_map([], |r| {
         Ok(Notice {
             id: r.get(0)?,

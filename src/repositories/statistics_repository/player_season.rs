@@ -60,6 +60,7 @@ impl SqlStatRepository {
     ) -> Result<Option<(BattingStats, BatterBreakdown)>> {
         stat_cache::ensure_ready(&self.db_client)?;
         let sql = season_stats_query(
+            "player_info",
             "game_batting_stat_cache",
             batting_stat_cache::COUNTS,
             BATTING_COLUMNS,
@@ -79,6 +80,7 @@ impl SqlStatRepository {
     ) -> Result<Option<(PitchingStats, Breakdown)>> {
         stat_cache::ensure_ready(&self.db_client)?;
         let sql = season_stats_query(
+            "player_info",
             "game_pitching_stat_cache",
             pitching_stat_cache::COUNTS,
             PITCHING_COLUMNS,

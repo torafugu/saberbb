@@ -32,6 +32,7 @@ pub(super) fn refresh(conn: &Connection, affected: Option<&[i64]>) -> Result<()>
     let Some((join, roster)) = roster_sql(conn)? else {
         return Ok(());
     };
+    let players = super::super::statistics_repository::historical_players(conn)?;
     let filter = match affected {
         Some([]) => return Ok(()),
         Some(ids) => format!(
@@ -54,7 +55,7 @@ pub(super) fn refresh(conn: &Connection, affected: Option<&[i64]>) -> Result<()>
                 {team},
                 MIN(g.actual_date),{sums}
              FROM game_{kind}_stat_cache c JOIN game g ON g.id=c.game_id
-             LEFT JOIN player_info p ON p.id=c.player_id {join}
+             LEFT JOIN {players} p ON p.id=c.player_id {join}
              WHERE c.{filter} AND g.game_type='Regular' AND g.actual_date!='1900-01-01'
              GROUP BY 1,2,3 HAVING SUM(c.games)>0;
              INSERT OR IGNORE INTO season_team_names(season,team_id,name)
