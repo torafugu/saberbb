@@ -154,6 +154,17 @@ def audit(db, limit=10, start=None, end=None, include_partial=False):
     if not db.execute("SELECT 1 FROM stat_cache_state WHERE id=1 AND ready=1").fetchone():
         raise ValueError("成績キャッシュが未作成です。SaberBBで成績画面を開いてください。")
     rows = [season(db, *args) for args in (eligible[-limit:] if limit else eligible)]
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='season_turnover_review'").fetchone():
+        reviewed = {y for y, in db.execute("SELECT season FROM season_turnover_review")}
+        for row in rows:
+            if row["year"] not in reviewed:
+                continue
+            events = db.execute("""
+                SELECT t.reason,d.origin FROM season_turnover t
+                JOIN player_development d ON d.player_id=t.incoming
+                WHERE t.season=?""", (row["year"],)).fetchall()
+            row["turnover"] = dict(total=len(events), exits=Counter(reason for reason, _ in events),
+                                   entrants=Counter(origin for _, origin in events))
     complete = [r for r in rows if not r["pending"]]
     trend = None
     if len(complete) >= 2:
@@ -245,6 +256,18 @@ tbody tr:hover{background:#e2f3f1}small{display:block;color:#496472}i{display:bl
          fmt(max(r["games_behind_by_league"].values(), default=None), ".1f")]
         for year, r in zip(years, rows)]))
     out.append("<p>自責点の未分類がある年は防御率を省略。最大ゲーム差は現在のリーグ区分で各リーグの勝敗差の幅を2で割り、最大値を表示。</p>")
+    if any("turnover" in r for r in rows):
+        body = []
+        for year, r in zip(years, rows):
+            t = r.get("turnover")
+            if t is None:
+                body.append([year] + ["—"] * 7)
+                continue
+            body.append([year, t["total"],
+                         *[t["exits"].get(k, 0) for k in ("voluntary", "retirement", "release")],
+                         *[t["entrants"].get(k, 0) for k in ("HighSchool", "University", "Corporate")]])
+        out.append("<h2>シーズン終了後の入退団</h2>翌年度への更新時に集計。— は未更新または記録なし。")
+        out.append(table(["年度", "補充数", "現役引退", "負傷引退", "戦力外", "高卒", "大卒", "社会人"], body))
     out.append("""<h2>主力の年齢分布</h2>4月1日現在。球団平均試合数の2倍以上の打席、10%以上の先発登板、
 20%以上の救援登板を基準とし、投手は先発を優先。各セルは人数・人数比と担当量の割合（緑の棒）。
 担当量の分母はその役割の主力全員の打席または投球アウト。カバー率は全打者・全投手に占める担当量。

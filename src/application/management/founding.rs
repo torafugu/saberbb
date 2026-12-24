@@ -42,92 +42,17 @@ pub fn founding_draft(players: u16, mut progress: impl FnMut(u16)) -> Result<Gen
     let orders = draft_orders(n, total / n, |order| order.shuffle(&mut rand::rng()));
     for (round, order) in orders.iter().enumerate() {
         let pos = position(round);
-        let kind = match pos {
-            Position::P => FielderType::Pitcher,
-            Position::C => FielderType::Catcher,
-            p if p.is_middle_infielder() => FielderType::MiddleInfielder,
-            p if p.is_corner_infielder() => FielderType::CornerInfielder,
-            _ => FielderType::Outfielder,
-        };
         let mut pool = Vec::new();
         for _ in 0..n + n.div_ceil(4) {
-            let mut player = factory.generate_at(
-                kind,
+            pool.push(candidate(
+                &mut factory,
                 pos,
-                crate::domain::shared::player::FullName {
-                    first: first[rng.gen_range(0, first.len() - 1)].clone(),
-                    last: last[rng.gen_range(0, last.len() - 1)].clone(),
-                },
-            )?;
-            let (origin, age) = match rng.gen_range(0, 2) {
-                0 => (Origin::HighSchool, 18),
-                1 => (Origin::University, 22),
-                _ => (Origin::Corporate, rng.gen_range(23, 28) as u8),
-            };
-            let bio = PlayerBio::generate(age, date, &mut rng);
-            let mut career = Career::new(
-                origin,
-                (date - bio.birth_date).num_days() as f64 / 365.2425,
-                || rng.range_f64(0., 1.),
-            );
-            let traits = crate::domain::development::aptitude::Traits::new(rand::random());
-            career.apply_traits(traits);
-            let adjust = |s, value: &mut f64, fielding| {
-                let cap = career.draft_ceiling(traits, s, *value, factory.draft_scale(s, fielding));
-                *value = cap - s.direction() * career.deficit(s);
-            };
-            player.info.bio = Some(bio);
-            player.info.uniform_number = (round + 1) as u8;
-            adjust(
-                Skill::Speed,
-                &mut player.offense_skills.running.speed,
-                false,
-            );
-            let d = &mut player.defense_skills;
-            for f in [
-                d.catcher.as_mut().map(|c| &mut c.fielder_info),
-                d.pitcher.as_mut().map(|p| &mut p.fielder_info),
-                d.middle_infielder.as_mut(),
-                d.corner_infielder.as_mut(),
-                d.outfielder.as_mut(),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                adjust(Skill::Speed, &mut f.running_speed, true);
-                adjust(Skill::Throw, &mut f.throw_speed, true);
-                adjust(Skill::Reaction, &mut f.reaction, true);
-            }
-            let score = if let Some(p) = player
-                .defense_skills
-                .pitcher
-                .as_mut()
-                .filter(|_| pos == Position::P)
-            {
-                adjust(Skill::Velocity, &mut p.velocity, false);
-                adjust(Skill::Command, &mut p.control, false);
-                adjust(Skill::Stamina, &mut p.stamina, false);
-                p.velocity - 40.5 + p.control + 0.5 * p.stamina
-            } else {
-                let b = player
-                    .offense_skills
-                    .batter
-                    .as_mut()
-                    .context("Missing batter")?;
-                adjust(Skill::Eye, &mut b.batting_eye, false);
-                adjust(Skill::BatControl, &mut b.bat_control, false);
-                adjust(Skill::Power, &mut b.swing_speed, false);
-                b.batting_eye
-                    + b.bat_control
-                    + 0.5 * b.swing_speed
-                    + player.offense_skills.running.speed
-            };
-            pool.push((
-                score + (28 - age) as f64 * 0.12 + rng.range_f64(-0.4, 0.4),
-                player,
-                career,
-                traits,
-            ));
+                (round + 1) as u8,
+                date,
+                &first,
+                &last,
+                &mut rng,
+            )?);
         }
         pool.sort_by(|a, b| b.0.total_cmp(&a.0));
         for (rank, (_, p, _, _)) in pool.iter().enumerate() {
@@ -178,4 +103,133 @@ pub fn founding_draft(players: u16, mut progress: impl FnMut(u16)) -> Result<Gen
     .generate_missing_managers(&I18nManager::global().lang_db(), &mut rng)?;
     progress(players);
     Ok(GenerationReport { players, managers })
+}
+
+use crate::domain::{development::aptitude::Traits, shared::player::Player};
+use crate::repositories::player_repository::SqlPlayerRepository;
+
+pub(super) fn candidate(
+    factory: &mut PlayerFactory<SqlPlayerRepository>,
+    pos: Position,
+    number: u8,
+    date: NaiveDate,
+    first: &[String],
+    last: &[String],
+    rng: &mut RealRng,
+) -> Result<(f64, Player, Career, Traits)> {
+    let kind = match pos {
+        Position::P => FielderType::Pitcher,
+        Position::C => FielderType::Catcher,
+        p if p.is_middle_infielder() => FielderType::MiddleInfielder,
+        p if p.is_corner_infielder() => FielderType::CornerInfielder,
+        _ => FielderType::Outfielder,
+    };
+    let mut player = factory.generate_at(
+        kind,
+        pos,
+        crate::domain::shared::player::FullName {
+            first: first[rng.gen_range(0, first.len() - 1)].clone(),
+            last: last[rng.gen_range(0, last.len() - 1)].clone(),
+        },
+    )?;
+    let (origin, age) = match rng.gen_range(0, 2) {
+        0 => (Origin::HighSchool, 18),
+        1 => (Origin::University, 22),
+        _ => (Origin::Corporate, rng.gen_range(23, 28) as u8),
+    };
+    let bio = PlayerBio::generate(age, date, rng);
+    let mut career = Career::new(
+        origin,
+        (date - bio.birth_date).num_days() as f64 / 365.2425,
+        || rng.range_f64(0., 1.),
+    );
+    let traits = crate::domain::development::aptitude::Traits::new(rand::random());
+    career.apply_traits(traits);
+    let adjust = |s, value: &mut f64, fielding| {
+        let cap = career.draft_ceiling(traits, s, *value, factory.draft_scale(s, fielding));
+        *value = cap - s.direction() * career.deficit(s);
+    };
+    player.info.bio = Some(bio);
+    player.info.uniform_number = number;
+    adjust(
+        Skill::Speed,
+        &mut player.offense_skills.running.speed,
+        false,
+    );
+    let d = &mut player.defense_skills;
+    for f in [
+        d.catcher.as_mut().map(|c| &mut c.fielder_info),
+        d.pitcher.as_mut().map(|p| &mut p.fielder_info),
+        d.middle_infielder.as_mut(),
+        d.corner_infielder.as_mut(),
+        d.outfielder.as_mut(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        adjust(Skill::Speed, &mut f.running_speed, true);
+        adjust(Skill::Throw, &mut f.throw_speed, true);
+        adjust(Skill::Reaction, &mut f.reaction, true);
+    }
+    let score = if let Some(p) = player
+        .defense_skills
+        .pitcher
+        .as_mut()
+        .filter(|_| pos == Position::P)
+    {
+        adjust(Skill::Velocity, &mut p.velocity, false);
+        adjust(Skill::Command, &mut p.control, false);
+        adjust(Skill::Stamina, &mut p.stamina, false);
+        p.velocity - 40.5 + p.control + 0.5 * p.stamina
+    } else {
+        let b = player
+            .offense_skills
+            .batter
+            .as_mut()
+            .context("Missing batter")?;
+        adjust(Skill::Eye, &mut b.batting_eye, false);
+        adjust(Skill::BatControl, &mut b.bat_control, false);
+        adjust(Skill::Power, &mut b.swing_speed, false);
+        b.batting_eye + b.bat_control + 0.5 * b.swing_speed + player.offense_skills.running.speed
+    };
+    Ok((
+        score + (28 - age) as f64 * 0.12 + rng.range_f64(-0.4, 0.4),
+        player,
+        career,
+        traits,
+    ))
+}
+
+/// Generate before the cursor write: the factory reads probabilities via its own pool.
+pub(super) fn rollover(tx: &rusqlite::Transaction<'_>, year: u16) -> Result<()> {
+    let exits = development::turnover::review(tx, year)?;
+    if exits.is_empty() {
+        return development::advance(tx, year);
+    }
+    let (first, last) = development::names(tx, &I18nManager::global().lang_db())?;
+    let mut rng = RealRng::new();
+    let repo = app_context().player_repository.clone();
+    let mut factory = PlayerFactory::new(PlayerService { repo: repo.clone() });
+    factory.load_player_probs()?;
+    let date = NaiveDate::from_ymd_opt(i32::from(year) + 1, 4, 1).context("Invalid rookie year")?;
+    let mut arrivals = Vec::new();
+    for (outgoing, reason) in exits {
+        let (_, player, career, traits) = candidate(
+            &mut factory,
+            outgoing.position,
+            outgoing.number,
+            date,
+            &first,
+            &last,
+            &mut rng,
+        )?;
+        arrivals.push((outgoing, reason, player, career, traits));
+    }
+    development::advance(tx, year)?;
+    for (outgoing, reason, player, career, traits) in arrivals {
+        let id = repo.insert_in(tx, outgoing.team, &player, traits)?;
+        development::save(tx, id, year + 1, career, None)?;
+        development::turnover::replace(tx, year, outgoing, reason, id)?;
+    }
+    Ok(())
 }

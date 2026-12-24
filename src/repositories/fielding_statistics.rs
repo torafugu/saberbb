@@ -55,17 +55,18 @@ fn map_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FieldingStats> {
 }
 
 fn load_totals(conn: &Connection, league: u16, team: u16) -> rusqlite::Result<Vec<FieldingStats>> {
-    conn.prepare(
+    let players = super::statistics_repository::historical_players(conn)?;
+    conn.prepare(&format!(
         "SELECT s.player_id, pi.first_name, pi.last_name, t.name,
                 s.games, s.putouts, s.assists, s.errors, s.double_plays, s.passed_balls,
                 s.positions
          FROM fielding_stat_totals s
-         JOIN player_info pi ON pi.id = s.player_id
+         JOIN {players} pi ON pi.id = s.player_id
          JOIN team t ON t.id = pi.team_id
          WHERE (:league = 0 OR t.league_id = :league)
            AND (:team = 0 OR pi.team_id = :team)
          ORDER BY s.player_id",
-    )?
+    ))?
     .query_map(named_params! { ":league": league, ":team": team }, map_row)?
     .collect()
 }
@@ -82,7 +83,8 @@ fn load_per_game(
         Some(FieldingPosition::Position(position)) => (Some(position), false),
         None => (None, false),
     };
-    conn.prepare(
+    let players = super::statistics_repository::historical_players(conn)?;
+    conn.prepare(&format!(
         "WITH cache AS MATERIALIZED (
             SELECT game_id, player_id, position, putouts, assists, errors, double_plays, passed_balls
             FROM game_fielding_stat_cache
@@ -97,13 +99,13 @@ fn load_per_game(
                 COALESCE(SUM(c.passed_balls), 0),
                 COALESCE(GROUP_CONCAT(DISTINCT c.position), '') AS positions
          FROM cache c
-         JOIN player_info pi ON pi.id = c.player_id
+         JOIN {players} pi ON pi.id = c.player_id
          JOIN team t ON t.id = pi.team_id
          WHERE (:league = 0 OR t.league_id = :league)
            AND (:team = 0 OR pi.team_id = :team)
          GROUP BY pi.id
          ORDER BY pi.id",
-    )?
+    ))?
     .query_map(
         named_params! {
             ":season": season,

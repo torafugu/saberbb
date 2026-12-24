@@ -65,6 +65,8 @@ pub fn translate(source:&str,language:Language)->String {
     if language==Language::Japanese{return source.into();}
     let translated=match source {
         "一軍復帰見込み"=>"Estimated first-team return",
+        "入退団"=>"Roster turnover", "入団"=>"Arrivals", "退団"=>"Departures",
+        "新人入団"=>"Rookie signing", "戦力外"=>"Released", "現役引退"=>"Retirement",
         "負傷引退"=>"Injury retirement",
         "重症・長期離脱"=>"Severe (long-term)",
         "年度"=>"Year", "チーム名"=>"Team",

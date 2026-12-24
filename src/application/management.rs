@@ -349,12 +349,12 @@ fn prepare_next_round(conn: &mut rusqlite::Connection) -> Result<()> {
     let next = status.pending_rounds.first().context("No scheduled games remain. Create a schedule first.")?;
     if (next.season, next.round_seq) != (status.current_season, status.current_round_seq) {
         let tx = conn.transaction()?;
+        for year in status.current_season..next.season {
+            founding::rollover(&tx, year)?;
+        }
         let changed = tx.execute("UPDATE game_season SET current_season=?1,current_round_seq=?2 WHERE current_season=?3 AND current_round_seq=?4",
             rusqlite::params![next.season,next.round_seq,status.current_season,status.current_round_seq])?;
         ensure!(changed == 1, "Season cursor changed during processing");
-        for year in status.current_season..next.season {
-            crate::repositories::development::advance(&tx, year)?;
-        }
         tx.commit()?;
     }
     Ok(())

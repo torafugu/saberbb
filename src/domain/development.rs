@@ -1,6 +1,7 @@
 //! Annual progression. A player's ceiling is anchored once in native units.
 //! A deficit is the distance below that ceiling, never a multiplier on a raw rating.
 pub(crate) mod aptitude;
+pub(crate) mod turnover;
 mod body;
 pub(crate) mod wear;
 use wear::WearPolicy;

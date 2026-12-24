@@ -155,18 +155,19 @@ fn score_game(
         lines.entry(player?).or_default();
     }
 
+    let players = super::statistics_repository::historical_players(conn)?;
     // A runner can be replaced between counts. Follow the batting slot, even
     // when the next play (e.g. a homer) has no running snapshot of its own.
     let mut changes = BTreeMap::<u32, Vec<(i64, i64)>>::new();
     if super::fielding_scoring::has_column(conn, "player_game_entry", "batting_order")? {
-        let mut q = conn.prepare_cached(
+        let mut q = conn.prepare_cached(&format!(
             "SELECT n.start_count_seq, o.player_id, n.player_id
              FROM player_game_entry n JOIN player_game_entry o
                ON o.game_id=n.game_id AND o.end_count_seq=n.start_count_seq-1
                AND o.batting_order=n.batting_order
-             JOIN player_info a ON a.id=o.player_id
-             JOIN player_info b ON b.id=n.player_id AND b.team_id=a.team_id
-             WHERE n.game_id=?1 AND n.position='PR' AND n.start_count_seq>1 AND n.batting_order>0")?;
+             JOIN {players} a ON a.id=o.player_id
+             JOIN {players} b ON b.id=n.player_id AND b.team_id=a.team_id
+             WHERE n.game_id=?1 AND n.position='PR' AND n.start_count_seq>1 AND n.batting_order>0"))?;
         for row in q.query_map([game], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))? {
             let (seq, old, new) = row?;
             changes.entry(seq).or_default().push((old, new));
@@ -179,7 +180,7 @@ fn score_game(
     let mut errors = conn.prepare_cached(&format!(
         "SELECT COALESCE(f.fielder_id, (
             SELECT e.player_id FROM player_game_entry e
-            JOIN player_info p ON p.id=e.player_id
+            JOIN {players} p ON p.id=e.player_id
             WHERE e.game_id=f.game_id
               AND e.position=f.position
               AND e.start_count_seq<=f.count_seq

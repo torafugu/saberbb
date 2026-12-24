@@ -4,6 +4,9 @@ use dioxus::prelude::*;
 
 fn reason(code: &str) -> String {
     tr(match code {
+        "rookie" => "新人入団",
+        "release" => "戦力外",
+        "voluntary" => "現役引退",
         "retirement" => "負傷引退",
         "coverage" => "守備位置の補充",
         "injury" => "負傷による入れ替え",
@@ -77,7 +80,9 @@ fn entry(row: &Notice) -> Element {
     }
     let description = detail.join(" · ");
     #[cfg(any(feature = "desktop", feature = "gui-tests"))]
-    let link = if super::teams::window::available() {
+    let link = if super::teams::window::available()
+        && !matches!(row.reason.as_str(), "voluntary" | "release" | "retirement")
+    {
         let (team, id, label) = (row.team_id, row.player_id, name.clone());
         rsx! {button {class:"roster-button",onclick:move |_|super::teams::window::open(team,id,&label),"{name}"}}
     } else {
@@ -111,14 +116,23 @@ fn club_rows(rows: &[&Notice]) -> Element {
     }
 }
 
+fn offseason(row: &Notice) -> bool {
+    matches!(row.reason.as_str(), "voluntary" | "release" | "rookie")
+}
+
 fn day_table(rows: &[&Notice]) -> Element {
     let date = rows[0].date;
+    let labels = if rows.iter().all(|r| offseason(r)) {
+        ["チーム名", "入団", "退団"]
+    } else {
+        ["チーム名", "登録選手", "抹消選手"]
+    };
     rsx! {
         section {key:"{date}",
             h2 { {heading(date)} }
             div {class:"panel",
                 table {class:"notice-table",
-                    thead {tr { for label in ["チーム名","登録選手","抹消選手"] {th {{tr(label)}}} }}
+                    thead {tr { for label in labels {th {{tr(label)}}} }}
                     for team in rows.chunk_by(|a,b|a.team_id==b.team_id) { {club_rows(team)} }
                 }
             }
@@ -148,7 +162,12 @@ pub(super) fn Notices() -> Element {
         .iter()
         .filter(|r| {
             (selected.is_empty() || r.date.format("%Y-%m").to_string() == selected)
-                && (filter.is_empty() || r.active == (filter == "up"))
+                && (filter.is_empty()
+                    || if offseason(r) {
+                        filter == "offseason"
+                    } else {
+                        r.active == (filter == "up") && filter != "offseason"
+                    })
         })
         .collect();
     rsx! {
@@ -162,6 +181,7 @@ pub(super) fn Notices() -> Element {
             label { {tr("区分")}
                 select {id:format!("notice-kind"),value:kind(),onchange:move |e|kind.set(e.value()),
                     option {value:"",{tr("すべて")}}
+                    option {value:"offseason",{tr("入退団")}}
                     option {value:"up",{tr("出場選手登録")}}
                     option {value:"down",{tr("登録抹消")}}
                 }

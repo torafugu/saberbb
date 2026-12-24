@@ -1,4 +1,5 @@
 pub(crate) mod pitches;
+pub(crate) mod turnover;
 use crate::domain::development::{
     Career, Load, Origin,
     Skill::{self, *},
@@ -20,6 +21,8 @@ pub(crate) fn save(
 }
 pub(crate) fn clear(c: &Connection) -> Result<()> {
     for t in [
+        "season_turnover",
+        "season_turnover_review",
         "pitch_development_history",
         "pitch_development",
         "player_ability_history",
@@ -83,11 +86,17 @@ pub(crate) fn advance(c: &Connection, year: u16) -> Result<()> {
         return Ok(());
     }
     c.execute_batch(SCHEMA)?;
+
     ensure_traits(c)?;
     let policy = super::simulation_settings::career_wear(c)?;
     let loads = workloads(c, year)?;
     let mut profiles = HashMap::new();
-    let mut st=c.prepare("SELECT p.id,p.birth_date,d.season,d.profile,EXISTS(SELECT 1 FROM pitcher_info pi WHERE pi.player_id=p.id),p.natural_traits FROM player_info p JOIN running_skills s ON s.player_id=p.id LEFT JOIN player_development d ON d.player_id=p.id")?;
+    let active = if super::fielding_scoring::has_column(c, "player_info", "team_id")? {
+        "WHERE p.team_id IS NOT NULL"
+    } else {
+        ""
+    };
+    let mut st=c.prepare(&format!("SELECT p.id,p.birth_date,d.season,d.profile,EXISTS(SELECT 1 FROM pitcher_info pi WHERE pi.player_id=p.id),p.natural_traits FROM player_info p JOIN running_skills s ON s.player_id=p.id LEFT JOIN player_development d ON d.player_id=p.id {active}"))?;
     let mut rows = st.query([])?;
     while let Some(r) = rows.next()? {
         let id: i64 = r.get(0)?;
@@ -235,6 +244,12 @@ mod tests {
 
 /// Keep the personnel and draft record when only the schedule is reset.
 pub(crate) fn reset_games(c: &Connection, year: i32) -> Result<()> {
+    if c.table_exists(None, "season_turnover_review")? {
+        c.execute("DELETE FROM season_turnover_review", [])?;
+    }
+    if c.table_exists(None, "season_turnover")? {
+        c.execute("DELETE FROM season_turnover", [])?;
+    }
     if c.table_exists(None, "pitch_development_history")? {
         c.execute("DELETE FROM pitch_development_history", [])?;
     }

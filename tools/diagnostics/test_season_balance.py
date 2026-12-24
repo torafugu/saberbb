@@ -81,6 +81,22 @@ class SeasonBalance(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "2030 batting"):
             audit.audit(self.db)
 
+    def test_offseason_events_are_distinct_from_unprocessed_years(self):
+        for script in ("player_development", "season_turnover"):
+            self.db.executescript((DDL.parent / "upgrades" / (script + ".sql")).read_text(encoding="utf-8"))
+        self.db.executescript("""
+            INSERT INTO season_turnover_review VALUES(2026),(2027);
+            INSERT INTO player_development VALUES(2,2027,'{}','University',NULL);
+            INSERT INTO season_turnover VALUES(2026,1,1,2,'release',26,0,-1,0,0,0);
+        """)
+        result = audit.audit(self.db)
+        a, b, c = result["seasons"][:3]
+        self.assertEqual(a["turnover"]["entrants"], {"University": 1})
+        self.assertEqual(a["turnover"]["exits"], {"release": 1})
+        self.assertEqual(b["turnover"]["total"], 0)
+        self.assertNotIn("turnover", c)
+        self.assertIn("シーズン終了後", audit.html(result))
+
     def test_checks(self):
         trend = audit.audit(self.db)["trend"]
         checks = audit.check_changes(trend, ["rpg=3.5", "batters=1", "ops=0"])
