@@ -1,0 +1,316 @@
+"""Read-only multi-season audit of actual regular games, not synthetic careers."""
+import argparse
+from collections import Counter, defaultdict
+from contextlib import closing
+from datetime import date
+from html import escape
+import json
+import math
+import sys
+from pathlib import Path
+import sqlite3
+from statistics import mean, median
+
+if __package__:
+    from .diagnostic_db import db_from_env
+else:
+    from diagnostic_db import db_from_env
+
+BANDS = ("～22", "23–25", "26–28", "29–31", "32–34", "35～", "不明")
+ROLES = {"batters": "打者", "starters": "先発", "relievers": "救援"}
+FIELDS = {"batting": "pa ab single double triple homerun bb hbp sf so",
+          "pitching": "games starts outs earned_runs unclassified_runs hits bb so"}
+PLAYED = "g.game_type='Regular' AND g.actual_date>'1900-01-01'"
+
+
+def ratio(n, d):
+    return n / d if d else None
+
+
+def age_at_open(year, birth):
+    try:
+        born = date.fromisoformat(birth)
+        age = year - born.year - ((born.month, born.day) > (4, 1))
+        return age if 0 < age < 100 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def band(age):
+    if age is None:
+        return BANDS[-1]
+    return BANDS[sum(age > upper for upper in (22, 25, 28, 31, 34))]
+
+
+def lines(db, year, kind):
+    fields = FIELDS[kind].split()
+    sums = ",".join(f"SUM(c.{name})" for name in fields)
+    # Aggregate across trades before deciding whether a player is a regular.
+    for birth, *values in db.execute(f"""
+            SELECT p.birth_date,{sums}
+            FROM game g JOIN game_{kind}_stat_cache c ON c.game_id=g.id
+            LEFT JOIN player_info p ON p.id=c.player_id
+            WHERE {PLAYED} AND g.season=? GROUP BY c.player_id""", (year,)):
+        yield age_at_open(year, birth), dict(zip(fields, values))
+
+
+def ages(players):
+    known = [age for age, _ in players if age is not None]
+    counts = Counter(band(age) for age, _ in players)
+    use = Counter()
+    for age, workload in players:
+        use[band(age)] += workload
+    total = sum(use.values())
+    return dict(n=len(players), mean=mean(known) if known else None,
+                median=median(known) if known else None,
+                by_age=dict(sorted(Counter(known).items())), workload=total,
+                bands={b: dict(n=counts[b], share=ratio(counts[b], len(players)),
+                               workload=use[b], workload_share=ratio(use[b], total))
+                       for b in BANDS})
+
+
+def standings(db, year):
+    records = defaultdict(Counter)
+    for away, home, a, h in db.execute(f"""
+            SELECT away_team_id,home_team_id,away_points,home_points
+            FROM game g WHERE {PLAYED} AND season=?""", (year,)):
+        if a is None or h is None:
+            raise ValueError(f"{year} 年の試合に得点がありません")
+        for team, scored, allowed in ((away, a, h), (home, h, a)):
+            records[team].update(games=1, runs=scored, wins=int(scored > allowed),
+                                 losses=int(scored < allowed))
+    leagues = defaultdict(list)
+    for team, league in db.execute("SELECT id,league_id FROM team"):
+        if team in records:
+            rec = records[team]
+            leagues[league].append(rec["wins"] - rec["losses"])
+    gaps = {str(k): (max(v) - min(v)) / 2 for k, v in leagues.items()}
+    return records, gaps if sum(map(len, leagues.values())) == len(records) else {}
+
+
+def season(db, year, games, pending):
+    for kind in FIELDS:
+        covered = db.execute(f"""
+            SELECT COUNT(*) FROM game g WHERE {PLAYED} AND g.season=?
+            AND EXISTS(SELECT 1 FROM game_{kind}_stat_cache c
+                       WHERE c.game_id=g.id AND c.{'pa' if kind == 'batting' else 'outs'}>0)
+            """, (year,)).fetchone()[0]
+        if covered != games:
+            raise ValueError(f"{year} {kind} cache: {covered}/{games} games. "
+                             "SaberBBで成績を再集計してください。")
+    records, gaps = standings(db, year)
+    team_games = 2 * games
+    teams = len(records)
+    # Use integer comparisons, even for uneven schedules.
+    players = {role: [] for role in ROLES}
+    b, p = Counter(), Counter()
+    for age, row in lines(db, year, "batting"):
+        b.update(row)
+        if row["pa"] * teams >= 2 * team_games:
+            players["batters"].append((age, row["pa"]))
+    for age, row in lines(db, year, "pitching"):
+        p.update(row)
+        if row["starts"] * teams * 10 >= team_games:
+            players["starters"].append((age, row["outs"]))
+        elif (row["games"] - row["starts"]) * teams * 5 >= team_games:
+            players["relievers"].append((age, row["outs"]))
+    hits = b["single"] + b["double"] + b["triple"] + b["homerun"]
+    bases = hits + b["double"] + 2 * b["triple"] + 3 * b["homerun"]
+    walks = b["bb"] + b["hbp"]
+    obp = ratio(hits + walks, b["ab"] + walks + b["sf"])
+    slg = ratio(bases, b["ab"])
+    runs = sum(r["runs"] for r in records.values())
+    rates = dict(rpg=runs / team_games, avg=ratio(hits, b["ab"]), obp=obp, slg=slg,
+                 ops=obp + slg if None not in (obp, slg) else None,
+                 hr_per_game=b["homerun"] / team_games,
+                 k_rate=ratio(b["so"], b["pa"]), bb_rate=ratio(b["bb"], b["pa"]),
+                 era=None if p["unclassified_runs"] else ratio(27 * p["earned_runs"], p["outs"]),
+                 ra9=ratio(27 * runs, p["outs"]), whip=ratio(3 * (p["hits"] + p["bb"]), p["outs"]))
+    groups = {role: ages(rows) for role, rows in players.items()}
+    for role, group in groups.items():
+        group["coverage"] = ratio(group["workload"], b["pa"] if role == "batters" else p["outs"])
+    return dict(year=year, games=games, pending=pending, teams=teams, runs=runs,
+                games_per_team=team_games / teams, games_behind_by_league=gaps,
+                batting=b, pitching=p, rates=rates, core=groups)
+
+
+def audit(db, limit=10, start=None, end=None, include_partial=False):
+    schedules = db.execute("""
+        SELECT season, SUM(CASE WHEN actual_date>'1900-01-01' THEN 1 ELSE 0 END),
+            SUM(CASE WHEN (actual_date IS NULL OR actual_date<='1900-01-01')
+                           AND weather IS NOT 'Rain' THEN 1 ELSE 0 END)
+        FROM game WHERE game_type='Regular' AND season IS NOT NULL
+        GROUP BY season ORDER BY season""")
+    eligible, skipped = [], []
+    for year, games, pending in schedules:
+        if (start is not None and year < start) or (end is not None and year > end):
+            continue
+        if games and (not pending or include_partial):
+            eligible.append((year, games, pending))
+        else:
+            skipped.append(dict(year=year, games=games, pending=pending))
+    if not eligible:
+        raise ValueError("対象の公式戦がありません。進行中の年も含めるには --include-partial を指定してください。")
+    if not db.execute("SELECT 1 FROM stat_cache_state WHERE id=1 AND ready=1").fetchone():
+        raise ValueError("成績キャッシュが未作成です。SaberBBで成績画面を開いてください。")
+    rows = [season(db, *args) for args in (eligible[-limit:] if limit else eligible)]
+    complete = [r for r in rows if not r["pending"]]
+    trend = None
+    if len(complete) >= 2:
+        size = min(3, len(complete) // 2)
+        first, last = complete[:size], complete[-size:]
+
+        def comparison(get):
+            a, b = ([get(r) for r in group] for group in (first, last))
+            if None in a + b:
+                return None
+            return dict(first=mean(a), last=mean(b), change=mean(b) - mean(a))
+
+        trend = dict(first=[r["year"] for r in first], last=[r["year"] for r in last],
+                     rates={k: comparison(lambda r: r["rates"][k]) for k in rows[0]["rates"]},
+                     mean_age={k: comparison(lambda r: r["core"][k]["mean"]) for k in ROLES})
+    return dict(seasons=rows, skipped=skipped, trend=trend)
+
+
+METRICS = {"rpg": "得点/試合", "avg": "打率", "obp": "出塁率", "slg": "長打率",
+           "ops": "OPS", "hr_per_game": "本塁打/試合", "k_rate": "三振率",
+           "bb_rate": "四球率", "era": "防御率", "ra9": "失点/9回", "whip": "WHIP"}
+
+
+def fmt(x, spec=".3f"):
+    return "—" if x is None else format(x, spec)
+
+
+def table(headers, rows):
+    head = "".join(f"<th>{escape(str(x))}</th>" for x in headers)
+    body = "".join("<tr>" + "".join(f"<td>{x}</td>" for x in row) + "</tr>" for row in rows)
+    return f"<div><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>"
+
+
+def check_changes(trend, limits):
+    checks = []
+    for item in limits:
+        key, _, raw = item.partition("=")
+        if key not in METRICS and key not in ROLES:
+            raise ValueError(f"Unknown metric: {key}")
+        limit = float(raw)
+        if not math.isfinite(limit) or limit < 0:
+            raise ValueError(f"Invalid tolerance: {item}")
+        series = "rates" if key in METRICS else "mean_age"
+        values = trend[series][key] if trend else None
+        change = values["change"] if values else None
+        status = "unavailable" if change is None else (
+            "exceeded" if abs(change) > limit and not math.isclose(abs(change), limit) else "ok")
+        checks.append(dict(metric=key, change=change, limit=limit, status=status))
+    return checks
+
+
+def html(report):
+    rows, trend = report["seasons"], report["trend"]
+    out = ["""<!doctype html><html lang="ja"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SaberBB 年度比較</title><style>
+body{font:15px/1.6 system-ui,sans-serif;background:#f4f7f8;color:#132e43;margin:4% auto;padding:0 3%;max-width:1320px}
+h2{margin:2em 0 .4em}div{overflow:auto}table{border-collapse:collapse;background:white;min-width:100%;font-variant-numeric:tabular-nums}
+td,th{padding:8px 10px;white-space:nowrap;text-align:right;border-bottom:1px solid #dee8ec}
+th{background:#16354d;color:white;font-size:13px}td:first-child{font-weight:bold;text-align:left}
+tbody tr:hover{background:#e2f3f1}small{display:block;color:#496472}i{display:block;height:5px;background:#04847b}
+</style>""", f"<h1>SaberBB　年度比較　{rows[0]['year']}–{rows[-1]['year']}</h1>",
+           "公式戦・全球団合計。得点と本塁打は1球団1試合あたり。* は進行中、— は算出不可。"]
+    if report.get("checks"):
+        labels = {**METRICS, **{k: v + " 平均年齢" for k, v in ROLES.items()}}
+        states = {"ok": "範囲内", "exceeded": "超過", "unavailable": "判定不可"}
+        out.append(table(["指標", "前後差", "許容幅（±）", "判定"], [
+            [labels[c["metric"]], fmt(c["change"], "+.5f"), c["limit"], states[c["status"]]]
+            for c in report["checks"]]))
+    if report["skipped"]:
+        out.append("<p>未完了・未開幕で除外　" + "、".join(
+            f"{s['year']}年（{s['games']}試合終了）" for s in report["skipped"]) + "</p>")
+    if trend:
+        out.append("<h2>完了年度の比較</h2>各年を同じ重みで平均。差は後期から前期を引いた値。")
+        changes = []
+        for key, label in {**METRICS, **ROLES}.items():
+            age = key in ROLES
+            values = trend["mean_age" if age else "rates"][key]
+            spec = ".2f" if age else ".2%" if key.endswith("_rate") else ".3f"
+            changes.append([label + (" 平均年齢" if age else "")] +
+                           [fmt(values[col], ("+" if col == "change" else "") + spec)
+                            if values else "—" for col in ("first", "last", "change")])
+        out.append(table(["指標", *["・".join(map(str, trend[k])) for k in ("first", "last")], "差"], changes))
+    out.append("<h2>投打バランス</h2>")
+    years = [str(r["year"]) + ("*" if r["pending"] else "") for r in rows]
+    out.append(table(["年度", "試合", *METRICS.values(), "最大ゲーム差"], [
+        [year, r["games"], *[fmt(r["rates"][k], ".1%" if k.endswith("_rate") else ".3f")
+                            for k in METRICS],
+         fmt(max(r["games_behind_by_league"].values(), default=None), ".1f")]
+        for year, r in zip(years, rows)]))
+    out.append("<p>自責点の未分類がある年は防御率を省略。最大ゲーム差は現在のリーグ区分で各リーグの勝敗差の幅を2で割り、最大値を表示。</p>")
+    out.append("""<h2>主力の年齢分布</h2>4月1日現在。球団平均試合数の2倍以上の打席、10%以上の先発登板、
+20%以上の救援登板を基準とし、投手は先発を優先。各セルは人数・人数比と担当量の割合（緑の棒）。
+担当量の分母はその役割の主力全員の打席または投球アウト。カバー率は全打者・全投手に占める担当量。
+年齢不明は平均・中央値から除外。""")
+    for key, name in ROLES.items():
+        body = []
+        for year, r in zip(years, rows):
+            group = r["core"][key]
+            cells = []
+            for item in group["bands"].values():
+                width = fmt(item["workload_share"] or 0, ".2%")
+                cells.append(f"""{item['n']}人 {fmt(item['share'], '.0%')}
+                    <small>{fmt(item['workload_share'], '.1%')}</small><i style="width:{width}"></i>""")
+            body.append([year, group["n"], fmt(group["mean"], ".1f"), fmt(group["median"], ".1f"),
+                         fmt(group["coverage"], ".1%"), *cells])
+        out.append(f"<h3>{name}</h3>" + table(["年度", "人数", "平均", "中央値", "カバー率", *BANDS], body))
+    return "\n".join(out) + "</html>\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--last", type=int, help="Latest N eligible seasons (default 10, or all in range)")
+    parser.add_argument("--from-season", type=int)
+    parser.add_argument("--to-season", type=int)
+    parser.add_argument("--include-partial", action="store_true")
+    parser.add_argument("--check", action="append", default=[], metavar="METRIC=LIMIT",
+                        help="Maximum absolute change in period means, repeatable: " +
+                             ", ".join([*METRICS, *ROLES]))
+    parser.add_argument("--html", type=Path)
+    parser.add_argument("--output", type=Path, help="JSON file (default stdout unless --html)")
+    args = parser.parse_args()
+    start, end = args.from_season, args.to_season
+    if args.last is not None and args.last < 1 or None not in (start, end) and start > end:
+        parser.error("Invalid season range or --last")
+    limit = args.last or (10 if start is None and end is None else None)
+    try:
+        db_path = db_from_env().resolve()
+        targets = [path.resolve() for path in (args.output, args.html) if path]
+        if len(set(targets)) != len(targets) or db_path in targets:
+            raise ValueError("Use separate paths for the database, HTML and JSON")
+        for path in targets:
+            if path.exists():
+                raise ValueError(f"Output already exists: {path}")
+        with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as db:
+            db.execute("BEGIN")
+            report = audit(db, limit, start, end, args.include_partial)
+        report["checks"] = check_changes(report["trend"], args.check)
+        if args.html:
+            with args.html.open("x", encoding="utf-8") as f:
+                f.write(html(report))
+        if args.output:
+            with args.output.open("x", encoding="utf-8") as f:
+                json.dump(report, f, ensure_ascii=False, indent=2)
+        elif not args.html:
+            print(json.dumps(report, indent=2))
+        for check in report["checks"]:
+            print(f"{check['metric']}: {check['status']} (delta={fmt(check['change'], '+.6f')}, "
+                  f"limit={check['limit']})", file=sys.stderr)
+        if any(c["status"] == "unavailable" for c in report["checks"]):
+            return 2
+        if any(c["status"] == "exceeded" for c in report["checks"]):
+            return 1
+        return 0
+    except (sqlite3.Error, ValueError, OSError) as exc:
+        parser.error(str(exc))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
