@@ -32,6 +32,12 @@ fn stored(conn: &Connection) -> Result<Option<SimulationConfig>> {
     .transpose()
 }
 
+pub(super) fn career_wear(
+    conn: &Connection,
+) -> Result<crate::domain::development::wear::WearPolicy> {
+    Ok(stored(conn)?.unwrap_or_default().career_wear)
+}
+
 pub(super) fn load_or_import(conn: &Connection) -> Result<SimulationConfig> {
     if let Some(settings) = stored(conn)? {
         return Ok(settings);

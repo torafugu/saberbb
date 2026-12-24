@@ -1,4 +1,5 @@
 //! Seeded pre-selection cohorts. Never opens a league or advances the game cursor.
+pub use crate::domain::development::wear::WearPolicy;
 use crate::domain::{
     development::{
         Career, Load, Origin,
@@ -22,6 +23,7 @@ pub struct Settings {
     pub fielder_games: u16,
 }
 
+#[derive(Clone)]
 pub struct Path {
     pub id: u32,
     pub origin: &'static str,
@@ -124,9 +126,66 @@ impl Settings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Schedule {
+    Standard,
+    Light,
+    Heavy,
+    Early,
+    Veteran,
+    Rest,
+}
+
+impl Schedule {
+    fn annual(self, base: Settings, entry: u8, year: u8) -> Settings {
+        let heavy = Settings {
+            pitches: 3400,
+            pitcher_games: 32,
+            fielder_games: 143,
+            ..base
+        };
+        match self {
+            Self::Light => Settings {
+                pitches: 600,
+                pitcher_games: 10,
+                fielder_games: 35,
+                ..base
+            },
+            Self::Heavy => heavy,
+            Self::Early | Self::Rest if year <= 5 => heavy,
+            Self::Veteran if (31..=35).contains(&(entry + year - 1)) => heavy,
+            Self::Rest if (6..=7).contains(&year) => Settings {
+                pitches: 0,
+                pitcher_games: 0,
+                fielder_games: 0,
+                ..base
+            },
+            _ => base,
+        }
+    }
+}
+
 /// Emit six complete ability paths per player, including entry (year zero).
 pub fn simulate(settings: Settings, mut emit: impl FnMut(Path) -> Result<()>) -> Result<()> {
+    simulate_cases(
+        settings,
+        &[(WearPolicy::LIVE, Schedule::Standard)],
+        |_, p, _| emit(p.clone()),
+    )
+}
+
+/// Generate each player once. Start all scenarios from exactly the same unadvanced profile.
+pub fn simulate_cases(
+    settings: Settings,
+    cases: &[(WearPolicy, Schedule)],
+    mut emit: impl FnMut(usize, &Path, &[(f64, f64)]) -> Result<()>,
+) -> Result<()> {
     settings.validate()?;
+    ensure!(
+        !cases.is_empty() && cases.iter().all(|(p, _)| p.valid()),
+        "invalid wear comparison"
+    );
     let attributes = attributes()?;
     for index in 0..settings.players {
         let seed = settings
@@ -172,23 +231,36 @@ pub fn simulate(settings: Settings, mut emit: impl FnMut(Path) -> Result<()>) ->
                 },
             ));
         }
-        for year in 0..=settings.years {
-            if year > 0 {
-                career.advance(settings.load(pitcher), pitcher);
+        let mut states = Vec::with_capacity(usize::from(settings.years) + 1);
+        for (index, &(policy, schedule)) in cases.iter().enumerate() {
+            let mut current = career;
+            states.clear();
+            for (_, _, path) in &mut paths {
+                path.values.clear();
             }
-            for (skill, factor, path) in &mut paths {
-                let value = path.ceiling - path.direction * career.deficit(*skill) * *factor;
-                ensure!(
-                    value.is_finite(),
-                    "invalid {} for sample {}",
-                    path.skill,
-                    path.id
-                );
-                path.values.push(value);
+            for year in 0..=settings.years {
+                if year > 0 {
+                    current.advance_with_policy(
+                        schedule.annual(settings, age, year).load(pitcher),
+                        pitcher,
+                        policy,
+                    );
+                }
+                states.push(current.wear_state());
+                for (skill, factor, path) in &mut paths {
+                    let value = path.ceiling - path.direction * current.deficit(*skill) * *factor;
+                    ensure!(
+                        value.is_finite(),
+                        "invalid {} for sample {}",
+                        path.skill,
+                        path.id
+                    );
+                    path.values.push(value);
+                }
             }
-        }
-        for (_, _, path) in paths {
-            emit(path)?;
+            for (_, _, path) in &mut paths {
+                emit(index, path, &states)?;
+            }
         }
     }
     Ok(())

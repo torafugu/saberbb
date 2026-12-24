@@ -84,6 +84,7 @@ pub(crate) fn advance(c: &Connection, year: u16) -> Result<()> {
     }
     c.execute_batch(SCHEMA)?;
     ensure_traits(c)?;
+    let policy = super::simulation_settings::career_wear(c)?;
     let loads = workloads(c, year)?;
     let mut profiles = HashMap::new();
     let mut st=c.prepare("SELECT p.id,p.birth_date,d.season,d.profile,EXISTS(SELECT 1 FROM pitcher_info pi WHERE pi.player_id=p.id),p.natural_traits FROM player_info p JOIN running_skills s ON s.player_id=p.id LEFT JOIN player_development d ON d.player_id=p.id")?;
@@ -119,7 +120,11 @@ pub(crate) fn advance(c: &Connection, year: u16) -> Result<()> {
         };
         before.individualize(traits, saved.is_some());
         let mut after = before;
-        after.advance(loads.get(&id).copied().unwrap_or_default(), r.get(4)?);
+        after.advance_with_policy(
+            loads.get(&id).copied().unwrap_or_default(),
+            r.get(4)?,
+            policy,
+        );
         profiles.insert(id, (before, after));
     }
     drop(rows);
@@ -195,7 +200,17 @@ mod tests {
                 r.get::<_, f64>(0)
             })
         };
+        let mut settings = crate::config::SimulationConfig::default();
+        settings.career_wear.normal = 0.;
+        settings.career_wear.overload = 0.;
+        crate::repositories::simulation_settings::save(&c, &settings)?;
         advance(&c, 2026)?;
+        let profile: String = c.query_row(
+            "SELECT profile FROM player_development WHERE player_id=1",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(serde_json::from_str::<Career>(&profile)?.wear_state().0, 0.);
         let traits = || {
             c.query_row("SELECT natural_traits FROM player_info", [], |row| {
                 row.get::<_, String>(0)

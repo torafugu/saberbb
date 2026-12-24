@@ -300,6 +300,33 @@ const PITCHING: &[Field] = &[
     },
 ];
 
+const WEAR: &[Field] = &[
+    Field {
+        key: "career_wear.retention",
+        ja: "翌年への残存率（0以上1未満）",
+        en: "Annual retention [0, 1)",
+        kind: Number,
+    },
+    Field {
+        key: "career_wear.normal",
+        ja: "通常負荷係数（0〜1）",
+        en: "Base strain [0, 1]",
+        kind: Number,
+    },
+    Field {
+        key: "career_wear.overload",
+        ja: "過負荷係数（0〜1）",
+        en: "Overload [0, 1]",
+        kind: Number,
+    },
+    Field {
+        key: "career_wear.permanent",
+        ja: "過負荷による永久損耗係数（0〜1）",
+        en: "Permanent overload damage [0, 1]",
+        kind: Number,
+    },
+];
+
 const SCHEDULED: &[Field] = &[
     Field {
         key: "pitcher_roles",
@@ -340,7 +367,7 @@ const SCHEDULED: &[Field] = &[
 ];
 
 fn fields() -> impl Iterator<Item = &'static Field> {
-    [BATTING_MODEL, PITCHING, SCHEDULED]
+    [BATTING_MODEL, PITCHING, SCHEDULED, WEAR]
         .into_iter()
         .flatten()
         .chain(
@@ -519,7 +546,7 @@ pub(super) fn BalanceFields(draft: Signal<Draft>, disabled: bool, laboratory: bo
                     }
                 }
             }
-            for (ja, en, group) in [("投球・捕球", "Pitching and catching", PITCHING), ("試合進行", "Game processing", SCHEDULED)] {
+            for (ja, en, group) in [("投球・捕球", "Pitching and catching", PITCHING), ("試合進行", "Game processing", SCHEDULED), ("勤続疲労（年度更新時）", "Career wear at rollover", WEAR)] {
                 if !laboratory || group[0].key == PITCHING[0].key {
                 fieldset { class: "balance-group", disabled,
                     legend { {bilingual(ja.into(), en.into())} }
@@ -581,6 +608,15 @@ fn SettingField(field: Field, mut draft: Signal<Draft>) -> Element {
 mod tests {
     use super::*;
     use crate::domain::shared::batter_pitch_history::PitchAdaptationMode;
+
+    #[test]
+    fn wear_settings_round_trip_and_validate() {
+        let mut draft = to_draft(&SimulationConfig::default());
+        draft.insert("career_wear.normal", "0.025".into());
+        assert_eq!(parse_draft(&draft).unwrap().career_wear.normal, 0.025);
+        draft.insert("career_wear.retention", "1".into());
+        assert!(parse_draft(&draft).is_err());
+    }
 
     #[test]
     fn normalized_bat_transfer_keeps_previous_profiles() {
