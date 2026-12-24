@@ -2,6 +2,8 @@
 //! A deficit is the distance below that ceiling, never a multiplier on a raw rating.
 pub(crate) mod aptitude;
 mod body;
+pub(crate) mod wear;
+use wear::WearPolicy;
 pub(crate) mod pitches;
 use super::shared::player::Position;
 use serde::{Deserialize, Serialize};
@@ -106,7 +108,16 @@ impl Career {
         talent - s.direction() * self.draft_center_shift(s)
     }
 
+    #[cfg(test)]
     pub fn advance(&mut self, l: Load, pitcher: bool) {
+        self.advance_with_policy(l, pitcher, WearPolicy::LIVE);
+    }
+
+    pub fn wear_state(&self) -> (f64, f64) {
+        (self.wear, self.permanent)
+    }
+
+    pub fn advance_with_policy(&mut self, l: Load, pitcher: bool, policy: WearPolicy) {
         self.advance_skills(l);
         let exposure = if pitcher {
             l.pitches / 2600.
@@ -128,8 +139,10 @@ impl Career {
         };
         let strain = load / self.durability;
         let excess = (strain - 1.).max(0.).powi(2);
-        self.wear = (0.72 * self.wear + 0.025 * strain + 0.16 * excess).min(1.);
-        self.permanent = (self.permanent + 0.035 * excess).min(0.6);
+        self.wear =
+            (policy.retention * self.wear + policy.normal * strain + policy.overload * excess)
+                .min(1.);
+        self.permanent = (self.permanent + policy.permanent * excess).min(0.6);
         self.age += 1.;
     }
     fn weights(s: Skill) -> (f64, f64, f64, f64, f64) {

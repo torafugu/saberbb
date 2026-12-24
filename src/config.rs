@@ -171,6 +171,7 @@ impl BattingAttributeAdjustment {
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct SimulationConfig {
+    pub career_wear: crate::domain::development::wear::WearPolicy,
     pub swing_speed_bonus_ms: f64,
     pub swing_speed_cap_ms: Option<f64>,
     pub swing_speed_multiplier: f64,
@@ -221,6 +222,7 @@ fn ignore_retired_setting<'de, D: serde::Deserializer<'de>>(value: D) -> Result<
 impl Default for SimulationConfig {
     fn default() -> Self {
         Self {
+            career_wear: crate::domain::development::wear::WearPolicy::LIVE,
             swing_speed_bonus_ms: 0.0,
             swing_speed_cap_ms: Some(34.0),
             swing_speed_multiplier: 1.0,
@@ -405,6 +407,10 @@ impl SimulationConfig {
     }
 
     pub(crate) fn validate(&self) -> anyhow::Result<()> {
+        ensure!(
+            self.career_wear.valid(),
+            "career_wear: coefficients must be in [0,1] with retention below 1"
+        );
         self.swing_execution_model()?;
         self.validate_collision_settings()?;
         ensure!(
