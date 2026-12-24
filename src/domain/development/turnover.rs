@@ -32,10 +32,16 @@ impl Review {
         let resolve = RealRng::from_seed(seed).range_f64(-2., 2.);
         let effective_age = self.age as f64 - resolve - self.usage * 3. - self.ability
             + self.decline
-            + self.permanent * 8.
+            + self.permanent * 20.
             + (self.injury_days / 120.).min(2.);
         let chance = 1. / (1. + ((38. - effective_age) / 1.55).exp());
-        self.age >= 29 && RealRng::from_seed(seed ^ self.age as u64).random_bool(chance)
+        // A prolonged absence or substantial irreversible wear can also end a
+        // young career. This is the annual decision, separate from acute injury.
+        let health = ((self.permanent - 0.04).max(0.) * 0.5
+            + (self.injury_days - 180.).max(0.) / 365. * 0.06)
+            .min(0.35);
+        let age_risk = if self.age >= 29 { chance } else { 0. };
+        RealRng::from_seed(seed ^ self.age as u64).random_bool(age_risk + (1. - age_risk) * health)
     }
     fn keep_score(self) -> f64 {
         self.ability + self.usage * 2.
@@ -68,7 +74,7 @@ pub(crate) fn departures(club: &[Review]) -> Vec<(Review, Exit)> {
             .total_cmp(&b.keep_score())
             .then(a.id.cmp(&b.id))
     });
-    let slots = (club.len() / 16).saturating_sub(leaving.len());
+    let slots = club.len() / 16;
     leaving.extend(fringe.into_iter().take(slots).map(|p| (p, Exit::Release)));
     leaving
 }
@@ -107,8 +113,25 @@ mod tests {
                 .iter()
                 .map(|(p, k)| (p.id, *k))
                 .collect::<Vec<_>>(),
-            [(6, Exit::Injury), (7, Exit::Retirement), (8, Exit::Release)]
+            [
+                (6, Exit::Injury),
+                (7, Exit::Retirement),
+                (8, Exit::Release),
+                (9, Exit::Release),
+                (10, Exit::Release)
+            ]
         );
+    }
+    #[test]
+    fn heavy_wear_can_end_a_young_career() {
+        let mut cases = 0;
+        for id in 1..=500 {
+            let mut p = player(id);
+            assert!(!p.retires());
+            p.permanent = 0.2;
+            cases += usize::from(p.retires());
+        }
+        assert!((1..100).contains(&cases));
     }
     #[test]
     fn healthy_regulars_last_longer() {

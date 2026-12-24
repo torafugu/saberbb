@@ -49,6 +49,7 @@ impl Sample {
 
 #[derive(Default)]
 pub struct Registration {
+    pub(crate) title_decided: bool,
     pub(crate) team: u16,
     pub(crate) active: HashSet<i64>,
     pub(crate) locked: HashSet<i64>,

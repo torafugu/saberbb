@@ -413,9 +413,9 @@ fn sample_injury(
     let (severity, days) = match rng.random() {
         roll if roll < 0.72 => (InjurySeverity::Mild, rng.gen_range(3, 7)),
         roll if roll < 0.95 => (InjurySeverity::Moderate, rng.gen_range(8, 24)),
-        // Split the existing 5% severe tail 80/19/1 without an extra severity draw.
+        // Keep the severe tail at 5%, with 0.2% of all injuries ending a career.
         roll if roll < 0.99 => (InjurySeverity::Severe, rng.gen_range(25, 65)),
-        roll if roll < 0.9995 => (InjurySeverity::LongTerm, rng.gen_range(210, 365)),
+        roll if roll < 0.998 => (InjurySeverity::LongTerm, rng.gen_range(210, 365)),
         _ => (InjurySeverity::CareerEnding, 0),
     };
     let age = player.info.age_on(date).unwrap_or(25);
@@ -451,7 +451,8 @@ mod tests {
         for (roll, severity) in [
             (0.95, InjurySeverity::Severe),
             (0.99, InjurySeverity::LongTerm),
-            (0.9995, InjurySeverity::CareerEnding),
+            (0.9979, InjurySeverity::LongTerm),
+            (0.998, InjurySeverity::CareerEnding),
         ] {
             let mut club = team(1, "A", 1);
             let injury = sample_injury(

@@ -86,12 +86,17 @@ def audit(db):
     roster = list(db.execute("""SELECT p.id,p.team_id,p.birth_date,d.position,v.draft_pick
         FROM player_info p JOIN defense_skills d ON d.player_id=p.id
         LEFT JOIN player_development v ON v.player_id=p.id"""))
+    entered, departed = {}, {}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='season_turnover'").fetchone():
+        for year, team, old, new in db.execute("SELECT season,team_id,outgoing,incoming FROM season_turnover"):
+            entered[new] = year + 1
+            departed[old] = year, team
     draft = defaultdict(list)
     for p in roster:
-        if p["draft_pick"] and teams:
+        if p["draft_pick"] and teams and p["id"] not in entered:
             slot = (p["draft_pick"]-1) % len(teams) + 1
             for role in {p["position"], "pitchers" if p["position"] == "P" else "hitters"}:
-                draft[p["team_id"], role].append(slot)
+                draft[departed.get(p["id"], (None, p["team_id"]))[1], role].append(slot)
     report = {"draft": [{"team": t, "name": teams[t]["name"], "role": k,
                              "picks": len(v), "mean_slot": stats.mean(v)}
                         for (t, k), v in sorted(draft.items())], "seasons": [], "warnings": []}
@@ -133,7 +138,10 @@ def audit(db):
             players = []
             for p in roster:
                 pid = p["id"]
-                t = affiliations.get(pid,p["team_id"])
+                last, club = departed.get(pid, (year, p["team_id"]))
+                if year < entered.get(pid, year) or year > last:
+                    continue
+                t = affiliations.get(pid, club)
                 if t not in ids:
                     continue
                 birth = date.fromisoformat(p["birth_date"])

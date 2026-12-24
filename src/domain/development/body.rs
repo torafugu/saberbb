@@ -58,7 +58,15 @@ impl Career {
         };
         let gap = 0.004 * maturation * (peak - age).max(0.).powi(2)
             + 0.003 * self.decline * decline * (age - onset - plateau).max(0.).powi(2);
-        gap.min(1.) + strain * (self.wear + self.permanent)
+        // Reading a pitch and correcting the bat path share neural aging.
+        // Keep learned technique intact. The additional deficit starts after 31.
+        let tracking = match s {
+            Eye | BatControl => {
+                0.008 * self.decline * decline * (age - 31. - plateau).max(0.).powi(2)
+            }
+            _ => 0.,
+        };
+        (gap.min(1.) + tracking.min(0.75)) + strain * (self.wear + self.permanent)
     }
 }
 
@@ -89,6 +97,15 @@ mod tests {
             assert!((c.deficit(Velocity) - restored.deficit(Velocity)).abs() < 1e-10);
         }
         assert!(opposite > 5);
+    }
+
+    #[test]
+    fn tracking_decline_is_specific_to_batting() {
+        let mut c = Career::new(Origin::University, 30., || 0.5);
+        assert_eq!(c.physical_gap(BatControl), c.physical_gap(Command));
+        c.age = 38.;
+        assert!(c.physical_gap(BatControl) > c.physical_gap(Command));
+        assert!(c.physical_gap(Eye) > c.physical_gap(Command));
     }
 
     #[test]

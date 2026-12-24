@@ -7,7 +7,7 @@ use crate::{
 #[derive(Default)]
 pub(crate) struct CareerTable {
     pub pitches: Vec<crate::domain::development::pitches::Pitch>,
-    pub draft: Option<(String, u16)>,
+    pub draft: Option<(String, u16, Option<u16>)>,
     pub columns: Vec<&'static str>,
     pub rows: Vec<Vec<String>>,
     pub total: Vec<String>,

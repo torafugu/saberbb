@@ -277,6 +277,23 @@ impl ScheduledGameSimulation {
                 }
                 let opportunities = state.opportunities(team, &injuries, &pregame);
                 pregame.opportunities.extend(opportunities);
+                if state.title_decided {
+                    pregame.bullpen.development_teams.insert(team.id);
+                    pregame.opportunities.extend(
+                        team.players
+                            .iter()
+                            .filter(|p| {
+                                state.active.contains(&p.info.id)
+                                    && p.info
+                                        .age_on(schedule.planned_date)
+                                        .is_some_and(|a| a <= 25)
+                                    && bench::fatigue(p, &pregame) < 0.35
+                                    && injuries.get(&p.info.id).is_none_or(|h| h.active.is_empty())
+                            })
+                            .map(|p| p.info.id)
+                            .collect::<Vec<_>>(),
+                    );
+                }
             }
             team.players.retain(|p| state.active.contains(&p.info.id));
             if (!state.moves.is_empty()
@@ -962,9 +979,18 @@ fn manage_pinch_hit(
             let pinch_hit = offense.pending.take().expect("pending pinch hitter");
             state.resolve_pinch_role(home, outgoing, pinch_hit.defender, pinch_hit.position)?;
         }
-    } else if state.home_total_point.abs_diff(state.away_total_point) <= PINCH_HIT_MAX_RUN_DIFFERENCE
-        && let Some(pinch_hit) = offense.pinch_hit(&state.game_result, active)
-    {
+    } else {
+        let margin = state.home_total_point.abs_diff(state.away_total_point);
+        let change = if margin <= PINCH_HIT_MAX_RUN_DIFFERENCE {
+            offense.pinch_hit(&state.game_result, active)
+        } else if margin >= 5 {
+            offense.development_hit(&state.game_result, active)
+        } else {
+            None
+        };
+        let Some(pinch_hit) = change else {
+            return Ok(());
+        };
         state.change_position_player(home, outgoing, pinch_hit.hitter, Position::PH)?;
         offense.pending = Some(pinch_hit);
     }

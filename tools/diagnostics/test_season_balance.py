@@ -97,6 +97,14 @@ class SeasonBalance(unittest.TestCase):
         self.assertNotIn("turnover", c)
         self.assertIn("シーズン終了後", audit.html(result))
 
+    def test_workload_and_age_rates(self):
+        row = audit.audit(self.db)["seasons"][0]
+        self.assertEqual(row["under26_pa_share"], 4/5)
+        self.assertEqual(row["under26_outs_share"], 24/27)
+        self.assertEqual(row["age_stats"]["batting"]["～22"]["k_rate"], .25)
+        self.assertEqual(row["age_stats"]["pitching"]["～22"]["k9"], 27/24)
+        self.assertEqual(row["core"]["starters"]["entry_year_counts"], {"initial_or_unknown": 1})
+
     def test_checks(self):
         trend = audit.audit(self.db)["trend"]
         checks = audit.check_changes(trend, ["rpg=3.5", "batters=1", "ops=0"])

@@ -752,6 +752,7 @@ impl GameScheduleReader for SqlGameRepository {
         let mut state = super::registration::snapshot(&conn, team, game.planned_date)?;
         super::registration::batting_sample(&conn, &mut state, game)?;
         if matches!(game.game_type, GameType::Regular) {
+            state.title_decided = super::development::race::decided(&conn, game.season, game.planned_date, team.id)?;
             super::registration::recent_outings(&conn, &mut state, game)?;
             state.windows = super::registration::farm::windows(
                 &conn, team.id, game.season, game.planned_date, &team.players,
