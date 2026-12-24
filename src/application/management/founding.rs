@@ -212,23 +212,54 @@ pub(super) fn rollover(tx: &rusqlite::Transaction<'_>, year: u16) -> Result<()> 
     let mut factory = PlayerFactory::new(PlayerService { repo: repo.clone() });
     factory.load_player_probs()?;
     let date = NaiveDate::from_ymd_opt(i32::from(year) + 1, 4, 1).context("Invalid rookie year")?;
+    // One pick per club per round, worst record first. Use separate pools
+    // for exact positions so catcher and rotation coverage cannot be lost.
+    let order = development::race::order(tx, year)?;
+    let mut queues = std::collections::BTreeMap::<_, std::collections::VecDeque<_>>::new();
+    let mut counts = std::collections::HashMap::<_, usize>::new();
+    for (p, reason) in exits {
+        *counts.entry(p.position).or_default() += 1;
+        queues.entry(p.team).or_default().push_back((p, reason));
+    }
     let mut arrivals = Vec::new();
-    for (outgoing, reason) in exits {
-        let (_, player, career, traits) = candidate(
-            &mut factory,
-            outgoing.position,
-            outgoing.number,
-            date,
-            &first,
-            &last,
-            &mut rng,
-        )?;
-        arrivals.push((outgoing, reason, player, career, traits));
+    let mut pools = std::collections::HashMap::<_, Vec<_>>::new();
+    while !queues.is_empty() {
+        let before = arrivals.len();
+        for team in &order {
+            let Some(queue) = queues.get_mut(team) else {
+                continue;
+            };
+            let (outgoing, reason) = queue.pop_front().unwrap();
+            if queue.is_empty() {
+                queues.remove(team);
+            }
+            let pos = outgoing.position;
+            let pool = pools.entry(pos).or_default();
+            if pool.is_empty() {
+                let n = counts[&pos];
+                for _ in 0..n + n.div_ceil(4) {
+                    pool.push(candidate(
+                        &mut factory,
+                        pos,
+                        0,
+                        date,
+                        &first,
+                        &last,
+                        &mut rng,
+                    )?);
+                }
+                pool.sort_by(|a, b| a.0.total_cmp(&b.0));
+            }
+            let (_, mut player, career, traits) = pool.pop().unwrap();
+            player.info.uniform_number = outgoing.number;
+            arrivals.push((outgoing, reason, player, career, traits));
+        }
+        ensure!(arrivals.len() > before, "Vacancy outside the standings");
     }
     development::advance(tx, year)?;
-    for (outgoing, reason, player, career, traits) in arrivals {
+    for (index, (outgoing, reason, player, career, traits)) in arrivals.into_iter().enumerate() {
         let id = repo.insert_in(tx, outgoing.team, &player, traits)?;
-        development::save(tx, id, year + 1, career, None)?;
+        development::save(tx, id, year + 1, career, Some(index + 1))?;
         development::turnover::replace(tx, year, outgoing, reason, id)?;
     }
     Ok(())

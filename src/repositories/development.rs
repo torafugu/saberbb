@@ -1,4 +1,5 @@
 pub(crate) mod pitches;
+pub(crate) mod race;
 pub(crate) mod turnover;
 use crate::domain::development::{
     Career, Load, Origin,
@@ -266,13 +267,23 @@ pub(crate) fn reset_games(c: &Connection, year: i32) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn draft_record(id: i64) -> Result<Option<(String, u16)>> {
+pub(crate) fn draft_record(id: i64) -> Result<Option<(String, u16, Option<u16>)>> {
     use rusqlite::OptionalExtension;
     let c = super::db::DbClient::new()?.get_conn()?;
     if !c.table_exists(None, "player_development")? {
         return Ok(None);
     }
-    Ok(c.query_row("SELECT origin,draft_pick FROM player_development WHERE player_id=? AND draft_pick IS NOT NULL",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?)
+    let year = if c.table_exists(None, "season_turnover")? {
+        c.query_row(
+            "SELECT season FROM season_turnover WHERE incoming=?",
+            [id],
+            |r| r.get::<_, u16>(0),
+        )
+        .optional()?
+    } else {
+        None
+    };
+    Ok(c.query_row("SELECT origin,draft_pick FROM player_development WHERE player_id=? AND draft_pick IS NOT NULL",[id],|r|Ok((r.get(0)?,r.get(1)?,year))).optional()?)
 }
 
 /// Avoid a full name-table scan for every draft candidate.

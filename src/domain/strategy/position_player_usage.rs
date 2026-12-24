@@ -302,6 +302,45 @@ impl<'a> PositionPlayers<'a> {
             .map(|(id, replacement, position, _)| (id, replacement, position))
     }
 
+    // A direct defensive replacement keeps the rest of the bench available.
+    pub fn development_hit(
+        &self,
+        game: &GameResult,
+        active: &ActivePlayer,
+    ) -> Option<PinchHit<'a>> {
+        let pos = active.fielding_position.unwrap_or(Position::DH);
+        let outgoing = self.team.players.iter().find(|p| p.info.id == active.id)?;
+        if pos == Position::P || outgoing.info.age_on(game.actual_date)? <= 25 {
+            return None;
+        }
+        // Keep late bench cover if a five-run game becomes close again.
+        if game
+            .player_entries
+            .iter()
+            .filter(|e| {
+                e.position == Position::PH
+                    && self.team.players.iter().any(|p| p.info.id == e.player_id)
+            })
+            .count()
+            >= 2
+        {
+            return None;
+        }
+        let hitter = self
+            .bench(game)
+            .filter(|p| {
+                p.info.age_on(game.actual_date).is_some_and(|a| a <= 25)
+                    && (pos == Position::DH || p.can_play(pos))
+                    && self.fatigue(p.info.id, game) < 0.35
+            })
+            .max_by(|a, b| batting_score(a).total_cmp(&batting_score(b)))?;
+        Some(PinchHit {
+            hitter,
+            defender: hitter,
+            position: pos,
+        })
+    }
+
     pub fn pinch_hit(&self, game: &GameResult, active: &ActivePlayer) -> Option<PinchHit<'a>> {
         let outgoing = self.team.players.iter().find(|p| p.info.id == active.id)?;
         let position = active.fielding_position.unwrap_or(Position::DH);
@@ -371,6 +410,47 @@ mod tests {
         policy.opportunities = Some(&promoted);
         let change = policy.pinch_hit(&game, catcher).unwrap();
         assert_eq!((change.hitter.info.id, change.defender.info.id), (11, 11));
+    }
+
+    #[test]
+    fn development_hitter_requires_youth_and_cover() {
+        use crate::domain::{
+            random_provider::FixedRng,
+            shared::player_bio::PlayerBio,
+            test_support::{team, test_date},
+        };
+        let mut club = team(1, "Home", 1);
+        club.players[1] = player(2, Position::C, None);
+        let date = test_date();
+        let mut rng = FixedRng::new(0.);
+        club.players[1].info.bio = Some(PlayerBio::generate(34, date, &mut rng));
+        let lineup = club.lineup(&mut rng).unwrap();
+        let game = GameResult::new(1, date, &lineup.players, &[]);
+        let catcher = lineup.players.iter().find(|p| p.id == 2).unwrap();
+        for (id, pos, age) in [
+            (11, Position::CF, 21),
+            (12, Position::C, 29),
+            (13, Position::C, 22),
+        ] {
+            let mut p = player(id, pos, None);
+            p.info.bio = Some(PlayerBio::generate(age, date, &mut rng));
+            club.players.push(p);
+        }
+        let policy = PositionPlayers {
+            team: &club,
+            entering: &BTreeMap::new(),
+            opportunities: None,
+            pending: None,
+        };
+        assert_eq!(
+            policy
+                .development_hit(&game, catcher)
+                .unwrap()
+                .hitter
+                .info
+                .id,
+            13
+        );
     }
 
     #[test]

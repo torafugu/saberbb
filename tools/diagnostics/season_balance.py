@@ -46,12 +46,12 @@ def lines(db, year, kind):
     fields = FIELDS[kind].split()
     sums = ",".join(f"SUM(c.{name})" for name in fields)
     # Aggregate across trades before deciding whether a player is a regular.
-    for birth, *values in db.execute(f"""
-            SELECT p.birth_date,{sums}
+    for pid, birth, *values in db.execute(f"""
+            SELECT c.player_id,p.birth_date,{sums}
             FROM game g JOIN game_{kind}_stat_cache c ON c.game_id=g.id
             LEFT JOIN player_info p ON p.id=c.player_id
             WHERE {PLAYED} AND g.season=? GROUP BY c.player_id""", (year,)):
-        yield age_at_open(year, birth), dict(zip(fields, values))
+        yield pid, age_at_open(year, birth), dict(zip(fields, values))
 
 
 def ages(players):
@@ -104,15 +104,30 @@ def season(db, year, games, pending):
     # Use integer comparisons, even for uneven schedules.
     players = {role: [] for role in ROLES}
     b, p = Counter(), Counter()
-    for age, row in lines(db, year, "batting"):
+    entered = {}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='season_turnover'").fetchone():
+        entered = {pid: str(y+1) for pid, y in db.execute("SELECT incoming,season FROM season_turnover")}
+    cohorts = {role: Counter() for role in ROLES}
+    young = Counter()
+    by_age = {kind: defaultdict(Counter) for kind in FIELDS}
+    for pid, age, row in lines(db, year, "batting"):
+        if age is not None and age <= 25:
+            young["pa"] += row["pa"]
+        by_age["batting"][band(age)].update(row)
         b.update(row)
         if row["pa"] * teams >= 2 * team_games:
             players["batters"].append((age, row["pa"]))
-    for age, row in lines(db, year, "pitching"):
+            cohorts["batters"][entered.get(pid, "initial_or_unknown")] += 1
+    for pid, age, row in lines(db, year, "pitching"):
+        if age is not None and age <= 25:
+            young["outs"] += row["outs"]
+        by_age["pitching"][band(age)].update(row)
         p.update(row)
         if row["starts"] * teams * 10 >= team_games:
+            cohorts["starters"][entered.get(pid, "initial_or_unknown")] += 1
             players["starters"].append((age, row["outs"]))
         elif (row["games"] - row["starts"]) * teams * 5 >= team_games:
+            cohorts["relievers"][entered.get(pid, "initial_or_unknown")] += 1
             players["relievers"].append((age, row["outs"]))
     hits = b["single"] + b["double"] + b["triple"] + b["homerun"]
     bases = hits + b["double"] + 2 * b["triple"] + 3 * b["homerun"]
@@ -126,11 +141,20 @@ def season(db, year, games, pending):
                  k_rate=ratio(b["so"], b["pa"]), bb_rate=ratio(b["bb"], b["pa"]),
                  era=None if p["unclassified_runs"] else ratio(27 * p["earned_runs"], p["outs"]),
                  ra9=ratio(27 * runs, p["outs"]), whip=ratio(3 * (p["hits"] + p["bb"]), p["outs"]))
+    for line in by_age["batting"].values():
+        line["avg"] = ratio(sum(line[k] for k in ("single", "double", "triple", "homerun")), line["ab"])
+        line["k_rate"] = ratio(line["so"], line["pa"])
+    for line in by_age["pitching"].values():
+        line["era"] = None if line["unclassified_runs"] else ratio(27 * line["earned_runs"], line["outs"])
+        line["k9"] = ratio(27 * line["so"], line["outs"])
     groups = {role: ages(rows) for role, rows in players.items()}
     for role, group in groups.items():
+        group["entry_year_counts"] = cohorts[role]
         group["coverage"] = ratio(group["workload"], b["pa"] if role == "batters" else p["outs"])
-    return dict(year=year, games=games, pending=pending, teams=teams, runs=runs,
+    return dict(year=year, age_stats=by_age, games=games, pending=pending, teams=teams, runs=runs,
                 games_per_team=team_games / teams, games_behind_by_league=gaps,
+                under26_pa_share=ratio(young["pa"], b["pa"]),
+                under26_outs_share=ratio(young["outs"], p["outs"]),
                 batting=b, pitching=p, rates=rates, core=groups)
 
 
@@ -165,6 +189,11 @@ def audit(db, limit=10, start=None, end=None, include_partial=False):
                 WHERE t.season=?""", (row["year"],)).fetchall()
             row["turnover"] = dict(total=len(events), exits=Counter(reason for reason, _ in events),
                                    entrants=Counter(origin for _, origin in events))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='game_player_injury'").fetchone():
+        for row in rows:
+            row["injuries"] = dict(db.execute(f"""
+                SELECT i.severity,COUNT(*) FROM game_player_injury i JOIN game g ON g.id=i.game_id
+                WHERE {PLAYED} AND g.season=? GROUP BY i.severity""", (row["year"],)))
     complete = [r for r in rows if not r["pending"]]
     trend = None
     if len(complete) >= 2:
@@ -256,6 +285,12 @@ tbody tr:hover{background:#e2f3f1}small{display:block;color:#496472}i{display:bl
          fmt(max(r["games_behind_by_league"].values(), default=None), ".1f")]
         for year, r in zip(years, rows)]))
     out.append("<p>自責点の未分類がある年は防御率を省略。最大ゲーム差は現在のリーグ区分で各リーグの勝敗差の幅を2で割り、最大値を表示。</p>")
+    out.append("<h2>若手起用と負傷</h2>25歳以下の担当割合は主力以外を含む。初期・不明は入団履歴がない主力人数。")
+    out.append(table(["年度", "若手打席率", "若手投球アウト率", "初期・不明 打者", "同 先発", "同 救援", "負傷件数"], [
+        [year, fmt(r["under26_pa_share"], ".1%"), fmt(r["under26_outs_share"], ".1%"),
+         *[r["core"][role]["entry_year_counts"].get("initial_or_unknown", 0) for role in ROLES],
+         sum(r["injuries"].values()) if "injuries" in r else "—"]
+        for year, r in zip(years, rows)]))
     if any("turnover" in r for r in rows):
         body = []
         for year, r in zip(years, rows):

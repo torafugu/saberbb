@@ -12,8 +12,8 @@ pub(super) fn Career(id: i64, pitcher: bool) -> Element {
         Some(Ok(None)) => rsx! {p{class:"empty",{tr("記録なし")}}},
         Some(Ok(Some(data))) => rsx! {
             section { class:"panel",
-                if let Some((origin, pick)) = &data.draft {
-                    p { {draft_label(origin, *pick)} }
+                if let Some((origin, pick, year)) = &data.draft {
+                    p { {draft_label(origin, *pick, *year)} }
                 }
                 if !data.pitches.is_empty() {
                     h3 { {bilingual("球種の習得状況".into(), "Pitch development".into())} }
@@ -51,12 +51,18 @@ pub(super) fn Career(id: i64, pitcher: bool) -> Element {
     }
 }
 
-fn draft_label(origin: &str, pick: u16) -> String {
+fn draft_label(origin: &str, pick: u16, year: Option<u16>) -> String {
     let (ja, en) = match origin {
         "HighSchool" => ("高卒", "High school"),
         "University" => ("大卒", "University"),
         _ => ("社会人", "Corporate league"),
     };
+    if let Some(y) = year {
+        return bilingual(
+            format!("{y}年ドラフト 全体第{pick}位 ・ {ja}"),
+            format!("{y} draft #{pick} · {en}"),
+        );
+    }
     bilingual(
         format!("創設ドラフト 全体第{pick}位 ・ {ja}"),
         format!("Founding draft #{pick} · {en}"),

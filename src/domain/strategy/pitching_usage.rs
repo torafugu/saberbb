@@ -35,6 +35,8 @@ pub enum PitcherRole {
 
 #[derive(Default)]
 pub(crate) struct Plan {
+    today: chrono::NaiveDate,
+    development: bool,
     pub starter: Option<i64>,
     pub roles: BTreeMap<i64, PitcherRole>,
     pub usage: BTreeMap<i64, Usage>,
@@ -137,6 +139,8 @@ impl<'a> PitchingStaff<'a> {
         let manager = team.manager.as_ref().map_or(0, |m| m.id);
         let policy = history.policies.get(&team.id).copied().unwrap_or_default();
         let mut plan = Plan {
+            today: history.today,
+            development: history.development_teams.contains(&team.id),
             policy,
             ..Default::default()
         };
@@ -177,7 +181,10 @@ impl<'a> PitchingStaff<'a> {
                     Some((_, old)) if *old == role => 0.10,
                     _ => 0.,
                 };
-                base + bonus
+                let audition = plan.development
+                    && role == Starter
+                    && c.player.info.age_on(history.today).is_some_and(|a| a <= 25);
+                base + bonus + if audition { 0.15 } else { 0. }
             };
             pool.sort_by(|a, b| score(b).total_cmp(&score(a)));
             for c in pool.drain(..slots.min(pool.len())) {
@@ -305,6 +312,16 @@ impl<'a> PitchingStaff<'a> {
                 Starter => 5,
                 Closer if !close => 4,
                 _ => 3,
+            };
+            let fit = if inning >= 7
+                && (lead.abs() >= 5 || (plan.development && !close))
+                && tier <= 1
+                && matches!(role(id), Middle | Long | MopUp)
+                && c.player.info.age_on(plan.today).is_some_and(|a| a <= 25)
+            {
+                -1
+            } else {
+                fit
             };
             // A light workload is a small deduction, not an automatic veto.
             (

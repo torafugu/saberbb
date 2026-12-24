@@ -47,6 +47,7 @@ impl Policy {
 
 #[derive(Clone, Default)]
 pub struct History {
+    pub development_teams: std::collections::BTreeSet<u16>,
     pub policies: BTreeMap<u16, Policy>,
     pub previous: BTreeMap<i64, (NaiveDate, PitcherRole)>,
     pub streak: BTreeMap<i64, u8>,
