@@ -61,3 +61,5 @@ CSVはUTF-8 BOM付きで1選手6行。投手は球速・制球・スタミナ、
 - early は入団後5年、veteran はシーズン開始時31〜35歳のみ高負荷で、その他は標準。rest は early の6〜7年目を試合なし（練習継続）に変更する。
 - `policies.live.scenarios.rest.pitcher.HighSchool` の `mean_wear`、`mean_permanent`、`players_with_permanent` は疲労平均、永久損耗平均、永久損耗のある人数。`skills.velocity.annual_mean` は平均球速。添字0が入団時、5が5年経過時。ピークは同値のうち最初を採用する。
 - バランス設定の「勤続疲労」でリーグごとに変更できる。未設定の既存リーグも次の年度更新から live を使う。過去の記録や累積値の再計算は行わない。両診断コマンドの既定値はプログラムの live で、リーグの設定は読み込まない。試合結果・怪我・引退・起用選抜は比較に含まない。
+
+実際のセーブで投打バランスと年齢分布の推移を確認するには [公式戦の年度比較](season_balance.md) を参照。
