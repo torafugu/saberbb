@@ -66,6 +66,7 @@ const ATTRS: &[(&str, &str, Skill, f64)] = &[
     ("running_skills", "speed", Speed, 1.),
     ("batter_info", "batting_eye", Eye, 1.),
     ("batter_info", "bat_control", BatControl, 1.),
+    ("batter_info", "swing_timing", Timing, 1.),
     ("batter_info", "swing_speed", Power, 1.),
     ("pitcher_info", "velocity", Velocity, 1.),
     ("pitcher_info", "control", Command, 1.),
@@ -138,6 +139,9 @@ pub(crate) fn advance(c: &Connection, year: u16) -> Result<()> {
         profiles.insert(id, (before, after));
     }
     drop(rows);
+    if !super::fielding_scoring::has_column(c, "batter_info", "swing_timing")? {
+        c.execute_batch("ALTER TABLE batter_info ADD COLUMN swing_timing REAL")?;
+    }
     let mut history=c.prepare("INSERT INTO player_ability_history VALUES(?,?,?,?,?) ON CONFLICT(player_id,season,attribute) DO UPDATE SET value=excluded.value,potential=excluded.potential")?;
     for &(table, col, skill, sign) in ATTRS {
         let role = if table == "fielder_info" {
@@ -151,7 +155,13 @@ pub(crate) fn advance(c: &Connection, year: u16) -> Result<()> {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, i64>(1)?,
-                    r.get::<_, f64>(2)?,
+                    if matches!(skill, Timing) {
+                        let id = r.get(1)?;
+                        r.get::<_, Option<f64>>(2)?.unwrap_or_else(||
+                            crate::domain::shared::player::BatterInfo::initial_swing_timing(id))
+                    } else {
+                        r.get::<_, f64>(2)?
+                    },
                     r.get::<_, String>(3)?,
                 ))
             })?
@@ -177,7 +187,8 @@ pub(crate) fn advance(c: &Connection, year: u16) -> Result<()> {
     for (id, (before, after)) in profiles {
         for (season, profile) in [(year, before), (year + 1, after)] {
             if let Some(curves) = profile.curves {
-                let gaps = curves.map(|c| c.span * (1. - c.mastery));
+                let gaps: Vec<_> = curves.into_iter().chain(profile.timing_curve)
+                    .map(|c| c.span * (1. - c.mastery)).collect();
                 learning.execute(params![id, season, serde_json::to_string(&gaps)?])?;
             }
         }
@@ -236,8 +247,15 @@ mod tests {
         assert_eq!(
             c.query_row("SELECT count(*) FROM player_ability_history", [], |r| r
                 .get::<_, i64>(0))?,
-            30
+            33
         );
+        let initial = crate::domain::shared::player::BatterInfo::initial_swing_timing(1);
+        let (first, last, spread): (f64, f64, f64) = c.query_row(
+            "SELECT max(CASE WHEN season=2026 THEN value END),max(CASE WHEN season=2028 THEN value END),
+             max(potential)-min(potential) FROM player_ability_history WHERE attribute='batter_info.swing_timing'",
+            [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+        assert_eq!(first, initial);
+        assert!(last > first && spread < 1e-10);
         assert!(c.query_row("SELECT max(potential)-min(potential) FROM player_ability_history WHERE attribute='batter_info.batting_eye'",[],|r|r.get::<_,f64>(0))?<1e-10);
         Ok(())
     }

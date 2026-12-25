@@ -22,6 +22,9 @@ svg{width:100%;display:block}text{font:13px system-ui;fill:#4c6475}.legend{font-
 <section><h2>スイングとコンタクト</h2>
 <p>空振り率とファウル率はスイング数が分母です。ボール球スイング率はゾーン外の投球のうち振った割合です。</p>
 <div class="scroll" id="contact"></div></section>
+<section><h2>タイミングとバット軌道</h2>
+<p>計測項目が揃ったスイングのみ。時間は絶対誤差、軌道はタイミングによる横ずれを除いた距離の平均です。実行時の変化は補正後から最終値までの差の大きさです。</p>
+<div class="scroll" id="errors"></div></section>
 <section><h2>打席結果</h2>
 <p>球種やカウントの指定時は、その条件の球で決着した打席を分母にします。右上のグラフは全打席を分母にするため、各球種がリーグの三振率に占める割合を比較できます。</p>
 <div class="scroll" id="results"></div></section>
@@ -32,7 +35,8 @@ const $=id=>document.getElementById(id),years=data.seasons;
 const locations={pitches:'投球数',pitch_share:'投球割合',mean_error:'平均誤差',rmse:'二乗平均平方根',mean_abs_x:'横の絶対誤差',mean_abs_y:'縦の絶対誤差',aim_zone_rate:'ゾーン内狙い率',zone_rate:'ゾーン内率',far_rate:'大外れ率',mean_aim_x:'狙いX',mean_aim_y:'狙いY',mean_actual_x:'実際X',mean_actual_y:'実際Y'};
 const contact={swings:'スイング',misses:'空振り',whiff_rate:'空振り率',zone_whiff_rate:'ゾーン内空振り率',zone_swing_rate:'ゾーン内スイング率',chase_rate:'ボール球スイング率',chase_whiff_rate:'ゾーン外空振り率',foul_rate:'ファウル率'};
 const results={pa:'打席',strikeouts:'三振',called_k:'見逃し',swinging_k:'空振り三振',unknown_k:'不明',k_rate:'三振率',called_k_rate:'見逃し三振率',swinging_k_rate:'空振り三振率',bb_rate:'四球率',hbp_rate:'死球率'};
-const labels={...locations,...contact,...results};
+const errors={measured_swings:'計測数',mean_adapted_ms:'補正後 ms',mean_execution_ms:'実行時の変化 ms',mean_final_ms:'最終 ms',mean_adapted_mm:'補正後 mm',mean_execution_mm:'実行時の変化 mm',mean_final_mm:'最終 mm',zone_measured_swings:'ゾーン内計測数',mean_zone_final_ms:'ゾーン内 ms',mean_zone_final_mm:'ゾーン内 mm'};
+const labels={...locations,...contact,...errors,...results};
 const percent=k=>k.endsWith('_rate')||k==='pitch_share';
 const fmt=(k,v)=>v==null?'—':percent(k)?(100*v).toFixed(2)+'%':(k.startsWith('mean_')||k==='rmse')?v.toFixed(3):v.toLocaleString('ja');
 $('period').textContent=years[0].year+' — '+years.at(-1).year+'　'+years.reduce((sum,s)=>sum+s.games,0).toLocaleString('ja')+' 試合';
@@ -70,7 +74,7 @@ function render(){
  $('notice').textContent=years.some(s=>s.overall.unknown_k)?'判定不明の三振があります。内訳と三振総数に差があります。':'';
  chart('trend',labels[key],[[labels[key],rows.map(d=>d[key])]],percent(key));
  chart('strikeouts','三振の内訳（全打席比）',[['空振り三振','swinging_k'],['見逃し三振','called_k']].map(([name,k])=>[name,rows.map((d,i)=>d[k]==null||!years[i].overall.pa?null:d[k]/years[i].overall.pa)]),true);
- for(const [id,cols] of [['location',locations],['contact',contact],['results',results]]){
+ for(const [id,cols] of [['location',locations],['contact',contact],['errors',errors],['results',results]]){
   $(id).innerHTML='<table><thead><tr><th>年度</th>'+Object.values(cols).map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+rows.map((d,i)=>'<tr><td>'+years[i].year+(years[i].pending?' 途中':'')+'</td>'+Object.keys(cols).map(k=>'<td>'+fmt(k,d[k])+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
  }
 }

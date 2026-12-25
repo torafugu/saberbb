@@ -27,7 +27,7 @@ FAR = 0.5
 PITCHES = """
 SELECT c.inning_seq,c.inning_tb,c.seq,c.ball,c.strike,p.pitch_type,p.aim_zone,
        p.aim_location_x,p.aim_location_y,p.actual_location_x,p.actual_location_y,
-       b.result,{decision},b.adjusted_contact_type
+       b.result,{decision},b.adjusted_contact_type,{errors}
 FROM count c
 LEFT JOIN player_game_pitching p ON p.game_id=c.game_id AND p.count_seq=c.seq
 LEFT JOIN player_game_batting b ON b.game_id=c.game_id AND b.count_seq=c.seq
@@ -80,7 +80,18 @@ class Totals:
     swinging_k: int = 0
     unknown_k: int = 0
 
-    def add(self, aim, ax, ay, x, y, result, decision, contact):
+    measured_swings: int = 0
+    zone_measured_swings: int = 0
+    adapted_ms: float = 0.
+    adapted_mm: float = 0.
+    execution_ms: float = 0.
+    execution_mm: float = 0.
+    final_ms: float = 0.
+    final_mm: float = 0.
+    zone_final_ms: float = 0.
+    zone_final_mm: float = 0.
+
+    def add(self, aim, ax, ay, x, y, result, decision, contact, errors):
         dx, dy = x-ax, y-ay
         zone = abs(x) <= 1 and abs(y) <= 1
         self.pitches += 1
@@ -109,6 +120,21 @@ class Totals:
         self.swinging_k += result == "Strikeout" and swing
         self.swings += swing
         self.inside_swings += zone and swing
+        if swing and all(v is not None and math.isfinite(v) for v in errors):
+            ax0, az0, at, fx, fz, ft, timing_x = errors
+            # Remove timing displacement before computing spatial error.
+            fx -= timing_x
+            self.measured_swings += 1
+            self.adapted_ms += 1000 * abs(at)
+            self.adapted_mm += 1000 * math.hypot(ax0, az0)
+            self.execution_ms += 1000 * abs(ft - at)
+            self.execution_mm += 1000 * math.hypot(fx - ax0, fz - az0)
+            self.final_ms += 1000 * abs(ft)
+            self.final_mm += 1000 * math.hypot(fx, fz)
+            if zone:
+                self.zone_measured_swings += 1
+                self.zone_final_ms += 1000 * abs(ft)
+                self.zone_final_mm += 1000 * math.hypot(fx, fz)
         miss = result == "StrikeSwung" or (result == "Strikeout" and swing)
         self.misses += miss
         self.inside_misses += zone and miss
@@ -123,6 +149,10 @@ class Totals:
         k = self.called_k + self.swinging_k + self.unknown_k
         outside_swings = self.swings - self.inside_swings
         d = asdict(self)
+        for key in tuple(d):
+            if key.endswith(("_ms", "_mm")):
+                count = self.zone_measured_swings if key.startswith("zone_") else self.measured_swings
+                d["mean_" + key] = ratio(d.pop(key), count)
         for key in ("distance", "squared", "abs_x", "abs_y"):
             del d[key]
         for key in ("aim_x", "aim_y", "actual_x", "actual_y"):
@@ -147,7 +177,7 @@ def game_rows(db, sql, gid, groups):
     before = None
     seen = 0
     balls = strikes = 0
-    for inning, side, seq, after_b, after_s, kind, aim, ax, ay, x, y, result, decision, contact in db.execute(sql, (gid,)):
+    for inning, side, seq, after_b, after_s, kind, aim, ax, ay, x, y, result, decision, contact, *errors in db.execute(sql, (gid,)):
         if before != (inning, side):
             balls = strikes = 0
             before = inning, side
@@ -162,7 +192,7 @@ def game_rows(db, sql, gid, groups):
             continue
         if result is None or any(v is None or not math.isfinite(v) for v in (ax, ay, x, y)):
             raise ValueError(f"game {gid}, seq {seq}: missing outcome or invalid location")
-        groups[kind, count].add(aim, ax, ay, x, y, result, decision, contact)
+        groups[kind, count].add(aim, ax, ay, x, y, result, decision, contact, errors)
     expected = db.execute("SELECT count(*) FROM player_game_pitching WHERE game_id=?", (gid,)).fetchone()[0]
     if not expected or seen != expected:
         raise ValueError(f"game {gid}: {seen}/{expected} pitches matched to count events")
@@ -188,7 +218,10 @@ def season(db, sql, year, ids, pending):
 
 def audit(db, limit=30, start=None, end=None, include_partial=False, progress=False):
     cols = {row[1] for row in db.execute("PRAGMA table_info(player_game_batting)")}
-    sql = PITCHES.format(decision="b.decision_swung" if "decision_swung" in cols else "NULL")
+    names = ("adapted_horizontal_offset_m", "adapted_vertical_offset_m", "adapted_timing_offset_sec",
+             "contact_offset_x_m", "contact_offset_z_m", "timing_error", "timing_impact_x_m")
+    errors = ",".join("b." + k if k in cols else "NULL" for k in names)
+    sql = PITCHES.format(errors=errors, decision="b.decision_swung" if "decision_swung" in cols else "NULL")
     games, pending = defaultdict(list), defaultdict(int)
     for year, gid, date, weather in db.execute("""
             SELECT season,id,actual_date,weather FROM game

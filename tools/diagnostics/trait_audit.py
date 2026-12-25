@@ -26,6 +26,8 @@ SKILLS = {
     "reaction": ("fielder_info.reaction", .04, {"vision": .6, "spatial": .4}),
     "velocity": ("pitcher_info.velocity", 1.6, {"explosiveness": .75, "flexibility": .25}),
     "control": ("pitcher_info.control", .45, {"coordination": .8, "flexibility": .2}),
+    "swing_timing": ("batter_info.swing_timing", 0.,
+                     {"coordination": .4, "vision": .3, "learning": .2, "spatial": .1}),
 }
 
 
@@ -146,7 +148,9 @@ def collect(db, start=None, end=None, founding=False):
         profile = json.loads(profile)
         if founding and profile.get("body"):
             raise ValueError("New draft model detected. Omit --founding-525.")
-        curves = profile.get("curves")
+        curves = profile.get("curves") or []
+        if curves and profile.get("timing_curve"):
+            curves = [*curves, profile["timing_curve"]]
         age = profile["age"] + start - year if year and "age" in profile else None
         for i, (key, (column, span, weights)) in enumerate(SKILLS.items()):
             if (pid, key) not in history[start] or (pid, key) not in history[end]:
@@ -162,15 +166,15 @@ def collect(db, start=None, end=None, founding=False):
             row = dict(id=pid, last_name=last, first_name=first, position=pos, origin=origin,
                        skill=key, start=start, end=end, initial=a*unit, final=b*unit,
                        growth=(b-a)*unit*sign, ceiling=cap*unit, headroom=(cap-a)*unit*sign,
-                       latest_rate=curves[i]["rate"] if curves else None,
-                       latest_mastery=curves[i]["mastery"] if curves else None)
+                       latest_rate=curves[i]["rate"] if i < len(curves) else None,
+                       latest_mastery=curves[i]["mastery"] if i < len(curves) else None)
             observed = [(y, sign*values[pid, key][0]) for y, values in history.items()
                         if start <= y <= end and (pid, key) in values]
             peak = max(sorted(observed), key=lambda entry: entry[1])[0]
             row.update(start_age=age, peak_age=age+peak-start if age is not None else None,
                        peak_at_boundary=peak in (start, end), learned_growth=None,
                        physical_growth=None, learning_fraction=None)
-            if (pid, start) in gaps and (pid, end) in gaps:
+            if all(i < len(gaps.get((pid, y), ())) for y in (start, end)):
                 room = gaps[pid, start][i]
                 learned = room - gaps[pid, end][i]
                 row.update(learned_growth=learned*unit, physical_growth=row["growth"]-learned*unit,

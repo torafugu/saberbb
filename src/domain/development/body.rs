@@ -25,7 +25,7 @@ impl Body {
                 Throw => (strength, burst, 0.75),
                 Power => (strength, burst, 0.85),
                 Stamina => (endurance, strength, 0.9),
-                Reaction | Eye | Command | BatControl => (neural, burst, 0.9),
+                Reaction | Eye | Command | BatControl | Timing => (neural, burst, 0.9),
             };
             let specific = draw();
             let factor = |i: usize| 0.7 * (mix * a[i] + (1. - mix) * b[i]) + 0.3 * specific[i];
@@ -45,7 +45,9 @@ impl Career {
         let (peak, onset, ..) = Self::weights(s);
         let (age, plateau, maturation, decline, strain) = match &self.body {
             Some(body) => {
-                let b = body[s as usize];
+                // Timing and bat path rely on the same motor aging clock.
+                let clock = if matches!(s, Timing) { BatControl } else { s };
+                let b = body[clock as usize];
                 (
                     self.age - 0.55 * self.maturity - b.peak,
                     b.plateau,
@@ -61,7 +63,7 @@ impl Career {
         // Reading a pitch and correcting the bat path share neural aging.
         // Keep learned technique intact. The additional deficit starts after 31.
         let tracking = match s {
-            Eye | BatControl => {
+            Eye | BatControl | Timing => {
                 0.008 * self.decline * decline * (age - 31. - plateau).max(0.).powi(2)
             }
             _ => 0.,

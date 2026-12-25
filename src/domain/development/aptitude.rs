@@ -39,6 +39,8 @@ impl Traits {
             Speed => self.explosiveness,
             Velocity | Throw => 0.75 * self.explosiveness + 0.25 * self.flexibility,
             Power => 0.8 * self.explosiveness + 0.2 * self.coordination,
+            Timing => 0.4 * self.coordination + 0.3 * self.vision
+                + 0.2 * self.learning + 0.1 * self.spatial,
             Eye => 0.75 * self.vision + 0.25 * self.learning,
             Command => 0.8 * self.coordination + 0.2 * self.flexibility,
             BatControl => 0.65 * self.coordination + 0.35 * self.spatial,
@@ -53,6 +55,7 @@ impl Traits {
             Speed => (0.65, 1.),
             Throw => (0.55, 0.75),
             Power => (0.60, 0.80),
+            Timing => (0.40, 0.40),
             Eye => (0.40, 0.75),
             BatControl => (0.40, 0.65),
             Stamina => (0.55, 0.70),
@@ -60,8 +63,11 @@ impl Traits {
             Velocity => (0.60, 0.75),
             Command => (0.40, 0.80),
         };
-        let z =
-            (self.affinity(s) - 0.5) * (12. / (primary.powi(2) + (1. - primary).powi(2))).sqrt();
+        let variance = match s {
+            Timing => 0.4_f64.powi(2) + 0.3_f64.powi(2) + 0.2_f64.powi(2) + 0.1_f64.powi(2),
+            _ => primary.powi(2) + (1. - primary).powi(2),
+        };
+        let z = (self.affinity(s) - 0.5) * (12. / variance).sqrt();
         let sign = if matches!(s, Reaction) { -1. } else { 1. };
         mean + (1. - weight * weight).sqrt() * (raw - mean) + sign * weight * z * sd
     }
@@ -80,6 +86,20 @@ pub(crate) struct Curve {
 
 impl Career {
     pub fn individualize(&mut self, traits: Traits, legacy: bool) {
+        if self.timing_curve.is_none() {
+            let mut rng = StdRng::seed_from_u64(traits.seed ^ 0x711e_5a17);
+            let (_, _, physical, technique, span) = Self::weights(Timing);
+            let learned = 1. - physical;
+            let cognition = learned - technique;
+            let gap = (technique * (1. - self.technique) + cognition * (1. - self.cognition)) / learned;
+            let rate = (technique * self.technique_rate + cognition * self.cognition_rate) / learned;
+            self.timing_curve = Some(Curve {
+                mastery: 1. - gap * rng.random::<f64>().powi(2),
+                rate: rate * (0.18 + 1.25 * rng.random::<f64>() + 0.35 * traits.learning
+                    + 0.22 * traits.affinity(Timing)),
+                span: span * learned,
+            });
+        }
         if self.curves.is_some() {
             return;
         }
@@ -114,9 +134,11 @@ impl Career {
     }
     pub(super) fn advance_skills(&mut self, l: Load) {
         if let Some(curves) = &mut self.curves {
-            for (s, c) in SKILLS.into_iter().zip(curves) {
+            for (s, c) in SKILLS.into_iter().zip(curves)
+                .chain(self.timing_curve.iter_mut().map(|c| (Timing, c))) {
                 let (exposure, practice) = match s {
                     Velocity | Command | Stamina => (l.pitches / 2600., 0.55),
+                    Timing => (l.batting / 2., 0.30),
                     Eye => (l.batting / 2., 0.15),
                     BatControl | Power => (l.batting / 2., 0.55),
                     Throw | Reaction => (l.fielding / 32., 0.55),
@@ -133,6 +155,34 @@ impl Career {
 mod tests {
     use super::*;
     use crate::domain::development::Origin;
+    #[test]
+    fn timing_migrates_without_rerolling_and_responds_to_experience_and_age() {
+        let traits = Traits::new(23);
+        let mut original = Career::new(Origin::HighSchool, 18., || 0.5);
+        original.individualize(traits, false);
+        let mut saved = serde_json::to_value(original).unwrap();
+        saved.as_object_mut().unwrap().remove("timing_curve");
+        let mut starter: Career = serde_json::from_value(saved).unwrap();
+        starter.individualize(traits, true);
+        for s in SKILLS.into_iter().chain([Timing]) {
+            assert!((original.deficit(s) - starter.deficit(s)).abs() < 1e-10);
+        }
+        let mut bench = starter;
+        for _ in 0..10 {
+            starter.advance(Load { batting: 2., ..Default::default() }, false);
+            bench.advance(Load::default(), false);
+            assert!(starter.deficit(Timing) >= 0.);
+        }
+        let peak = starter.deficit(Timing);
+        assert!(peak < bench.deficit(Timing));
+        starter.individualize(traits, true);
+        assert_eq!(peak, starter.deficit(Timing));
+        for _ in 0..15 {
+            starter.advance(Load::default(), false);
+        }
+        assert!(starter.deficit(Timing) > peak);
+    }
+
     #[test]
     fn migration_preserves_ceiling_and_growth_is_independent() {
         let mut a = Career::new(Origin::HighSchool, 18., || 0.5);

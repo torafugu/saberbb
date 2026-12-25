@@ -46,6 +46,20 @@ class SeasonPitches(unittest.TestCase):
                 (1,7,'Out',1,'SolidContact'),(4,1,'Single',1,'SolidContact');
         """)
 
+    def test_timing_displacement_and_missing_measurements(self):
+        self.assertIsNone(audit.audit(self.db)["seasons"][0]["overall"]["mean_final_ms"])
+        for key, v in zip(("adapted_horizontal_offset_m", "adapted_vertical_offset_m",
+                           "adapted_timing_offset_sec", "contact_offset_x_m", "contact_offset_z_m",
+                           "timing_error", "timing_impact_x_m"), (0, .004, -.002, .023, .004, .001, .020)):
+            self.db.execute(f"ALTER TABLE player_game_batting ADD COLUMN {key} REAL")
+            self.db.execute(f"UPDATE player_game_batting SET {key}=? WHERE count_seq IN (1,4)", (v,))
+        d = audit.audit(self.db)["seasons"][0]["overall"]
+        self.assertEqual(d["measured_swings"], 1)
+        self.assertAlmostEqual(d["mean_zone_final_mm"], 5)
+        self.assertAlmostEqual(d["mean_execution_mm"], 3)
+        self.assertAlmostEqual(d["mean_execution_ms"], 3)
+        self.assertAlmostEqual(d["mean_final_ms"], 1)
+
     def test_pre_pitch_count_and_denominators(self):
         self.db.execute("PRAGMA query_only=ON")
         row, = audit.audit(self.db)["seasons"]

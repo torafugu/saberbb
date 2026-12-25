@@ -18,13 +18,14 @@ LABELS = {
     "control": "制球力", "velocity": "基準球速 (km/h)", "stamina": "スタミナ",
     "mastery": "実戦球種の平均習熟度", "arsenal": "実戦球種数（直球含む）",
     "batting_eye": "選球眼", "bat_control": "バットコントロール",
+    "swing_timing": "スイングタイミング",
     "swing_speed": "スイング速度 (m/s)",
 }
 FIELDS = {"pitcher_info": ("control", "velocity", "stamina"),
           "batter_info": ("batting_eye", "bat_control", "swing_speed")}
 GROUPS = {"all": "全在籍選手", "played": "出場選手", "core": "主力",
           "rookies": "年度更新で入団", **{b: b + "歳" for b in balance.BANDS[:-1]}}
-STATS = ("n", "missing", "mean", "sd", "min", "p10", "p25", "p50", "p75", "p90",
+STATS = ("n", "reconstructed", "missing", "mean", "sd", "min", "p10", "p25", "p50", "p75", "p90",
          "max", "weighted_mean", "paired_n", "paired_change")
 
 
@@ -79,7 +80,7 @@ def snapshot(db, year, current, roster):
                 WHERE season=? AND (attribute LIKE 'pitcher_info.%' OR attribute LIKE 'batter_info.%')""",
                                            (year,)):
             table, _, key = attr.partition(".")
-            if pid in roster and key in FIELDS.get(table, ()):
+            if pid in roster and (key in FIELDS.get(table, ()) or attr == "batter_info.swing_timing"):
                 values[key][pid] = value
         for pid, mastery in db.execute("""
                 SELECT player_id,mastery_before FROM pitch_development_history
@@ -128,6 +129,13 @@ def audit(db, limit=30, start=None, end=None, include_partial=False):
     for y, old, new in db.execute("SELECT season,outgoing,incoming FROM season_turnover"):
         arrivals[new], exits[old] = y+1, y
     seasons, warnings = [], []
+    # Timing was fixed until its first recorded rollover, including for retirees.
+    stored, first = {}, {}
+    if any(r[1] == "swing_timing" for r in db.execute("PRAGMA table_info(batter_info)")):
+        stored = dict(db.execute("SELECT player_id,swing_timing FROM batter_info WHERE swing_timing IS NOT NULL"))
+    for pid, y, v in db.execute("""SELECT player_id,season,value FROM player_ability_history
+            WHERE attribute='batter_info.swing_timing' ORDER BY season"""):
+        first.setdefault(pid, (y, v))
     previous = {}
     for row in summary["seasons"]:
         year = row["year"]
@@ -137,6 +145,14 @@ def audit(db, limit=30, start=None, end=None, include_partial=False):
         roster = {i for i in active | exits.keys()
                   if arrivals.get(i, year) <= year <= exits.get(i, current)}
         values = snapshot(db, year, current, roster)
+        reconstructed = set()
+        for pid in roster - pitchers:
+            since, value = first.get(pid, (current, stored.get(pid)))
+            if year == current and pid in stored:
+                values["swing_timing"][pid] = stored[pid]
+            elif year < since and value is not None:
+                values["swing_timing"][pid] = value
+                reconstructed.add(pid)
         weights, groups = usage(db, row, pitchers)
         groups["all"] = roster
         groups["rookies"] = {i for i in roster if arrivals.get(i) == year}
@@ -148,11 +164,14 @@ def audit(db, limit=30, start=None, end=None, include_partial=False):
             warnings.append(f"{year}: 在籍を確認できない出場選手 {len(set(weights)-roster)}人")
         stats = {}
         for key, data in values.items():
-            is_pitcher = key not in FIELDS["batter_info"]
+            is_pitcher = key not in FIELDS["batter_info"] and key != "swing_timing"
             pool = roster & pitchers if is_pitcher else roster - pitchers
             names = list(GROUPS) + (["starters", "relievers"] if is_pitcher else [])
             stats[key] = {g: distribution(data, groups[g] & pool, weights, previous.get(key, {}))
                           for g in names}
+            if key == "swing_timing":
+                for g in names:
+                    stats[key][g]["reconstructed"] = len(groups[g] & reconstructed)
             missing = stats[key]["all"]["missing"]
             if missing:
                 warnings.append(f"{year} {LABELS[key]}: {missing}人分の記録なし")

@@ -146,6 +146,7 @@ impl RosterStatus {
             for (key, v) in [
                 ("swing_speed", b.swing_speed),
                 ("bat_control", b.bat_control),
+                ("swing_timing", b.swing_timing()),
                 ("batting_eye", b.batting_eye),
             ] {
                 add("batter_info", key, "", String::new(), v);
