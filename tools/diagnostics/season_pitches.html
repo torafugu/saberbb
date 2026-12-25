@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SaberBB | 投球精度と三振</title>
+<style>
+*{box-sizing:border-box}body{background:#f2f5f7;color:#173649;margin:0;font:15px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1400px;margin:auto;padding:30px 3%}header,nav,.legend{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+header{justify-content:space-between}b{color:#08766b}h1{font-size:26px;margin:3px 0 16px}h2{font-size:18px;margin:0 0 8px}
+nav{background:#14374a;color:white;border-radius:10px;padding:14px}select{font:inherit;color:#14374a;padding:6px;border-radius:4px;border:0;margin-left:8px}
+section{background:white;padding:16px;border:1px solid #dce5ea;border-radius:10px;margin-top:16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,450px),1fr));gap:16px}
+svg{width:100%;display:block}text{font:13px system-ui;fill:#4c6475}.legend{font-size:13px}.legend span:before{content:'';background:var(--c);display:inline-block;width:14px;height:4px;vertical-align:middle;margin-right:6px}
+.scroll{overflow:auto}table{font-size:14px;white-space:nowrap;text-align:right;border-collapse:collapse;width:100%}td,th{padding:7px 10px;border-bottom:1px solid #e3ebef}th{background:#e8f0f4}tr:hover{background:#edfbf7}td:first-child,th:first-child{position:sticky;left:0;background:#edf3f6;font-weight:600}p{color:#496577;margin:8px 0}#notice{color:#a54520}
+</style>
+<main>
+<header><div><b>SaberBB　/　公式戦の一球記録</b><h1>投球精度と三振の推移</h1></div><strong id="period"></strong></header>
+<nav><label>対象<select id="filter"></select></label><label>比較する指標<select id="metric"></select></label></nav>
+<p id="notice"></p>
+<div class="grid"><section id="trend"></section><section id="strikeouts"></section></div>
+<section><h2>狙いと実際の投球位置</h2>
+<p>誤差はゾーンの半幅・半高をそれぞれ1とする座標で測定。大外れはゾーンの外縁から0.5以上離れた球です。</p>
+<div class="scroll" id="location"></div></section>
+<section><h2>スイングとコンタクト</h2>
+<p>空振り率とファウル率はスイング数が分母です。ボール球スイング率はゾーン外の投球のうち振った割合です。</p>
+<div class="scroll" id="contact"></div></section>
+<section><h2>打席結果</h2>
+<p>球種やカウントの指定時は、その条件の球で決着した打席を分母にします。右上のグラフは全打席を分母にするため、各球種がリーグの三振率に占める割合を比較できます。</p>
+<div class="scroll" id="results"></div></section>
+</main>
+<script>
+const data=/*REPORT*/;
+const $=id=>document.getElementById(id),years=data.seasons;
+const locations={pitches:'投球数',pitch_share:'投球割合',mean_error:'平均誤差',rmse:'二乗平均平方根',mean_abs_x:'横の絶対誤差',mean_abs_y:'縦の絶対誤差',aim_zone_rate:'ゾーン内狙い率',zone_rate:'ゾーン内率',far_rate:'大外れ率',mean_aim_x:'狙いX',mean_aim_y:'狙いY',mean_actual_x:'実際X',mean_actual_y:'実際Y'};
+const contact={swings:'スイング',misses:'空振り',whiff_rate:'空振り率',zone_whiff_rate:'ゾーン内空振り率',zone_swing_rate:'ゾーン内スイング率',chase_rate:'ボール球スイング率',chase_whiff_rate:'ゾーン外空振り率',foul_rate:'ファウル率'};
+const results={pa:'打席',strikeouts:'三振',called_k:'見逃し',swinging_k:'空振り三振',unknown_k:'不明',k_rate:'三振率',called_k_rate:'見逃し三振率',swinging_k_rate:'空振り三振率',bb_rate:'四球率',hbp_rate:'死球率'};
+const labels={...locations,...contact,...results};
+const percent=k=>k.endsWith('_rate')||k==='pitch_share';
+const fmt=(k,v)=>v==null?'—':percent(k)?(100*v).toFixed(2)+'%':(k.startsWith('mean_')||k==='rmse')?v.toFixed(3):v.toLocaleString('ja');
+$('period').textContent=years[0].year+' — '+years.at(-1).year+'　'+years.reduce((sum,s)=>sum+s.games,0).toLocaleString('ja')+' 試合';
+const options=[['全投球',s=>s.overall],['2ストライク後',s=>s.two_strikes]];
+for(const [key,title] of [['by_pitch','球種'],['by_count','カウント B-S']]){
+ for(const name of [...new Set(years.flatMap(s=>Object.keys(s[key])))].sort())
+   options.push([title+'　'+name,s=>s[key][name]??{}]);
+}
+options.forEach(([label],i)=>$('filter').add(new Option(label,i)));
+for(const [key,label] of Object.entries(labels)) $('metric').add(new Option(label,key));
+$('metric').value='mean_error';
+function chart(id,title,series,unit){
+ const colors=['#00776d','#ad4c26'],values=series.flatMap(s=>s[1]).filter(Number.isFinite);
+ let buf='<h2>'+title+'</h2>';
+ if(!values.length){$(id).innerHTML=buf+'対象データなし';return;}
+ const low=Math.min(...values),high=Math.max(...values),pad=(high-low)*.12||.01;
+ const min=low-pad,max=high+pad,x=i=>years.length===1?280:74+444*i/(years.length-1),y=v=>185-163*(v-min)/(max-min);
+ buf+='<svg viewBox="0 0 546 220" role="img" aria-label="'+title+'">';
+ for(let i=0;i<=4;i++){
+  const v=min+(max-min)*i/4;
+  buf+='<text x="66" y="'+(y(v)+4)+'" text-anchor="end">'+(unit?(v*100).toFixed(2)+'%':v.toFixed(3))+'</text><path stroke="#dce5ea" d="M74 '+y(v)+' H518"/>';
+ }
+ years.forEach((s,i)=>{if(i===years.length-1||(i%Math.ceil(years.length/7)===0 && x(years.length-1)-x(i)>42))
+  buf+='<text x="'+x(i)+'" y="208" text-anchor="middle">'+s.year+'</text>';});
+ series.forEach(([label,arr],j)=>arr.forEach((v,i)=>{
+  if(v==null)return;
+  if(i&&arr[i-1]!=null&&years[i].year===years[i-1].year+1)
+    buf+='<path stroke="'+colors[j]+'" stroke-width="2" d="M'+x(i-1)+' '+y(arr[i-1])+' L'+x(i)+' '+y(v)+'"/>';
+  buf+='<circle cx="'+x(i)+'" cy="'+y(v)+'" r="3.4" fill="'+colors[j]+'"><title>'+years[i].year+' '+label+' '+(unit?(v*100).toFixed(2)+'%':v.toFixed(3))+'</title></circle>';
+ }));
+ $(id).innerHTML=buf+'</svg><div class="legend">'+series.map(([label],i)=>'<span style="--c:'+colors[i]+'">'+label+'</span>').join('')+'</div>';
+}
+function render(){
+ const rows=years.map(options[+$('filter').value][1]),key=$('metric').value;
+ $('notice').textContent=years.some(s=>s.overall.unknown_k)?'判定不明の三振があります。内訳と三振総数に差があります。':'';
+ chart('trend',labels[key],[[labels[key],rows.map(d=>d[key])]],percent(key));
+ chart('strikeouts','三振の内訳（全打席比）',[['空振り三振','swinging_k'],['見逃し三振','called_k']].map(([name,k])=>[name,rows.map((d,i)=>d[k]==null||!years[i].overall.pa?null:d[k]/years[i].overall.pa)]),true);
+ for(const [id,cols] of [['location',locations],['contact',contact],['results',results]]){
+  $(id).innerHTML='<table><thead><tr><th>年度</th>'+Object.values(cols).map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+rows.map((d,i)=>'<tr><td>'+years[i].year+(years[i].pending?' 途中':'')+'</td>'+Object.keys(cols).map(k=>'<td>'+fmt(k,d[k])+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+ }
+}
+$('filter').onchange=render;$('metric').onchange=render;render();
+</script></html>
