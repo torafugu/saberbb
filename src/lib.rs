@@ -5,6 +5,7 @@ pub mod domain;
 pub mod error;
 pub mod i18n;
 pub mod repositories;
+mod perf;
 
 use anyhow::Result;
 use directories::ProjectDirs;

@@ -16,7 +16,10 @@ type Slot = (NaiveDate, u16, u32);
 type Loads = BTreeMap<i64, f64>;
 
 #[derive(Default, Debug)]
-pub(super) struct Cache(Mutex<BTreeMap<u16, History>>);
+pub(super) struct Cache {
+    histories: Mutex<BTreeMap<u16, History>>,
+    pub(super) race: super::development::race::Daily,
+}
 
 #[derive(Default, Debug)]
 struct History {
@@ -70,7 +73,7 @@ impl Cache {
         for team in [&game.away_team, &game.home_team] {
             // Disjoint clubs can read concurrently. Keep SQL and decay calculations
             // outside the map lock; on read failure the next attempt starts cold.
-            let mut history = self.0.lock().unwrap().remove(&team.id).unwrap_or_default();
+            let mut history = self.histories.lock().unwrap().remove(&team.id).unwrap_or_default();
             history.advance(conn, team, (game.planned_date, game.seq, game.id))?;
             if pitchers {
                 history.pitching(game.planned_date, &mut loads);
@@ -88,7 +91,7 @@ impl Cache {
                     }
                 }
             }
-            self.0.lock().unwrap().insert(team.id, history);
+            self.histories.lock().unwrap().insert(team.id, history);
         }
         Ok(loads)
     }

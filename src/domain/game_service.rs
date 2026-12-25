@@ -213,6 +213,7 @@ impl ScheduledGameSimulation {
         control: Option<&mut dyn CountControl>,
         mut plans: Option<&mut Vec<Registration>>,
     ) -> Result<GameResult> {
+        let registration_timer = crate::perf::start("worker_registration");
         // Load each day's registration before applying temporary changes in form.
         let mut registrations = if plans.is_some() && self.trial != Some('A') {
             [
@@ -222,6 +223,8 @@ impl ScheduledGameSimulation {
         } else {
             [None, None]
         };
+        drop(registration_timer);
+        let history_timer = crate::perf::start("worker_history");
         let mut pregame = ReplayPregame {
             batting_timing_or_reference: if self.settings.uses_roster_batting_correction()
                 || (self.settings.batting_timing_or_correction
@@ -233,6 +236,8 @@ impl ScheduledGameSimulation {
             },
             ..bench::history(repo, &schedule)?
         };
+        drop(history_timer);
+        let prep_timer = crate::perf::start("worker_lineup");
         // Estimate the farm line from permanent ability, before today's form changes.
         let seed = self.settings.scheduled_game_seed;
         for (team, state) in [&schedule.away_team, &schedule.home_team].into_iter().zip(&mut registrations) {
@@ -303,6 +308,7 @@ impl ScheduledGameSimulation {
                 out.push(state);
             }
         }
+        drop(prep_timer);
         if !self.settings.player_injuries || exhibition {
             return self.simulate_prepared(
                 schedule, rng, pitch_budget, record_contact_states, &pregame, control,
@@ -360,6 +366,7 @@ impl ScheduledGameSimulation {
         pregame: &ReplayPregame,
         control: Option<&mut dyn CountControl>,
     ) -> Result<GameResult> {
+        let _simulation_timer = crate::perf::start("worker_simulation");
         let settings = &self.settings;
         let plans = if matches!(self.trial, Some('A' | 'B')) {
             [None, None]
@@ -502,6 +509,7 @@ impl<R: GameRoundRepository + Sync> GameService<R> {
     }
 
     fn run_game_round(&mut self, record_contact_states: bool, live: Option<(u32, &mut dyn CountControl)>, limit: usize) -> Result<()> {
+        let load_timer = crate::perf::start("round_load");
         let simulation = ScheduledGameSimulation::new(self.repo.load_simulation_settings()?)?;
         let settings = simulation.settings();
         let master_seed = settings.scheduled_game_seed;
@@ -563,8 +571,10 @@ impl<R: GameRoundRepository + Sync> GameService<R> {
             self.repo.freeze_batting_timing_or_reference(season)?;
         }
 
+        drop(load_timer);
         self.play_fixtures(&simulation, game_schedules, record_contact_states, live, limit)?;
 
+        let _cursor_timer = crate::perf::start("cursor");
         if complete_round && let Err(e) = self.repo.update_current_round_seq() {
             eprintln!("{}:{}", t!("error", "function" => "updated_game_result"), e);
             return Err(e.into());

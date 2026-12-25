@@ -31,7 +31,23 @@ pub(crate) fn column(conn: &Connection) -> Result<&'static str> {
 /// The forecast and any replacement fixture commit together. Reopening a
 /// partially processed round must neither reroll nor duplicate a game.
 pub(crate) fn record(conn: &mut Connection, id: u32, forecast: Weather) -> anyhow::Result<Weather> {
+    Ok(record_batch(conn, &[(id, forecast)])?[0])
+}
+
+pub(crate) fn record_batch(
+    conn: &mut Connection,
+    forecasts: &[(u32, Weather)],
+) -> anyhow::Result<Vec<Weather>> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let results = forecasts
+        .iter()
+        .map(|&(id, w)| record_one(&tx, id, w))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    tx.commit()?;
+    Ok(results)
+}
+
+fn record_one(tx: &Connection, id: u32, forecast: Weather) -> anyhow::Result<Weather> {
     let previous: Option<Weather> = tx.query_row(
         "SELECT weather FROM game WHERE id=?1 AND actual_date IS NULL",
         [id],
@@ -45,9 +61,8 @@ pub(crate) fn record(conn: &mut Connection, id: u32, forecast: Weather) -> anyho
         params![forecast.as_ref(), id],
     )?;
     if forecast == Weather::Rain {
-        schedule_makeup(&tx, id)?;
+        schedule_makeup(tx, id)?;
     }
-    tx.commit()?;
     Ok(forecast)
 }
 

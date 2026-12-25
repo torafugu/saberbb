@@ -271,11 +271,17 @@ pub(crate) fn process_season_with_totals(
     analysis: bool,
     mut progress: impl FnMut(u16, u16),
 ) -> Result<()> {
+    crate::perf::job(Some(season), || process_season_inner(season, analysis, &mut progress))
+}
+
+fn process_season_inner(season: u16, analysis: bool, progress: &mut impl FnMut(u16, u16)) -> Result<()> {
     let db = crate::repositories::db::DbClient::new()?;
     let mut completed = 0u16;
     loop {
         let conn = db.get_conn()?;
+        let inspect = crate::perf::start("schedule");
         let status = crate::domain::holdout_schedule::inspect(&conn)?;
+        drop(inspect);
         drop(conn);
         if completed > 0 && !status.pending_rounds.iter().any(|r| r.season == season) {
             return Ok(());
@@ -320,15 +326,21 @@ pub fn process_rounds(rounds: u16, analysis: bool) -> Result<()> {
     process_rounds_with_progress(rounds, analysis, |_| {})
 }
 
-pub fn process_rounds_with_progress(rounds: u16, analysis: bool, mut progress: impl FnMut(u16)) -> Result<()> {
+pub fn process_rounds_with_progress(rounds: u16, analysis: bool, progress: impl FnMut(u16)) -> Result<()> {
+    crate::perf::job(None, || process_rounds_inner(rounds, analysis, progress))
+}
+
+fn process_rounds_inner(rounds: u16, analysis: bool, mut progress: impl FnMut(u16)) -> Result<()> {
     let workers = crate::config::load_app_config()?.game_workers;
     let mut service = GameService { repo: app_context().game_repository.clone().for_simulation() };
     let db = crate::repositories::db::DbClient::new()?;
     for index in 0..rounds {
+        let prepare = crate::perf::start("prepare");
         let mut conn = db.get_conn()?;
         prepare_next_round(&mut conn)
             .with_context(|| format!("processing failed after {index} completed rounds"))?;
         drop(conn);
+        drop(prepare);
         let result = match workers {
             Some(limit) => service.process_with_workers(analysis, limit),
             None if analysis => service.analyze_game_round(),
@@ -344,7 +356,7 @@ pub fn process_rounds_with_progress(rounds: u16, analysis: bool, mut progress: i
 // still the initial seed year). Select its first unfinished round rather than
 // reporting success for an empty round and advancing the cursor without games.
 fn prepare_next_round(conn: &mut rusqlite::Connection) -> Result<()> {
-    let status = crate::domain::holdout_schedule::inspect(conn)?;
+    let status = crate::domain::holdout_schedule::inspect_next(conn)?;
     anyhow::ensure!(status.past_pending_games == 0, "Unprocessed games remain before the active season; inspect the season cursor before continuing.");
     let next = status.pending_rounds.first().context("No scheduled games remain. Create a schedule first.")?;
     if (next.season, next.round_seq) != (status.current_season, status.current_round_seq) {

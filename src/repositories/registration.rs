@@ -620,5 +620,5 @@ mod automatic_tests {
     }
 }
 
-#[cfg(feature = "gui")]
+#[cfg(any(test, feature = "gui"))]
 pub(crate) mod notices;

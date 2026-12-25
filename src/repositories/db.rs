@@ -194,6 +194,7 @@ impl DbClient {
 
         match f(&tx) {
             Ok(result) => {
+                let _commit_timer = crate::perf::start("commit");
                 tx.commit().map_err(|e| AppError::Database(e))?;
                 Ok(result)
             }

@@ -69,16 +69,54 @@ pub(crate) fn order(c: &Connection, year: u16) -> rusqlite::Result<Vec<u16>> {
     Ok(teams)
 }
 
+// This cache belongs to one automatic simulation job. Same-day results are
+// excluded by records(), so all fixtures in the league see the same bounds.
+#[derive(Debug, Default)]
+pub(crate) struct Daily(std::sync::Mutex<BTreeMap<(u16, chrono::NaiveDate, u16), bool>>);
+
+impl Daily {
+    pub(crate) fn decided(
+        &self,
+        c: &Connection,
+        year: u16,
+        date: chrono::NaiveDate,
+        team: u16,
+    ) -> rusqlite::Result<bool> {
+        let mut cache = self.0.lock().unwrap();
+        if let Some(&result) = cache.get(&(year, date, team)) {
+            return Ok(result);
+        }
+        let ids = league_teams(c, team)?;
+        let result = clinched(c, year, date, &ids)?;
+        cache.retain(|&(y, d, _), _| (y, d) == (year, date));
+        for id in ids {
+            cache.insert((year, date, id), result);
+        }
+        Ok(result)
+    }
+}
+
 pub(crate) fn decided(
     c: &Connection,
     year: u16,
     date: chrono::NaiveDate,
     team: u16,
 ) -> rusqlite::Result<bool> {
-    let ids = c
-        .prepare("SELECT id FROM team WHERE league_id=(SELECT league_id FROM team WHERE id=?)")?
+    clinched(c, year, date, &league_teams(c, team)?)
+}
+
+fn league_teams(c: &Connection, team: u16) -> rusqlite::Result<Vec<u16>> {
+    c.prepare("SELECT id FROM team WHERE league_id=(SELECT league_id FROM team WHERE id=?)")?
         .query_map([team], |r| r.get::<_, u16>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        .collect()
+}
+
+fn clinched(
+    c: &Connection,
+    year: u16,
+    date: chrono::NaiveDate,
+    ids: &[u16],
+) -> rusqlite::Result<bool> {
     if ids.len() < 2 {
         return Ok(false);
     }
@@ -99,6 +137,11 @@ fn future_scores_do_not_decide_the_race() -> rusqlite::Result<()> {
  INSERT INTO game VALUES (2026,'Regular',1,2,'2026-04-01',1,0,NULL),(2026,'Regular',1,2,'2026-04-02',1,0,NULL),(2026,'Regular',1,2,NULL,NULL,NULL,NULL);")?;
     assert!(!decided(&c, 2026, "2026-04-02".parse().unwrap(), 1)?);
     assert!(decided(&c, 2026, "2026-04-03".parse().unwrap(), 2)?);
+    let cache = Daily::default();
+    assert!(!cache.decided(&c, 2026, "2026-04-02".parse().unwrap(), 1)?);
+    assert!(cache.decided(&c, 2026, "2026-04-03".parse().unwrap(), 2)?);
+    assert!(cache.decided(&c, 2026, "2026-04-03".parse().unwrap(), 1)?);
+    assert!(!cache.decided(&c, 2026, "2026-04-03".parse().unwrap(), 3)?);
     assert_eq!(order(&c, 2026)?, [2, 1]);
     Ok(())
 }
