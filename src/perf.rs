@@ -69,7 +69,7 @@ pub(crate) fn job<T>(
     season: Option<u16>,
     f: impl FnOnce() -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
-    if current().is_some() || std::env::var("SABERBB_PERF").as_deref() != Ok("1") {
+    if current().is_some() || std::env::var("SABERBB_PERF").as_deref() == Ok("0") {
         return f();
     }
     let report = Report::default();

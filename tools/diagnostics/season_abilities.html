@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SaberBB | 年度別能力分布</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f7;color:#163347;font:15px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1280px;margin:auto;padding:28px 3%}header,form,.legend{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+header{justify-content:space-between}h1{font-size:26px;margin:6px 0 16px}b{color:#08786f}small,p{color:#526879}
+form{padding:14px 18px;background:#14374a;border-radius:10px;color:white}select{padding:8px;margin-left:8px;border:0;border-radius:5px;font:inherit;color:#14374a}
+section{margin:16px 0;padding:18px;background:white;border-radius:10px;border:1px solid #dee6eb}
+h2{margin:0;font-size:18px}.legend{font-size:13px}.legend span:before{content:'';display:inline-block;background:var(--color);width:16px;height:9px;margin-right:6px}
+svg{display:block;width:100%;min-width:680px}text{fill:#526879;font:13px system-ui}.scroll{overflow:auto}
+table{border-collapse:collapse;width:100%;white-space:nowrap;text-align:right;font-size:14px}td,th{padding:7px 10px;border-bottom:1px solid #e4edf0}
+th{background:#e4eef3}tr:hover{background:#ecf8f6}td:first-child,th:first-child{position:sticky;left:0;background:#edf3f6;font-weight:600}
+td:nth-child(7){font-weight:700;color:#08786f}#warnings{color:#9a4117;white-space:pre-line;max-height:120px;overflow:auto}
+</style>
+<main>
+<header><div><b>SaberBB　/　選手育成</b><h1>年度別の能力分布</h1></div><strong id="period"></strong></header>
+<form><label>能力<select id="metric"></select></label><label>対象<select id="group"></select></label></form>
+<div id="warnings" role="status"></div>
+<section><h2 id="heading"></h2>
+<div class="scroll"><svg id="chart" viewBox="0 0 1100 300" role="img" aria-labelledby="heading"></svg></div>
+<div class="legend"><span style="--color:#dae9f6">下位10%〜上位10%の境界</span><span style="--color:#93bada">中央50%</span><span style="--color:#123e68">中央値</span><span style="--color:#078479">起用量加重平均</span></div>
+</section>
+<section><h2>年度別の内訳</h2>
+<p>平均は選手を等しく数え、加重平均は打席数または投球アウト数で重み付けしています。同一選手差は、表示対象のうち前年にも記録がある選手の平均増減です。得点・三振率・四球率はリーグ全体の参考値です。</p>
+<div class="scroll"><table><thead><tr><th>年度</th><th>人数</th><th>欠測</th><th>平均</th><th>標準偏差</th><th>P10</th><th>中央値</th><th>P90</th><th>加重平均</th><th>同一選手差</th><th>比較人数</th><th>得点/球団試合</th><th>三振率</th><th>四球率</th></tr></thead><tbody id="rows"></tbody></table></div>
+<small>＊ 現在の能力テーブルを使用。ほかの年は成長履歴を使用。進行中の年度には「途中」と表示します。年齢は4月1日現在です。</small></section>
+</main>
+<script>
+const data=/*REPORT*/;
+const $=id=>document.getElementById(id), seasons=data.seasons;
+const fmt=(x,n=3)=>x==null?'—':x.toFixed(n), pct=x=>x==null?'—':fmt(x*100,1)+'%';
+$('period').textContent=seasons[0].year+' — '+seasons.at(-1).year+'　'+seasons.length+' シーズン';
+$('warnings').textContent=data.warnings.join('\n');
+for(const [id,label] of Object.entries(data.labels)) $('metric').add(new Option(label,id));
+function selectMetric(){
+ const old=$('group').value, groups=seasons[0].metrics[$('metric').value];
+ $('group').replaceChildren();
+ for(const key of Object.keys(groups)) $('group').add(new Option(data.groups[key],key));
+ $('group').value=old in groups?old:'all';
+ render();
+}
+function render(){
+ const key=$('metric').value, group=$('group').value;
+ const stats=seasons.map(s=>s.metrics[key][group]);
+ $('heading').textContent=data.labels[key]+'　/　'+data.groups[group];
+ $('rows').innerHTML=stats.map((d,i)=>{
+   const s=seasons[i],r=s.rates;
+   const cells=[s.year+(s.source==='current'?'＊':'')+(s.pending?' 途中':''),d.n,d.missing,...['mean','sd','p10','p50','p90','weighted_mean'].map(k=>fmt(d[k])),
+   (d.paired_change>0?'+':'')+fmt(d.paired_change),d.paired_n??'—',fmt(r.rpg,2),pct(r.k_rate),pct(r.bb_rate)];
+   return '<tr>'+cells.map(c=>'<td>'+c+'</td>').join('')+'</tr>';
+ }).join('');
+ const vals=stats.flatMap(d=>[d.p10,d.p90,d.weighted_mean]).filter(Number.isFinite);
+ if(!vals.length){$('chart').innerHTML='<text x="80" y="140">対象選手なし</text>';return;}
+ const lo=Math.min(...vals),hi=Math.max(...vals),pad=(hi-lo)*.08||.5;
+ const step=1010/stats.length, x=i=>72+step*(i+.5), y=v=>254-230*(v-lo+pad)/(hi-lo+2*pad);
+ let svg='';
+ for(let i=0;i<=5;i++){
+   const v=lo-pad+i*(hi-lo+2*pad)/5;
+   svg+='<text x="62" text-anchor="end" y="'+(y(v)+4)+'">'+fmt(v,2)+'</text><path stroke="#dfe7ed" d="M72 '+y(v)+' h1010"/>';
+ }
+ stats.forEach((d,i)=>{
+   if(i%Math.ceil(stats.length/15)===0 || i===stats.length-1 && step>40)
+     svg+='<text text-anchor="middle" x="'+x(i)+'" y="281">'+seasons[i].year+'</text>';
+   if(!d.n)return;
+   const w=Math.min(36,step*.63);
+   svg+='<g><title>'+seasons[i].year+'年　中央値 '+fmt(d.p50)+'　人数 '+d.n+'</title>';
+   for(const [a,b,c] of [['p90','p10','#dae9f6'],['p75','p25','#93bada']])
+     svg+='<rect x="'+(x(i)-w/2)+'" width="'+w+'" y="'+y(d[a])+'" height="'+(y(d[b])-y(d[a]))+'" fill="'+c+'"/>';
+   svg+='<path stroke="#123e68" stroke-width="3" d="M'+(x(i)-w/2)+' '+y(d.p50)+' h'+w+'"/></g>';
+ });
+ stats.forEach((d,i)=>{
+   if(d.weighted_mean==null)return;
+   if(i && seasons[i-1].year+1===seasons[i].year && stats[i-1].weighted_mean!=null)
+     svg+='<path stroke="#078479" stroke-width="2" d="M'+x(i-1)+' '+y(stats[i-1].weighted_mean)+' L'+x(i)+' '+y(d.weighted_mean)+'"/>';
+   svg+='<circle fill="#078479" cx="'+x(i)+'" cy="'+y(d.weighted_mean)+'" r="3"/>';
+ });
+ $('chart').innerHTML=svg;
+}
+$('metric').onchange=selectMetric;$('group').onchange=render;selectMetric();
+</script></html>
