@@ -59,6 +59,11 @@ pub trait GameResultWriter {
 pub trait GameRoundWriter {
     fn record_pregame_weather(&mut self, id: u32, weather: Weather) -> Result<Weather>;
 
+    fn record_weather_batch(&mut self, forecasts: &[(u32, Weather)]) -> Result<Vec<Weather>> {
+        forecasts.iter().map(|&(id, w)| self.record_pregame_weather(id, w)).collect()
+    }
+
+
     fn load_simulation_settings(&self) -> Result<SimulationConfig> {
         Ok(SimulationConfig::default())
     }
@@ -474,9 +479,17 @@ impl SqlGameRepository {
         let db_client = DbClient { db: SqlDb::new()? };
         let mut conn = db_client.get_conn()?;
         super::weather::upgrade(&mut conn)?;
+        ensure_season_indexes(&conn)?;
         Ok(Self { db_client, workload: None })
     }
 }
+fn ensure_season_indexes(conn: &Connection) -> rusqlite::Result<()> {
+    if conn.table_exists(None, "game")? {
+        conn.execute_batch(include_str!("../../migrations/upgrades/season_indexes.sql"))?;
+    }
+    Ok(())
+}
+
 impl GameResultWriter for SqlGameRepository {
     fn update_game_result(&mut self, game: &GameResult) -> Result<(), AppError> {
         self.save_round_game(game, &[])
@@ -537,6 +550,7 @@ impl SqlGameRepository {
 
     fn write_game(&self, tx: &rusqlite::Transaction, game: &GameResult,
                   plans: &[Registration], retirements: &[Registration]) -> Result<(), AppError> {
+        let detail_timer = crate::perf::start("write_game");
         if !super::fielding_scoring::has_column(tx, "count", "fielding_positions")? {
             tx.execute_batch("ALTER TABLE count ADD COLUMN fielding_positions TEXT")?;
         }
@@ -593,6 +607,8 @@ impl SqlGameRepository {
             insert_player_game_running(&self.db_client, tx, game.id, player_game_running)?;
         }
 
+        drop(detail_timer);
+        let _stats_timer = crate::perf::start("stats");
         super::pitcher_workload::record_game(tx, game.id)?;
         super::bullpen::record(tx, game)?;
         super::position_player_workload::record_game(tx, game)?;
@@ -609,6 +625,12 @@ impl GameRoundWriter for SqlGameRepository {
         let mut conn = self.db_client.get_conn()?;
         super::weather::record(&mut conn, id, weather)
     }
+
+    fn record_weather_batch(&mut self, forecasts: &[(u32, Weather)]) -> Result<Vec<Weather>> {
+        let mut conn = self.db_client.get_conn()?;
+        super::weather::record_batch(&mut conn, forecasts)
+    }
+
 
     fn load_simulation_settings(&self) -> Result<SimulationConfig> {
         let conn = self.db_client.get_conn()?;
@@ -752,7 +774,10 @@ impl GameScheduleReader for SqlGameRepository {
         let mut state = super::registration::snapshot(&conn, team, game.planned_date)?;
         super::registration::batting_sample(&conn, &mut state, game)?;
         if matches!(game.game_type, GameType::Regular) {
-            state.title_decided = super::development::race::decided(&conn, game.season, game.planned_date, team.id)?;
+            state.title_decided = match &self.workload {
+                Some(cache) => cache.race.decided(&conn, game.season, game.planned_date, team.id)?,
+                None => super::development::race::decided(&conn, game.season, game.planned_date, team.id)?,
+            };
             super::registration::recent_outings(&conn, &mut state, game)?;
             state.windows = super::registration::farm::windows(
                 &conn, team.id, game.season, game.planned_date, &team.players,
@@ -2247,6 +2272,10 @@ mod tests {
             let mut db = conn(&repo);
             weather::upgrade(&mut db).unwrap();
             weather::upgrade(&mut db).unwrap();
+            super::ensure_season_indexes(&db).unwrap();
+            super::ensure_season_indexes(&db).unwrap();
+            assert_eq!(db.query_row("SELECT COUNT(*) FROM pragma_index_list('game') WHERE name IN ('game_season_date','game_pending_round')", [], |r| r.get::<_,i64>(0)).unwrap(), 2);
+            assert!(weather::record_batch(&mut db, &[(1, Weather::Sunny), (9999, Weather::Rain)]).is_err());
             assert_eq!(weather::record(&mut db, 1, Weather::Rain).unwrap(), Weather::Rain);
             assert_eq!(weather::record(&mut db, 1, Weather::Sunny).unwrap(), Weather::Rain);
             // Sunday season finale, Monday off, Tuesday makeup, then another rainout.

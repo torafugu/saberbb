@@ -18,3 +18,6 @@ CREATE TABLE game (
     slot_pitching_baseline INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX game_makeup_for ON game(makeup_for) WHERE makeup_for IS NOT NULL;
+CREATE INDEX IF NOT EXISTS game_season_date ON game(season, actual_date);
+CREATE INDEX IF NOT EXISTS game_pending_round ON game(season, round_seq)
+    WHERE actual_date IS NULL AND weather IS NOT 'Rain';

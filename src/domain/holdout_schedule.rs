@@ -12,6 +12,12 @@ pub struct ScheduleStatus {
     pub pending_rounds:Vec<PlannedRound>,pub past_pending_games:u64,
 }
 pub fn inspect(conn:&Connection)->Result<ScheduleStatus> {
+    inspect_pending(conn, "")
+}
+pub(crate) fn inspect_next(conn:&Connection)->Result<ScheduleStatus> {
+    inspect_pending(conn, " LIMIT 1")
+}
+fn inspect_pending(conn:&Connection, limit:&str)->Result<ScheduleStatus> {
     let rows=conn.prepare("SELECT current_season,current_round_seq,scheduled_season FROM game_season")?
         .query_map([],|r|Ok((r.get::<_,u16>(0)?,r.get::<_,u16>(1)?,r.get::<_,u16>(2)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -19,7 +25,7 @@ pub fn inspect(conn:&Connection)->Result<ScheduleStatus> {
     let (season,round,scheduled)=rows[0];let mut pending:Vec<PlannedRound>=Vec::new();
     let weather = crate::repositories::weather::column(conn)?;
     let pending_sql = format!("FROM game g WHERE actual_date IS NULL AND {weather} IS NOT 'Rain'");
-    for row in conn.prepare(&format!("SELECT season,round_seq,id {pending_sql} AND season>=?1 ORDER BY season,round_seq,id"))?
+    for row in conn.prepare(&format!("SELECT season,round_seq,id {pending_sql} AND season>=?1 ORDER BY season,round_seq,id{limit}"))?
         .query_map([season],|r|Ok((r.get::<_,u16>(0)?,r.get::<_,u16>(1)?,r.get::<_,u32>(2)?)))? {
         let (s,r,id)=row?;
         if pending.last().is_none_or(|p|p.season!=s||p.round_seq!=r) { pending.push(PlannedRound {season:s,round_seq:r,game_ids:Vec::new()}); }
