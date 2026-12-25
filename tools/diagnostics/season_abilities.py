@@ -201,8 +201,8 @@ def html(report):
                             .replace("<", "\\u003c"))
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def run_report(description, audit, html, write_csv):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--last", type=int)
     parser.add_argument("--from-season", type=int)
     parser.add_argument("--to-season", type=int)
@@ -236,6 +236,10 @@ def main():
             print(json.dumps(report, ensure_ascii=False, allow_nan=False))
     except (OSError, ValueError, sqlite3.Error) as error:
         parser.error(str(error))
+
+
+def main():
+    run_report(__doc__, audit, html, write_csv)
 
 
 if __name__ == "__main__":

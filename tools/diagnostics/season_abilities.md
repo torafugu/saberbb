@@ -28,3 +28,5 @@ python tools/diagnostics/season_abilities.py --last 30 --html abilities_30.html 
 PR #532 世代の成長履歴・入退団履歴と成績キャッシュが必要。SQLite を読み取り専用で開き、一つのトランザクションで集計する。過年度は player_ability_history の当年 value と pitch_development_history の mastery_before（40以上）を使用する。年末の退団者に残る翌年分の履歴は season_turnover で除外する。現在年度は現役選手の能力テーブルと pitch_skill を使用し、pitch_development が未作成の新人球種は Rust の初期習熟度式を適用する。過年度の欠測は警告する。
 
 旧版で固定だった swing_timing は、選手ごとに最初の履歴より前の年度に限り、その最初の値を使う。履歴が一度もない場合は batter_info の保存値を使う。復元人数は各グループの reconstructed に示す。保存値がない場合と記録開始後の履歴の欠落は欠測扱い。固定期間の同一選手差は定義上ゼロで、平均の変化は選手の入れ替わりや起用の影響を示す。
+
+世代別の成長や退団者と新人の比較には[世代交代と成長の年度比較](season_generations.md)を使用する。

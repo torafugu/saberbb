@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SaberBB ｜ 世代交代と成長</title>
+<style>
+body{font:15px/1.6 system-ui,sans-serif;color:#18334a;background:#f1f5f7;margin:3vw}
+main{max-width:1400px;margin:auto}h1{font-size:25px;margin:0}small{color:#47657a}
+section{background:white;padding:16px;border-radius:10px;margin:16px 0}
+select{font:inherit;padding:6px;border:1px solid #abc;border-radius:5px;margin:4px}
+.scroll{overflow:auto;max-height:65vh}table{border-collapse:separate;border-spacing:0;width:100%;font-variant-numeric:tabular-nums;white-space:nowrap}
+th,td{padding:6px 10px;text-align:right;border-bottom:1px solid #dde6eb}
+th{position:sticky;top:0;color:white;background:#22425a;z-index:1}
+td:first-child,th:first-child{position:sticky;left:0}td:first-child{background:#edf4f8}th:first-child{z-index:2}
+tr:hover{background:#eaf7f2}svg{width:100%;max-height:260px}#warn{color:#9c4216}
+</style>
+<main><small id="range"></small><h1>世代交代と成長</h1>
+<section><label>能力<select id="metric"></select></label>
+<label>比較<select id="group"></select></label>
+<label id="detail">対象<select id="band"></select></label>
+<label>グラフ<select id="stat"></select></label>
+<div id="chart"></div><div id="legend"></div></section>
+<div class="scroll"><table><thead id="head"></thead><tbody id="rows"></tbody></table></div>
+<section>加重前年差 ＝ 全体前年差 ＋ 起用差の変化。起用差は加重平均から全体平均を引いた値です。<br>全在籍の平均前年差 ＝ 継続寄与 ＋ 入替寄与。前年と当年に欠測がない場合に表示します。<br>年度は開幕年。退団者は前年の在籍時の値を当年の入団者と並べています。補充差は新人平均から退団者平均を引いた値です。<br>
+入団時と累積差は当年も値がある選手のみ。上限はその年度の記録分のみです。人数の減少による平均の変化にも注意してください。<br>
+分解対象の前年差 ＝ 習熟 ＋ 身体等（成熟・加齢・勤続疲労など）。復元は旧版で固定だったタイミングの復元人数です。欠測は「—」で示します。
+<div id="warn"></div></section></main>
+<script>
+const data=/*REPORT*/;
+const $=id=>document.getElementById(id);
+const columns={n:'人数',missing:'欠測',reconstructed:'復元',mean:'平均',p10:'P10',p50:'中央値',p90:'P90',weighted_mean:'起用加重',initial_n:'入団記録数',initial:'入団時',potential_n:'上限記録数',potential:'上限',since_entry:'累積差',paired_n:'継続人数',paired_change:'同一選手前年差',split_n:'分解人数',split_change:'分解対象の前年差',learned:'習熟',residual:'身体等',replacement_gap:'補充差',league_change:'全体前年差',incumbent_effect:'継続寄与',turnover_effect:'入替寄与',usage_gap:'起用差',usage_effect:'起用差の変化',weighted_change:'加重前年差'};
+const ages=['～22','23–25','26–28','29–31','32–34','35～','不明'];
+const views={'全体':['all'],'創設・後発':['founders','later'],'起用':['core','reserve','unused'],'補充':['incoming','outgoing'],'退団理由':['retirement','voluntary','release'],'年齢帯':['age'],'入団年度':['cohort']};
+const colors=['#006d68','#b54b16','#514989'];
+const counts=['n','missing','reconstructed','paired_n','initial_n','potential_n','split_n'];
+const fmt=(v,k)=>v==null?'—':counts.includes(k)?v:v.toFixed(3);
+$('range').textContent='SaberBB  /  '+data.years[0]+' – '+data.years.at(-1)+(data.partial.length?'　途中年度 '+data.partial.join(', '):'');
+$('warn').textContent=data.warnings.join('　');
+for(const [k,v] of Object.entries(data.labels)) $('metric').add(new Option(v,k));
+for(const k of Object.keys(views)) $('group').add(new Option(k,k));
+for(const [k,v] of Object.entries(columns)) $('stat').add(new Option(v,k));
+$('stat').value='mean';
+$('head').innerHTML='<tr>'+['年度','対象',...Object.values(columns)].map(v=>'<th>'+v+'</th>').join('')+'</tr>';
+function refresh(){
+ const tags=views[$('group').value], old=$('band').value;
+ const bands=[...new Set(data.rows.filter(r=>r.metric===$('metric').value && tags.includes(r.group)).map(r=>String(r.band)))].sort((a,b)=>a.localeCompare(b,'ja',{numeric:true}));
+ if(tags[0]==='age') bands.sort((a,b)=>ages.indexOf(a)-ages.indexOf(b));
+ $('band').replaceChildren(...bands.map(b=>new Option(b,b)));
+ $('detail').hidden=!['age','cohort'].includes(tags[0]);
+ if(bands.includes(old)) $('band').value=old;
+ draw();
+}
+function draw(){
+ const tags=views[$('group').value],key=$('stat').value,years=data.years;
+ const rows=data.rows.filter(r=>r.metric===$('metric').value && tags.includes(r.group) && String(r.band)===$('band').value);
+ rows.sort((a,b)=>a.year-b.year || tags.indexOf(a.group)-tags.indexOf(b.group));
+ $('rows').innerHTML=rows.map(r=>'<tr><td>'+r.year+'</td><td>'+(r.band||data.groups[r.group])+'</td>'+Object.keys(columns).map(k=>'<td>'+fmt(r[k],k)+'</td>').join('')+'</tr>').join('');
+ const vals=rows.map(r=>r[key]).filter(Number.isFinite);
+ $('legend').innerHTML=tags.map((t,i)=>'<span style="color:'+colors[i]+'">● '+data.groups[t]+'</span>').join('　　 ');
+ if(!vals.length){$('chart').textContent='この条件の記録はありません';return}
+ const lo=Math.min(...vals),hi=Math.max(...vals),pad=(hi-lo)*.1||.1;
+ const x=y=>70+860*(y-years[0])/(years.at(-1)-years[0]||1), y=v=>204-184*(v-lo+pad)/(hi-lo+2*pad);
+ let svg='<svg viewBox="0 0 980 242">';
+ for(let i=0;i<=4;i++){
+  const v=lo-pad+(hi-lo+2*pad)*i/4;
+  svg+='<path stroke="#dae4e9" d="M70 '+y(v)+'h860"/><text x="62" text-anchor="end" y="'+(y(v)+5)+'">'+v.toFixed(3)+'</text>';
+ }
+ years.forEach((yr,i)=>{if(i%Math.ceil(years.length/10)===0)svg+='<text x="'+x(yr)+'" y="233" text-anchor="middle">'+yr+'</text>'});
+ tags.forEach((t,i)=>{
+  let prev;
+  for(const r of rows.filter(r=>r.group===t && Number.isFinite(r[key]))){
+   if(prev && prev.year+1===r.year)svg+='<path stroke="'+colors[i]+'" stroke-width="2" d="M'+x(prev.year)+' '+y(prev[key])+' L'+x(r.year)+' '+y(r[key])+'"/>';
+   svg+='<circle fill="'+colors[i]+'" cx="'+x(r.year)+'" cy="'+y(r[key])+'" r="4"><title>'+r.year+' '+data.groups[t]+' '+fmt(r[key],key)+'</title></circle>';
+   prev=r;
+  }
+ });
+ $('chart').innerHTML=svg+'</svg>';
+}
+$('metric').onchange=$('group').onchange=refresh;
+$('stat').onchange=$('band').onchange=draw;
+refresh();
+</script></html>
