@@ -74,6 +74,7 @@ pub fn founding_draft(players: u16, mut progress: impl FnMut(u16)) -> Result<Gen
                 values["swing_speed"] = b.swing_speed.into();
                 values["batting_eye"] = b.batting_eye.into();
                 values["bat_control"] = b.bat_control.into();
+                values["swing_timing"] = b.swing_timing().into();
             }
             samples.push((rank < n, values.to_string()));
         }
@@ -189,6 +190,9 @@ pub(super) fn candidate(
             .context("Missing batter")?;
         adjust(Skill::Eye, &mut b.batting_eye, false);
         adjust(Skill::BatControl, &mut b.bat_control, false);
+        if let Some(timing) = b.swing_timing.as_mut() {
+            adjust(Skill::Timing, timing, false);
+        }
         adjust(Skill::Power, &mut b.swing_speed, false);
         b.batting_eye + b.bat_control + 0.5 * b.swing_speed + player.offense_skills.running.speed
     };

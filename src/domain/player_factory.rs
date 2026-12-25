@@ -72,6 +72,7 @@ impl<R: PlayerRepository> PlayerFactory<R> {
             Power => self.batter_info_probs.swing_speed,
             Eye => self.batter_info_probs.batting_eye,
             BatControl => self.batter_info_probs.bat_control,
+            Timing => return (0., 1.),
             Velocity => self.pitcher_info_probs.velocity,
             Command => self.pitcher_info_probs.control,
             Stamina => self.pitcher_info_probs.stamina,

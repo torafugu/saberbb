@@ -38,3 +38,10 @@ python tools/diagnostics/season_pitches.py --last 30 --html pitches_30.html --ou
 
 - 制球力が上がった時期に、同じ球種の平均誤差や大外れ率が下がったかを調べる。3ボール時にゾーン内を狙う割合も変わっていれば、配球の変化も考慮する。
 - 三振率が上がった年度を見逃しと空振りに分け、2ストライク後のボール球スイング率、ゾーン内空振り率、ファウル率を確認する。各指標は観測上の関連を示し、個別の成長係数の効果を直接測るものではない。
+
+## タイミングとバット軌道
+
+- measured_swings は補正後と最終の両方の誤差およびタイミング由来の横ずれが記録されたスイング数。欠測は誤差集計からのみ除く。旧DBで列がない場合も空振り率等を集計できる。
+- mean_adapted_ms と mean_final_ms は補正後と最終の時間誤差の絶対値の平均（ミリ秒）。mean_adapted_mm と mean_final_mm は水平・垂直の誤差ベクトルの長さの平均（ミリメートル）。最終の水平成分は contact_offset_x_m から timing_impact_x_m を引く。
+- mean_execution_ms と mean_execution_mm は各スイングの補正後から最終までの差の大きさを平均したもの。狙いや打撃方針の影響も含む。補正後の平均との和は最終値とは限らない。
+- mean_zone_final_ms と mean_zone_final_mm の分母はゾーン内の計測数 zone_measured_swings。球種別、カウント別、2ストライク後でも同じ定義を使う。

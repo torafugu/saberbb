@@ -22,6 +22,7 @@ td:nth-child(7){font-weight:700;color:#08786f}#warnings{color:#9a4117;white-spac
 <div class="legend"><span style="--color:#dae9f6">下位10%〜上位10%の境界</span><span style="--color:#93bada">中央50%</span><span style="--color:#123e68">中央値</span><span style="--color:#078479">起用量加重平均</span></div>
 </section>
 <section><h2>年度別の内訳</h2>
+<p>タイミングの「復元」は、能力が固定だった期間に最初の履歴値（履歴がなければ保存値）を用いた人数です。</p>
 <p>平均は選手を等しく数え、加重平均は打席数または投球アウト数で重み付けしています。同一選手差は、表示対象のうち前年にも記録がある選手の平均増減です。得点・三振率・四球率はリーグ全体の参考値です。</p>
 <div class="scroll"><table><thead><tr><th>年度</th><th>人数</th><th>欠測</th><th>平均</th><th>標準偏差</th><th>P10</th><th>中央値</th><th>P90</th><th>加重平均</th><th>同一選手差</th><th>比較人数</th><th>得点/球団試合</th><th>三振率</th><th>四球率</th></tr></thead><tbody id="rows"></tbody></table></div>
 <small>＊ 現在の能力テーブルを使用。ほかの年は成長履歴を使用。進行中の年度には「途中」と表示します。年齢は4月1日現在です。</small></section>
@@ -46,7 +47,7 @@ function render(){
  $('heading').textContent=data.labels[key]+'　/　'+data.groups[group];
  $('rows').innerHTML=stats.map((d,i)=>{
    const s=seasons[i],r=s.rates;
-   const cells=[s.year+(s.source==='current'?'＊':'')+(s.pending?' 途中':''),d.n,d.missing,...['mean','sd','p10','p50','p90','weighted_mean'].map(k=>fmt(d[k])),
+   const cells=[s.year+(s.source==='current'?'＊':'')+(s.pending?' 途中':''),d.n+(d.reconstructed?'（復元 '+d.reconstructed+'）':''),d.missing,...['mean','sd','p10','p50','p90','weighted_mean'].map(k=>fmt(d[k])),
    (d.paired_change>0?'+':'')+fmt(d.paired_change),d.paired_n??'—',fmt(r.rpg,2),pct(r.k_rate),pct(r.bb_rate)];
    return '<tr>'+cells.map(c=>'<td>'+c+'</td>').join('')+'</tr>';
  }).join('');

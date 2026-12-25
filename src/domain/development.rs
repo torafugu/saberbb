@@ -35,6 +35,9 @@ pub(crate) struct Career {
     body: Option<[body::Body; 9]>,
     #[serde(default)]
     pub curves: Option<[aptitude::Curve; 9]>,
+    // Keep old fixed-size arrays and their RNG streams unchanged.
+    #[serde(default)]
+    pub timing_curve: Option<aptitude::Curve>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -57,6 +60,7 @@ pub(crate) enum Skill {
     Reaction,
     Velocity,
     Command,
+    Timing,
 }
 impl Skill {
     pub fn direction(self) -> f64 {
@@ -91,6 +95,7 @@ impl Career {
             permanent: 0.,
             body: None,
             curves: None,
+            timing_curve: None,
         }
     }
     pub fn apply_traits(&mut self, traits: aptitude::Traits) {
@@ -106,6 +111,11 @@ impl Career {
         scale: (f64, f64),
     ) -> f64 {
         let talent = traits.blend(s, raw, scale.0, scale.1);
+        if matches!(s, Skill::Timing) {
+            // The old factory sampled readiness, not potential. Offset the expected
+            // learning gap (E[U²] = 1/3) instead of subtracting it a second time.
+            return talent + 0.5 * self.draft_center_shift(s);
+        }
         talent - s.direction() * self.draft_center_shift(s)
     }
 
@@ -154,6 +164,7 @@ impl Career {
             Throw | Velocity => (24., 26., 0.75, 0.25, 5.0),
             Power => (28., 31., 0.7, 0.3, 4.0),
             Eye => (23., 26., 0.1, 0.1, 1.6),
+            Timing => (24., 29., 0.22, 0.36, 1.4),
             BatControl | Command => (24., 27., 0.15, 0.7, 1.5),
             Stamina => (27., 30., 0.8, 0.2, 2.0),
             Reaction => (23., 26., 0.4, 0.1, 0.15),
@@ -172,8 +183,11 @@ impl Career {
     pub fn deficit(&self, s: Skill) -> f64 {
         let (_, _, p, t, span) = Self::weights(s);
         let body = self.physical_gap(s);
-        if let Some(curves) = &self.curves {
-            let curve = curves[s as usize];
+        let learned = match s {
+            Skill::Timing => self.timing_curve,
+            _ => self.curves.as_ref().map(|curves| curves[s as usize]),
+        };
+        if let Some(curve) = learned {
             return span * p * body + curve.span * (1. - curve.mastery);
         }
         span * (p * body

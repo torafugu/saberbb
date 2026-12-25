@@ -38,8 +38,8 @@ class AbilityReport(unittest.TestCase):
             (2,2026,'batter_info.swing_speed',32);
             CREATE TABLE pitcher_info(player_id,velocity,control,stamina);
             INSERT INTO pitcher_info VALUES(1,99,0,0),(3,42,0,2);
-            CREATE TABLE batter_info(player_id,batting_eye,bat_control,swing_speed);
-            INSERT INTO batter_info VALUES(2,0.4,1,33);
+            CREATE TABLE batter_info(player_id,batting_eye,bat_control,swing_speed,swing_timing);
+            INSERT INTO batter_info VALUES(2,0.4,1,33,.8);
             CREATE TABLE pitch_development_history(player_id,season,mastery_before,mastery_after);
             INSERT INTO pitch_development_history VALUES(1,2026,40,55),(1,2026,39,44);
             CREATE TABLE pitch_development(player_id,pitch_type,mastery);
@@ -72,6 +72,19 @@ class AbilityReport(unittest.TestCase):
         stream = io.StringIO()
         abilities.write_csv(report, stream)
         self.assertEqual(next(csv.DictReader(io.StringIO(stream.getvalue())))["year"], "2026")
+
+    def test_timing_only_reconstructs_before_first_snapshot(self):
+        def timing():
+            return abilities.audit(self.db)["seasons"][0]["metrics"]["swing_timing"]["all"]
+        self.assertEqual(timing()["reconstructed"], 1)
+        self.assertEqual(timing()["mean"], .8)
+        self.db.execute("INSERT INTO player_ability_history VALUES(2,2027,'batter_info.swing_timing',.5)")
+        self.assertEqual(timing()["mean"], .5)
+        self.db.execute("INSERT INTO player_ability_history VALUES(2,2025,'batter_info.swing_timing',.3)")
+        self.assertEqual(timing()["missing"], 1)
+        self.db.execute("INSERT INTO player_ability_history VALUES(2,2026,'batter_info.swing_timing',.4)")
+        self.assertEqual(timing()["reconstructed"], 0)
+        self.assertEqual(timing()["mean"], .4)
 
     def test_missing_is_not_backfilled_from_current(self):
         self.db.execute("DELETE FROM player_ability_history WHERE attribute='batter_info.batting_eye'")
