@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 type Series = BTreeMap<u16, f64>;
 #[derive(Default)]
 pub(crate) struct History {
+    pub(crate) events: HashMap<(i64, u16), Vec<String>>,
     traits: HashMap<i64, Traits>,
     values: HashMap<(i64, String), Series>,
     season: Option<u16>,
@@ -22,6 +23,19 @@ impl History {
             data.season = c.query_row("SELECT max(current_season) FROM game_season", [], |r| {
                 r.get(0)
             })?;
+        }
+        if c.table_exists(None, "player_development_event")? {
+            let mut stmt = c.prepare(
+                "SELECT e.player_id,e.season,e.event FROM player_development_event e
+                JOIN player_info p ON p.id=e.player_id WHERE p.team_id=? ORDER BY e.event",
+            )?;
+            let mut rows = stmt.query([team])?;
+            while let Some(r) = rows.next()? {
+                data.events
+                    .entry((r.get(0)?, r.get(1)?))
+                    .or_default()
+                    .push(r.get(2)?);
+            }
         }
         if c.table_exists(None, "player_ability_history")? {
             let mut stmt=c.prepare("SELECT h.player_id,h.attribute,h.season,h.value FROM player_info p JOIN player_ability_history h ON h.player_id=p.id WHERE p.team_id=?")?;

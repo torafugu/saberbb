@@ -194,6 +194,14 @@ def audit(db, limit=10, start=None, end=None, include_partial=False):
             row["injuries"] = dict(db.execute(f"""
                 SELECT i.severity,COUNT(*) FROM game_player_injury i JOIN game g ON g.id=i.game_id
                 WHERE {PLAYED} AND g.season=? GROUP BY i.severity""", (row["year"],)))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='player_development_event'").fetchone():
+        changes = defaultdict(dict)
+        for year, event, n in db.execute("""SELECT season,event,COUNT(*) FROM player_development_event
+                                            GROUP BY season,event"""):
+            changes[year][event] = n
+        for row in rows:
+            if row["year"] in changes:
+                row["development_events"] = changes[row["year"]]
     complete = [r for r in rows if not r["pending"]]
     trend = None
     if len(complete) >= 2:
@@ -303,6 +311,12 @@ tbody tr:hover{background:#e2f3f1}small{display:block;color:#496472}i{display:bl
                          *[t["entrants"].get(k, 0) for k in ("HighSchool", "University", "Corporate")]])
         out.append("<h2>シーズン終了後の入退団</h2>翌年度への更新時に集計。— は未更新または記録なし。")
         out.append(table(["年度", "補充数", "現役引退", "負傷引退", "戦力外", "高卒", "大卒", "社会人"], body))
+    if any("development_events" in r for r in rows):
+        out.append("<h2>年度更新による変化</h2>影響が出る年度に記録。イベント記録のある年のみ表示。")
+        keys = ("injury_damage", "rebuild_success", "rebuild_setback", "pitch_adjustment")
+        out.append(table(["年度", "後遺症発生", "フォーム改造成功", "フォーム改造に苦戦", "新球種による制球難"],
+                         [[year, *[r["development_events"].get(k, 0) for k in keys]]
+                          for year, r in zip(years, rows) if "development_events" in r]))
     out.append("""<h2>主力の年齢分布</h2>4月1日現在。球団平均試合数の2倍以上の打席、10%以上の先発登板、
 20%以上の救援登板を基準とし、投手は先発を優先。各セルは人数・人数比と担当量の割合（緑の棒）。
 担当量の分母はその役割の主力全員の打席または投球アウト。カバー率は全打者・全投手に占める担当量。

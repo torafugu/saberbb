@@ -28,6 +28,7 @@ pub(crate) fn clear(c: &Connection) -> Result<()> {
         "pitch_development",
         "player_ability_history",
         "player_learning_history",
+        "player_development_event",
         "player_development",
         "founding_ability_sample",
     ] {
@@ -139,6 +140,54 @@ pub(crate) fn advance(c: &Connection, year: u16) -> Result<()> {
         profiles.insert(id, (before, after));
     }
     drop(rows);
+    let mut record = c.prepare(
+        "INSERT OR IGNORE INTO player_development_event(player_id,season,event) VALUES(?,?,?)",
+    )?;
+    for id in pitches::advance(c, year, &profiles)? {
+        if let Some((_, after)) = profiles.get_mut(&id) {
+            after.promote_pitch(id, year);
+            if after.setbacks.pitch_adjustment > 0. {
+                record.execute(params![id, year + 1, "pitch_adjustment"])?;
+            }
+        }
+    }
+    if c.table_exists(None, "game_player_injury")? {
+        let mut st = c.prepare("SELECT i.player_id,i.region,i.severity FROM game_player_injury i
+            JOIN game g ON g.id=i.game_id WHERE g.season=? AND i.severity IN ('severe','long_term')")?;
+        let mut injuries = st.query([year])?;
+        while let Some(r) = injuries.next()? {
+            if let Some((_, after)) = profiles.get_mut(&r.get::<_, i64>(0)?) {
+                record.execute(params![r.get::<_, i64>(0)?, year + 1, "injury_damage"])?;
+                after.setbacks.damage(
+                    r.get::<_, String>(1)?.parse()?,
+                    r.get::<_, String>(2)?.parse()?,
+                );
+            }
+        }
+    }
+    if c.table_exists(None, "game_batting_stat_cache")? {
+        let mut st = c.prepare(
+            "SELECT b.player_id,SUM(b.pa),SUM(b.so) FROM game_batting_stat_cache b
+            JOIN game g ON g.id=b.game_id WHERE g.season=? AND g.game_type='Regular'
+            AND g.actual_date>'1900-01-01' GROUP BY b.player_id HAVING SUM(b.pa)>=100",
+        )?;
+        let mut bats = st.query([year])?;
+        while let Some(r) = bats.next()? {
+            let id = r.get(0)?;
+            if let Some((before, after)) = profiles.get_mut(&id) {
+                if before.setbacks.rebuild == 0.
+                    && after.consider_rebuild(id, year, r.get(1)?, r.get(2)?)
+                {
+                    let event = if after.setbacks.rebuild > 0. {
+                        "rebuild_setback"
+                    } else {
+                        "rebuild_success"
+                    };
+                    record.execute(params![id, year + 1, event])?;
+                }
+            }
+        }
+    }
     if !super::fielding_scoring::has_column(c, "batter_info", "swing_timing")? {
         c.execute_batch("ALTER TABLE batter_info ADD COLUMN swing_timing REAL")?;
     }
@@ -157,8 +206,9 @@ pub(crate) fn advance(c: &Connection, year: u16) -> Result<()> {
                     r.get::<_, i64>(1)?,
                     if matches!(skill, Timing) {
                         let id = r.get(1)?;
-                        r.get::<_, Option<f64>>(2)?.unwrap_or_else(||
-                            crate::domain::shared::player::BatterInfo::initial_swing_timing(id))
+                        r.get::<_, Option<f64>>(2)?.unwrap_or_else(|| {
+                            crate::domain::shared::player::BatterInfo::initial_swing_timing(id)
+                        })
                     } else {
                         r.get::<_, f64>(2)?
                     },
@@ -180,15 +230,18 @@ pub(crate) fn advance(c: &Connection, year: u16) -> Result<()> {
             update.execute(params![next, row])?;
         }
     }
-    pitches::advance(c, year, &profiles)?;
+
     let mut learning = c.prepare(
         "INSERT OR REPLACE INTO player_learning_history(player_id,season,gaps) VALUES(?,?,?)",
     )?;
     for (id, (before, after)) in profiles {
         for (season, profile) in [(year, before), (year + 1, after)] {
             if let Some(curves) = profile.curves {
-                let gaps: Vec<_> = curves.into_iter().chain(profile.timing_curve)
-                    .map(|c| c.span * (1. - c.mastery)).collect();
+                let gaps: Vec<_> = curves
+                    .into_iter()
+                    .chain(profile.timing_curve)
+                    .map(|c| c.span * (1. - c.mastery))
+                    .collect();
                 learning.execute(params![id, season, serde_json::to_string(&gaps)?])?;
             }
         }
@@ -215,6 +268,8 @@ mod tests {
  CREATE TABLE fielder_info(player_id INTEGER,fielder_type TEXT,throw_speed REAL,running_speed REAL,reaction REAL);
  INSERT INTO fielder_info VALUES(1,'Outfielder',38.,7.3,0.4),(1,'CornerInfielder',37.,7.,0.5);
  CREATE TABLE game_position_player_workload(game_id INTEGER,player_id INTEGER,fielding REAL,running REAL,batting REAL);
+ CREATE TABLE game_player_injury(game_id,player_id,region,severity);
+ INSERT INTO game_player_injury VALUES(1,1,'knee','long_term'),(2,1,'back','mild');
  INSERT INTO game_position_player_workload VALUES(1,1,1.,1.,4.);")?;
         let eye = || {
             c.query_row("SELECT batting_eye FROM batter_info", [], |r| {
@@ -244,6 +299,8 @@ mod tests {
         assert_eq!(eye()?, y);
         advance(&c, 2027)?;
         assert_eq!(traits()?, original);
+        assert_eq!(c.query_row("SELECT count(*) FROM player_development_event WHERE season=2027 AND event='injury_damage'",[],|r| r.get::<_,i64>(0))?,1);
+        assert!(c.query_row("SELECT value<7.3 FROM player_ability_history WHERE season=2027 AND attribute='running_skills.speed'",[],|r|r.get::<_,bool>(0))?);
         assert_eq!(
             c.query_row("SELECT count(*) FROM player_ability_history", [], |r| r
                 .get::<_, i64>(0))?,
@@ -271,6 +328,9 @@ pub(crate) fn reset_games(c: &Connection, year: i32) -> Result<()> {
     }
     if c.table_exists(None, "pitch_development_history")? {
         c.execute("DELETE FROM pitch_development_history", [])?;
+    }
+    if c.table_exists(None, "player_development_event")? {
+        c.execute("DELETE FROM player_development_event", [])?;
     }
     if c.table_exists(None, "player_learning_history")? {
         c.execute("DELETE FROM player_learning_history", [])?;
