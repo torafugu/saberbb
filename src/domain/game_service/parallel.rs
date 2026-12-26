@@ -74,6 +74,10 @@ impl<R: GameRoundRepository + Sync> GameService<R> {
         mut live: Option<(u32, &mut dyn CountControl)>,
         limit: usize,
     ) -> Result<()> {
+        let teams = games.iter()
+            .flat_map(|g| [g.away_team.id, g.home_team.id])
+            .collect::<BTreeSet<_>>();
+        let limit = limit.min((teams.len() / 2).max(1));
         let mut pending = games.into_iter();
         while !pending.as_slice().is_empty() {
             let n = batch_len(pending.as_slice(), limit);

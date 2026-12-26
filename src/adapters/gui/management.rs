@@ -176,6 +176,7 @@ pub(super) fn Management(refresh: u32, catalog: Catalog) -> Element {
     let job = controller.state.read().clone();
     let mut tab = use_signal(|| ManagementTab::GameMode);
     let mode = use_context::<GameMode>();
+    let worker_cap = catalog.teams.len() / 2;
     let balance_tab_id = "management-balance";
     let diagnostics = use_signal(|| false);
     let delete_players = use_signal(|| false);
@@ -265,7 +266,7 @@ pub(super) fn Management(refresh: u32, catalog: Catalog) -> Element {
         } else if tab() == ManagementTab::Job(Operation::Leagues) {
             LeagueSetup { busy:job.busy, refresh }
         } else if let ManagementTab::Job(operation) = tab() {
-            OperationCard {operation, amount:if operation == Operation::Generate { players } else { years },diagnostics,delete_players,delete_games,process_games,
+            OperationCard {operation, worker_cap, amount:if operation == Operation::Generate { players } else { years },diagnostics,delete_players,delete_games,process_games,
                 by_round, rounds, seasons, seasons_error, season:process_season, busy:job.busy}
         } else {
             super::balance_settings::BalanceSettings {busy:job.busy}
@@ -331,7 +332,7 @@ fn GameModeSettings(catalog: Catalog, busy: bool) -> Element {
 }
 
 #[component]
-fn GameWorkers(busy: bool) -> Element {
+fn GameWorkers(busy: bool, worker_cap: usize) -> Element {
     let mut selected = use_signal(|| crate::config::load_app_config()
         .map(|cfg| cfg.game_workers).map_err(|e| e.to_string()));
     let mut error = use_signal(|| None::<String>);
@@ -339,6 +340,7 @@ fn GameWorkers(busy: bool) -> Element {
         Ok(limit) => limit.map_or(0, std::num::NonZeroUsize::get),
         Err(message) => return rsx! { p { class:"validation", role:"alert", "{message}" } },
     };
+    let limit = limit.min(worker_cap);
     let auto = match std::env::var("SABERBB_GAME_WORKERS") {
         Ok(value) => bilingual(format!("自動（環境変数：{value}）"), format!("Auto (environment: {value})")),
         Err(_) => {
@@ -346,12 +348,13 @@ fn GameWorkers(busy: bool) -> Element {
             bilingual(format!("自動（CPU：{cpus}）"), format!("Auto (CPU: {cpus})"))
         }
     };
-    let choices = (1..=9).chain((limit > 9).then_some(limit));
+    let choices = 1..=worker_cap;
     rsx! {
         label { r#for:"manage-game-workers", {bilingual("同時に進める試合数（並列数）".into(), "Concurrent games".into())} }
-        select { id:format!("manage-game-workers"), value:limit.to_string(), disabled:busy,
+        select { id:format!("manage-game-workers"), value:limit.to_string(), disabled:busy || worker_cap == 0,
             onchange:move |event| {
                 let Ok(number) = event.value().parse::<usize>() else { return };
+                if number > worker_cap { return; }
                 let next = std::num::NonZeroUsize::new(number);
                 match crate::config::save_game_workers(next) {
                     Ok(()) => { selected.set(Ok(next)); error.set(None); }
@@ -366,14 +369,14 @@ fn GameWorkers(busy: bool) -> Element {
             }
         }
         p { class:"muted", {bilingual(
-            "同日開催の独立した試合に適用します。設定は自動保存されます。".into(),
-            "Applies to independent games on the same day. Saved automatically.".into())} }
+            format!("同日開催の独立した試合を最大{worker_cap}試合同時に進めます。設定は自動保存されます。"),
+            format!("Up to {worker_cap} independent games on the same day. Saved automatically."))} }
         if let Some(message) = error() { p { class:"validation", role:"alert", "{message}" } }
     }
 }
 
 #[component]
-fn OperationCard(operation: Operation, mut by_round: Signal<bool>, mut rounds: Signal<String>, mut amount: Signal<String>, mut diagnostics: Signal<bool>, mut delete_players: Signal<bool>, mut delete_games: Signal<bool>, mut process_games: Signal<bool>, seasons: Vec<management::ScheduledSeason>, seasons_error: Option<String>, mut season: Signal<Option<u16>>, busy: bool) -> Element {
+fn OperationCard(operation: Operation, worker_cap: usize, mut by_round: Signal<bool>, mut rounds: Signal<String>, mut amount: Signal<String>, mut diagnostics: Signal<bool>, mut delete_players: Signal<bool>, mut delete_games: Signal<bool>, mut process_games: Signal<bool>, seasons: Vec<management::ScheduledSeason>, seasons_error: Option<String>, mut season: Signal<Option<u16>>, busy: bool) -> Element {
     let mut founding = use_signal(|| false);
     let controller = use_context::<Controller>();
     let selected_season = season()
@@ -470,7 +473,7 @@ fn OperationCard(operation: Operation, mut by_round: Signal<bool>, mut rounds: S
                 }
             }
             if operation == Operation::Process || (operation == Operation::Schedule && process_games()) {
-                GameWorkers { busy }
+                GameWorkers { busy, worker_cap }
             }
             button {id:format!("manage-{id}-run"),class:"primary",disabled:busy || !valid,
                 onclick:move |_| {
