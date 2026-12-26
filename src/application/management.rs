@@ -269,12 +269,29 @@ pub fn process_season_with_progress(
 pub(crate) fn process_season_with_totals(
     season: u16,
     analysis: bool,
-    mut progress: impl FnMut(u16, u16),
+    progress: impl FnMut(u16, u16),
 ) -> Result<()> {
-    crate::perf::job(Some(season), || process_season_inner(season, analysis, &mut progress))
+    process_selected_games(season, None, analysis, progress)
 }
 
-fn process_season_inner(season: u16, analysis: bool, progress: &mut impl FnMut(u16, u16)) -> Result<()> {
+/// Recheck the selected season and count on the worker before saving any games.
+pub(crate) fn process_selected_games(
+    season: u16,
+    round_limit: Option<u16>,
+    analysis: bool,
+    mut progress: impl FnMut(u16, u16),
+) -> Result<()> {
+    crate::perf::job(Some(season), || {
+        process_season_inner(season, round_limit, analysis, &mut progress)
+    })
+}
+
+fn process_season_inner(
+    season: u16,
+    round_limit: Option<u16>,
+    analysis: bool,
+    progress: &mut impl FnMut(u16, u16),
+) -> Result<()> {
     let db = crate::repositories::db::DbClient::new()?;
     let mut completed = 0u16;
     loop {
@@ -289,6 +306,11 @@ fn process_season_inner(season: u16, analysis: bool, progress: &mut impl FnMut(u
         // Rainouts can append rounds, including while playing makeups. Never
         // consume a round belonging to a later, already scheduled season.
         let rounds = pending_rounds_for_season(&status, season)?;
+        if let Some(limit) = round_limit {
+            ensure!((1..=rounds).contains(&limit), "Season {season} has {rounds} rounds remaining. Select 1 to {rounds} rounds.");
+            // Newly scheduled rain makeups stay pending in round mode.
+            return process_rounds_with_progress(limit, analysis, |n| progress(n, limit));
+        }
         let total = completed.checked_add(rounds).context("Too many rounds in season")?;
         process_rounds_with_progress(rounds, analysis, |n| progress(completed + n, total))?;
         completed = total;

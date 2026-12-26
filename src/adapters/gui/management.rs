@@ -13,14 +13,14 @@ impl Operation {
         match self { Self::Leagues => "leagues", Self::Schedule => "schedule", Self::Generate => "generate", Self::Process => "process" }
     }
     fn title(self) -> &'static str {
-        match self { Self::Leagues => "リーグ・チーム作成", Self::Schedule => "スケジュール作成", Self::Generate => "選手・監督作成", Self::Process => "シーズン進行" }
+        match self { Self::Leagues => "リーグ・チーム作成", Self::Schedule => "スケジュール作成", Self::Generate => "選手・監督作成", Self::Process => "試合進行" }
     }
     fn description(self) -> &'static str {
         match self {
             Self::Leagues => "リーグ名・チーム名と本拠地を抽選します。東京23区と大阪市は各2チームまで、その他の都市は各1チームまでです。",
             Self::Schedule => "指定年数分のシーズン日程を追加します。「既存試合を削除」を選ぶと、既存の試合データを削除して現在年から作り直します。「シーズン進行」を選ぶと、作成した日程の試合を診断なしで進めます。",
             Self::Generate => "選手を作成してチームに分配し、監督がいないチームに監督を配置します。0人で監督のみ補充できます。",
-            Self::Process => "選択したシーズンの未処理試合をすべて進めます。「診断付き」を選ぶと詳細な接触診断データを記録します。データ容量が増えます。",
+            Self::Process => "シーズン単位では残り全試合を、節単位では次の未処理節から指定した節数だけ進めます。「診断付き」は詳細な接触診断データを記録するため、データ容量が増えます。",
         }
     }
     fn unit(self) -> &'static str {
@@ -35,7 +35,7 @@ impl Operation {
 
 impl JobRequest {
     fn execute(self, mut progress: impl FnMut(JobProgress)) -> anyhow::Result<Option<management::GenerationReport>> {
-        let Self { operation, amount, season, diagnostics, founding, delete_players, delete_games, process_games, teams } = self;
+        let Self { operation, amount, season, by_round, diagnostics, founding, delete_players, delete_games, process_games, teams } = self;
         match operation {
             Operation::Leagues => management::create_leagues(teams.get(..amount as usize).unwrap_or_default())?,
             Operation::Schedule => management::schedule_seasons_with_options(amount as u8, delete_games, process_games, |update| {
@@ -53,7 +53,7 @@ impl JobRequest {
             }).map(Some),
             Operation::Process => {
                 let season = season.ok_or_else(|| anyhow::anyhow!("No season selected."))?;
-                management::process_season_with_totals(season, diagnostics, |completed, amount| {
+                management::process_selected_games(season, by_round.then_some(amount), diagnostics, |completed, amount| {
                     progress(JobProgress { operation: Operation::Process, amount, completed, season: Some(season) });
                 })?;
             }
@@ -76,6 +76,7 @@ struct JobRequest {
     teams: [u8; 2],
     amount: u16,
     season: Option<u16>,
+    by_round: bool,
     diagnostics: bool,
     founding: bool,
     delete_players: bool,
@@ -180,6 +181,8 @@ pub(super) fn Management(refresh: u32, catalog: Catalog) -> Element {
     let delete_players = use_signal(|| false);
     let delete_games = use_signal(|| true);
     let process_games = use_signal(|| true);
+    let by_round = use_signal(|| false);
+    let rounds = use_signal(|| "1".to_string());
     let process_season = use_signal(|| None::<u16>);
     let scheduled_seasons = use_resource(use_reactive((&refresh,), |(refresh,)| async move {
         let _ = refresh;
@@ -263,7 +266,7 @@ pub(super) fn Management(refresh: u32, catalog: Catalog) -> Element {
             LeagueSetup { busy:job.busy, refresh }
         } else if let ManagementTab::Job(operation) = tab() {
             OperationCard {operation, amount:if operation == Operation::Generate { players } else { years },diagnostics,delete_players,delete_games,process_games,
-                seasons, seasons_error, season:process_season, busy:job.busy}
+                by_round, rounds, seasons, seasons_error, season:process_season, busy:job.busy}
         } else {
             super::balance_settings::BalanceSettings {busy:job.busy}
         }
@@ -371,14 +374,21 @@ fn GameWorkers(busy: bool) -> Element {
 }
 
 #[component]
-fn OperationCard(operation: Operation, mut amount: Signal<String>, mut diagnostics: Signal<bool>, mut delete_players: Signal<bool>, mut delete_games: Signal<bool>, mut process_games: Signal<bool>, seasons: Vec<management::ScheduledSeason>, seasons_error: Option<String>, mut season: Signal<Option<u16>>, busy: bool) -> Element {
+fn OperationCard(operation: Operation, mut by_round: Signal<bool>, mut rounds: Signal<String>, mut amount: Signal<String>, mut diagnostics: Signal<bool>, mut delete_players: Signal<bool>, mut delete_games: Signal<bool>, mut process_games: Signal<bool>, seasons: Vec<management::ScheduledSeason>, seasons_error: Option<String>, mut season: Signal<Option<u16>>, busy: bool) -> Element {
     let mut founding = use_signal(|| false);
     let controller = use_context::<Controller>();
     let selected_season = season()
         .and_then(|year| seasons.iter().find(|entry| entry.season == year).copied())
         .or_else(|| seasons.first().copied());
+    let remaining = selected_season.map_or(0, |entry| entry.rounds);
+    let requested = if by_round() {
+        Operation::Process.parse(&rounds()).filter(|&n| n <= remaining)
+    } else {
+        selected_season.map(|entry| entry.rounds)
+    };
+    let in_order = selected_season == seasons.first().copied();
     let valid = if operation == Operation::Process {
-        selected_season.is_some()
+        requested.is_some() && in_order
     } else {
         operation.parse(&amount()).is_some()
     };
@@ -393,6 +403,33 @@ fn OperationCard(operation: Operation, mut amount: Signal<String>, mut diagnosti
                     onchange:move |event|season.set(event.value().parse().ok()),
                     if seasons.is_empty() {option {value:"",{tr("スケジュール済みの試合がありません")}}}
                     for entry in &seasons {option {value:entry.season.to_string(),selected:selected_season==Some(*entry),"{entry.season}"}}
+                }
+                label {r#for:"manage-process-unit",{tr("進行単位")}}
+                select {id:format!("manage-{id}-unit"),disabled:busy,value:if by_round() {"round"} else {"season"},
+                    onchange:move |event| by_round.set(event.value()=="round"),
+                    option {value:"season",selected:!by_round(),{tr("シーズン単位")}}
+                    option {value:"round",selected:by_round(),{tr("節単位")}}
+                }
+                if let Some(entry) = selected_season {
+                    if by_round() {
+                        label {r#for:"manage-process-amount",
+                            {bilingual(format!("進める節数（残り{remaining}節）"),format!("Rounds to play ({remaining} remaining)"))}
+                        }
+                        input {id:format!("manage-{id}-amount"),r#type:"number",min:"1",max:remaining.to_string(),
+                            step:"1",value:rounds,disabled:busy,oninput:move |event|rounds.set(event.value())}
+                        if requested.is_none() {
+                            p {class:"validation",role:"alert",
+                                {bilingual(format!("1〜{remaining}の整数を入力してください。"),format!("Enter a whole number from 1 to {remaining}."))}
+                            }
+                        }
+                    } else {
+                        p {class:"muted",{bilingual(format!("残り{remaining}節"), format!("{remaining} rounds remaining"))}}
+                    }
+                    if !in_order {
+                        p {class:"validation",role:"alert",
+                            {bilingual(format!("{}年より前のシーズンを先に進めてください。",entry.season),format!("Finish earlier seasons before {}.",entry.season))}
+                        }
+                    }
                 }
                 if let Some(error) = seasons_error {p {class:"validation",role:"alert","{error}"}}
                 else if seasons.is_empty() {p {class:"validation",role:"alert",{tr("スケジュール済みの試合がありません。先にスケジュールを作成してください。")}}}
@@ -439,11 +476,12 @@ fn OperationCard(operation: Operation, mut amount: Signal<String>, mut diagnosti
             button {id:format!("manage-{id}-run"),class:"primary",disabled:busy || !valid,
                 onclick:move |_| {
                     if operation == Operation::Process {
-                        if let Some(entry) = selected_season {
-                            controller.submit(JobRequest {operation, teams:[0;2], amount:entry.rounds, season:Some(entry.season), diagnostics:diagnostics(), founding:founding(), delete_players:delete_players(), delete_games:delete_games(), process_games:process_games()});
+                        if !valid { return; }
+                        if let (Some(entry), Some(amount)) = (selected_season, requested) {
+                            controller.submit(JobRequest {operation, teams:[0;2], by_round:by_round(), amount, season:Some(entry.season), diagnostics:diagnostics(), founding:founding(), delete_players:delete_players(), delete_games:delete_games(), process_games:process_games()});
                         }
                     } else if let Some(n)=operation.parse(&amount()) {
-                        controller.submit(JobRequest {operation, teams:[0;2], amount:n, season:None, diagnostics:diagnostics(), founding:founding(), delete_players:delete_players(), delete_games:delete_games(), process_games:process_games()});
+                        controller.submit(JobRequest {operation, teams:[0;2], by_round:false, amount:n, season:None, diagnostics:diagnostics(), founding:founding(), delete_players:delete_players(), delete_games:delete_games(), process_games:process_games()});
                     }
                 },
                 {tr("実行")}}
@@ -525,7 +563,7 @@ fn LeagueSetup(busy: bool, refresh: u32) -> Element {
                 onclick:move |_| {
                     if !confirmed() {return;}
                     confirmed.set(false);
-                    controller.submit(JobRequest {operation, amount:count() as u16, teams:teams(), season:None,
+                    controller.submit(JobRequest {operation, by_round:false, amount:count() as u16, teams:teams(), season:None,
                         diagnostics:false, founding:false, delete_players:true, delete_games:true, process_games:false});
                 },
                 {tr("実行")}
