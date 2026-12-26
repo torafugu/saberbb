@@ -160,8 +160,39 @@ fn affected(conn: &Connection, game: u32) -> Result<Vec<i64>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
+// One appearance per player even if the player switched positions.
+// Only append position codes absent from the existing comma-delimited set.
+fn append_totals(conn: &Connection, game: u32) -> Result<()> {
+    conn.execute(
+        "INSERT INTO fielding_stat_totals
+            (player_id,games,positions,putouts,assists,errors,double_plays,passed_balls)
+         SELECT c.player_id,1,
+                COALESCE(GROUP_CONCAT(CASE WHEN
+                    instr(',' || COALESCE(t.positions,'') || ',', ',' || c.position || ',') = 0
+                    THEN c.position END),''),
+                SUM(c.putouts),SUM(c.assists),SUM(c.errors),SUM(c.double_plays),SUM(c.passed_balls)
+         FROM game_fielding_stat_cache c
+         LEFT JOIN fielding_stat_totals t ON t.player_id=c.player_id
+         WHERE c.game_id=?1 GROUP BY c.player_id
+         ON CONFLICT(player_id) DO UPDATE SET
+            games=games+1,
+            positions=CASE WHEN excluded.positions='' THEN positions
+                           WHEN positions='' THEN excluded.positions
+                           ELSE positions || ',' || excluded.positions END,
+            putouts=putouts+excluded.putouts, assists=assists+excluded.assists,
+            errors=errors+excluded.errors, double_plays=double_plays+excluded.double_plays,
+            passed_balls=passed_balls+excluded.passed_balls",
+        [game],
+    )?;
+    Ok(())
+}
+
 pub(super) fn refresh_game(conn: &Connection, game: u32) -> Result<()> {
     let mut players = affected(conn, game)?;
+    if players.is_empty() {
+        fill(conn, Some(game))?;
+        return append_totals(conn, game);
+    }
     conn.execute("DELETE FROM game_fielding_stat_cache WHERE game_id=?1", [game])?;
     fill(conn, Some(game))?;
     players.extend(affected(conn, game)?);
@@ -181,5 +212,33 @@ pub(super) fn rebuild(conn: &Connection) -> Result<()> {
 
 pub(super) fn clear(conn: &Connection) -> Result<()> {
     conn.execute_batch("DELETE FROM game_fielding_stat_cache; DELETE FROM fielding_stat_totals;")?;
+    Ok(())
+}
+
+#[test]
+fn incremental_totals_count_one_game_and_keep_distinct_position_codes() -> Result<()> {
+    let conn = Connection::open_in_memory()?;
+    conn.execute_batch(include_str!("../../migrations/upgrades/add_stat_cache.sql"))?;
+    conn.execute_batch(
+        "INSERT INTO game_fielding_stat_cache VALUES
+         (1,7,'CF',2,1,0,0,0),(2,7,'C',3,0,1,1,1),(2,7,'CF',1,1,0,0,0),
+         (3,7,'C',2,1,0,1,0),(3,8,'P',0,0,0,0,0);",
+    )?;
+    for game in 1..=3 {
+        append_totals(&conn, game)?;
+    }
+    let read = || {
+        conn.query_row(
+            "SELECT games,positions,putouts,assists,errors,double_plays,passed_balls
+             FROM fielding_stat_totals WHERE player_id=7",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, i64>(5)?, r.get::<_, i64>(6)?)),
+        )
+    };
+    let result = read()?;
+    assert_eq!(result, (3, "CF,C".into(), 8, 3, 1, 2, 1));
+    totals(&conn, None)?;
+    assert_eq!(result, read()?);
     Ok(())
 }
