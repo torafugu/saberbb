@@ -72,13 +72,17 @@ fn affected_players(conn:&Connection,game:u32)->Result<Vec<i64>> {
 }
 /// Called inside the game-result transaction, after all logs and pitching decisions.
 pub fn refresh_game(conn:&Connection,game:u32)->Result<()> {
+    let cache_setup = crate::perf::start("stats.cache_setup");
     ensure_schema(conn)?;
     let mut affected = affected_players(conn, game)?;
-    if affected.is_empty() && is_ready(conn)? {
+    let append = affected.is_empty() && is_ready(conn)?;
+    drop(cache_setup);
+    if append {
         // No prior contribution to undo. Only touch this game's stats.
-        batting_stat_cache::fill(conn, Some(game))?;
-        history::append(conn, game)?;
+        crate::perf::measure("stats.cache_fill", || batting_stat_cache::fill(conn, Some(game)))?;
+        crate::perf::measure("stats.cache_history", || history::append(conn, game))?;
     } else {
+        let _replace = crate::perf::start("stats.cache_replace");
         // Replacing a game can remove appearances or change team attribution.
         conn.execute("DELETE FROM game_batting_stat_cache WHERE game_id=?1", [game])?;
         conn.execute("DELETE FROM game_pitching_stat_cache WHERE game_id=?1", [game])?;
@@ -91,8 +95,8 @@ pub fn refresh_game(conn:&Connection,game:u32)->Result<()> {
             refresh_totals(conn, Some(player))?;
         }
     }
-    super::team_stat_cache::refresh_game(conn,game)?;
-    super::fielding_stat_cache::refresh_game(conn,game)?;
+    crate::perf::measure("stats.cache_team", || super::team_stat_cache::refresh_game(conn, game))?;
+    crate::perf::measure("stats.cache_fielding", || super::fielding_stat_cache::refresh_game(conn, game))?;
     Ok(())
 }
 fn rebuild_in_transaction(conn:&Connection)->Result<()> {

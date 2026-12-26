@@ -70,7 +70,7 @@ fn main() -> Result<()> {
 
     // Game Process Mode
     if let Some(num_of_games) = args.process {
-        run_games(num_of_games, false)?;
+        run_games(num_of_games, false, args.workers)?;
     }
 
     if let Some(num_of_games) = args.analysis {
@@ -148,11 +148,20 @@ fn reset_season(conn: &mut rusqlite::Connection, year: i32) -> Result<()> {
 }
 
 fn analysis_games(num_of_games: i8) -> Result<()> {
-    run_games(num_of_games, true)
+    run_games(num_of_games, true, None)
 }
 
-fn run_games(num_of_games: i8, record_contact_states: bool) -> Result<()> {
-    saberbb::application::management::process_rounds(num_of_games.max(0) as u16, record_contact_states)?;
+fn run_games(
+    num_of_games: i8,
+    record_contact_states: bool,
+    workers: Option<std::num::NonZeroUsize>,
+) -> Result<()> {
+    let rounds = num_of_games.max(0) as u16;
+    if let Some(limit) = workers {
+        saberbb::application::management::process_with_worker_limit(rounds, limit)?;
+    } else {
+        saberbb::application::management::process_rounds(rounds, record_contact_states)?;
+    }
     println!("{}", t!("game_rounds_processed", "num_of_rounds" => num_of_games.to_string()));
     Ok(())
 }
@@ -177,6 +186,10 @@ struct Args {
     /// Process game rounds without detailed contact diagnostics (default: 1 round)
     #[arg(short, long, num_args = 0..=1, default_missing_value = "1", conflicts_with = "analysis")]
     process: Option<i8>,
+
+    /// Override the parallel game limit for this --process run only
+    #[arg(long, requires = "process")]
+    workers: Option<std::num::NonZeroUsize>,
 
     /// Process game rounds with detailed contact diagnostics (default: 1 round)
     #[arg(short, long, num_args = 0..=1, default_missing_value = "1")]
@@ -307,6 +320,14 @@ mod tests {
         assert!(args.setup);
         assert_eq!(args.generate, Some(100));
         assert_eq!(args.schedule, Some(1));
+    }
+
+    #[test]
+    fn workers_are_positive_and_process_only() {
+        let args = Args::try_parse_from(["saberbb", "--process", "5", "--workers", "6"]).unwrap();
+        assert_eq!(args.workers.unwrap().get(), 6);
+        assert!(Args::try_parse_from(["saberbb", "--workers", "3"]).is_err());
+        assert!(Args::try_parse_from(["saberbb", "--process", "--workers", "0"]).is_err());
     }
 
     #[test]

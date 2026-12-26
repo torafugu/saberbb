@@ -14,12 +14,12 @@ pub(crate) fn history(
     game: &GameSchedule,
 ) -> Result<ReplayPregame> {
     Ok(ReplayPregame {
-        bullpen: repo.bullpen_history(game)?,
-        pitcher_roles: repo.pitcher_roles(game)?,
-        pitcher_loads: repo.load_pitcher_workload(game)?,
-        pitching_stats: repo.load_pitcher_season_stats(game)?,
-        position_fatigue: repo.load_position_player_fatigue(game)?,
-        batting_form: repo.load_recent_batting_form(game)?,
+        bullpen: crate::perf::measure("history.bullpen", || repo.bullpen_history(game))?,
+        pitcher_roles: crate::perf::measure("history.pitcher_roles", || repo.pitcher_roles(game))?,
+        pitcher_loads: crate::perf::measure("history.pitcher_loads", || repo.load_pitcher_workload(game))?,
+        pitching_stats: crate::perf::measure("history.pitching_stats", || repo.load_pitcher_season_stats(game))?,
+        position_fatigue: crate::perf::measure("history.position_fatigue", || repo.load_position_player_fatigue(game))?,
+        batting_form: crate::perf::measure("history.batting_form", || repo.load_recent_batting_form(game))?,
         ..Default::default()
     })
 }

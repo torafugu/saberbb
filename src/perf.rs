@@ -9,7 +9,21 @@ use std::{
 };
 
 #[derive(Default, Clone)]
-pub(crate) struct Report(Arc<Mutex<BTreeMap<&'static str, (Duration, u64)>>>);
+pub(crate) struct Report(Arc<Mutex<Metrics>>);
+#[derive(Default)]
+struct Metrics {
+    times: BTreeMap<&'static str, (Duration, u64)>,
+    worker_limit: usize,
+    max_batch_games: usize,
+}
+
+pub(crate) fn record_batch(limit: usize, games: usize) {
+    if let Some(report) = current() {
+        let mut metrics = report.0.lock().unwrap();
+        metrics.worker_limit = limit;
+        metrics.max_batch_games = metrics.max_batch_games.max(games);
+    }
+}
 thread_local! { static ACTIVE: RefCell<Option<Report>> = const { RefCell::new(None) }; }
 
 pub(crate) fn current() -> Option<Report> {
@@ -31,7 +45,7 @@ impl Drop for Timer {
     fn drop(&mut self) {
         let elapsed = self.1.elapsed();
         let mut data = self.2.0.lock().unwrap();
-        let (duration, count) = data.entry(self.0).or_default();
+        let (duration, count) = data.times.entry(self.0).or_default();
         *duration += elapsed;
         *count += 1;
     }
@@ -40,15 +54,28 @@ pub(crate) fn start(key: &'static str) -> Option<Timer> {
     current().map(|report| Timer(key, Instant::now(), report))
 }
 
+pub(crate) fn measure<T>(key: &'static str, f: impl FnOnce() -> T) -> T {
+    let _timer = start(key);
+    f()
+}
+
 impl Report {
     fn summary(&self, season: Option<u16>, elapsed: Duration, ok: bool) -> serde_json::Value {
-        let data = self.0.lock().unwrap();
+        let metrics = self.0.lock().unwrap();
+        let data = &metrics.times;
         let mut wall = serde_json::Map::new();
         let mut workers = serde_json::Map::new();
+        let mut history = serde_json::Map::new();
+        let mut stats = serde_json::Map::new();
         let mut other = elapsed;
         for (&name, &(time, _)) in data.iter() {
             let ms = serde_json::json!(time.as_secs_f64() * 1000.);
-            if let Some(key) = name.strip_prefix("worker_") {
+            // Nested timers are already included in their parent totals.
+            if let Some(key) = name.strip_prefix("history.") {
+                history.insert(key.into(), ms);
+            } else if let Some(key) = name.strip_prefix("stats.") {
+                stats.insert(key.into(), ms);
+            } else if let Some(key) = name.strip_prefix("worker_") {
                 workers.insert(key.into(), ms);
             } else {
                 wall.insert(name.into(), ms);
@@ -61,7 +88,9 @@ impl Report {
         );
         let count = |key: &str| data.get(key).map_or(0, |x| x.1);
         serde_json::json!({"season":season,"ok":ok,"rounds":count("round_load"),"games":count("worker_simulation"),
-            "batches":count("play"),"elapsed_ms":elapsed.as_secs_f64()*1000.,"wall_ms":wall,"worker_ms":workers})
+            "worker_limit":metrics.worker_limit,"max_batch_games":metrics.max_batch_games,
+            "batches":count("play"),"elapsed_ms":elapsed.as_secs_f64()*1000.,"wall_ms":wall,"worker_ms":workers,
+            "history_ms":history,"stats_ms":stats})
     }
 }
 
@@ -93,6 +122,8 @@ fn worker_clocks_are_separate_and_scoped() {
     let r = Report::default();
     with(Some(r.clone()), || {
         let _batch = start("play");
+        record_batch(9, 3);
+        record_batch(9, 2);
         std::thread::scope(|scope| {
             for _ in 0..3 {
                 let report = current();
@@ -107,6 +138,8 @@ fn worker_clocks_are_separate_and_scoped() {
     assert!(current().is_none());
     let v = r.summary(Some(2030), Duration::from_secs(5), true);
     assert_eq!(v["games"], 3);
+    assert_eq!(v["worker_limit"], 9);
+    assert_eq!(v["max_batch_games"], 3);
     assert_eq!(v["batches"], 1);
     assert!(v["worker_ms"]["simulation"].is_number());
     assert!(
@@ -114,4 +147,28 @@ fn worker_clocks_are_separate_and_scoped() {
             .abs()
             < 0.0001
     );
+}
+
+#[test]
+fn nested_times_do_not_reduce_other_or_duplicate_parent_totals() {
+    let r = Report::default();
+    for (key, ms) in [
+        ("worker_history", 90),
+        ("history.bullpen", 80),
+        ("stats", 50),
+        ("stats.injuries", 40),
+    ] {
+        r.0.lock()
+            .unwrap()
+            .times
+            .insert(key, (Duration::from_millis(ms), 1));
+    }
+    let v = r.summary(None, Duration::from_millis(100), true);
+    assert_eq!(v["history_ms"]["bullpen"], 80.);
+    assert_eq!(v["stats_ms"]["injuries"], 40.);
+    assert_eq!(v["wall_ms"]["other"], 50.);
+    assert_eq!(v["wall_ms"]["stats"], 50.);
+    assert_eq!(v["worker_ms"]["history"], 90.);
+    assert_eq!(v["wall_ms"].as_object().unwrap().len(), 2);
+    assert_eq!(v["worker_ms"].as_object().unwrap().len(), 1);
 }

@@ -101,6 +101,7 @@ impl<R: GameRoundRepository + Sync> GameService<R> {
                 ready.push(game);
             }
             drop(weather_timer);
+            crate::perf::record_batch(limit, ready.len());
             if ready.is_empty() {
                 continue;
             }

@@ -349,11 +349,21 @@ pub fn process_rounds(rounds: u16, analysis: bool) -> Result<()> {
 }
 
 pub fn process_rounds_with_progress(rounds: u16, analysis: bool, progress: impl FnMut(u16)) -> Result<()> {
-    crate::perf::job(None, || process_rounds_inner(rounds, analysis, progress))
+    crate::perf::job(None, || process_rounds_inner(rounds, analysis, None, progress))
 }
 
-fn process_rounds_inner(rounds: u16, analysis: bool, mut progress: impl FnMut(u16)) -> Result<()> {
-    let workers = crate::config::load_app_config()?.game_workers;
+/// Override the saved parallelism for a single CLI run.
+pub fn process_with_worker_limit(rounds: u16, limit: std::num::NonZeroUsize) -> Result<()> {
+    crate::perf::job(None, || process_rounds_inner(rounds, false, Some(limit), |_| {}))
+}
+
+fn process_rounds_inner(
+    rounds: u16,
+    analysis: bool,
+    limit: Option<std::num::NonZeroUsize>,
+    mut progress: impl FnMut(u16),
+) -> Result<()> {
+    let workers = limit.or(crate::config::load_app_config()?.game_workers);
     let mut service = GameService { repo: app_context().game_repository.clone().for_simulation() };
     let db = crate::repositories::db::DbClient::new()?;
     for index in 0..rounds {

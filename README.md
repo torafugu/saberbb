@@ -154,7 +154,7 @@ cargo run --release -- --process 40
 Automatic CLI and desktop rounds simulate independent fixtures with the same
 season, date and sequence in parallel. Weather, makeups and database writes stay
 in schedule order. Games sharing a team run sequentially, as do live manager rounds.
-Management lets you choose Auto or 1–6 concurrent games in the season processing
+Management lets you choose Auto or 1–9 concurrent games in the Game progress
 tab and when processing a new schedule. Both views save the same setting, which
 also applies to CLI processing. Auto uses available CPU parallelism unless
 `SABERBB_GAME_WORKERS` specifies a positive integer. With Auto selected,
@@ -164,6 +164,10 @@ to run one game at a time in Windows Command Prompt:
 set "SABERBB_GAME_WORKERS=1"
 cargo run --release -- --process 5
 ```
+
+Use `--process 5 --workers 9` to override the saved limit for one run.
+See [the performance guide](tools/diagnostics/season_perf.md) to compare limits
+on disposable copies of one save.
 
 With a fixed scheduled seed, worker count does not change the results. Pitcher
 evaluation now excludes other clubs' simultaneous games from the league baseline.
