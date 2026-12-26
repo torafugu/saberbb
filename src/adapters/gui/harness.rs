@@ -484,7 +484,7 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
             && html.contains("id=\"nav-8\"") && !html.contains("id=\"nav-9\""),
         "administrator mode must expose only the laboratory of the two mode-specific views",
     );
-    anyhow::ensure!(html.contains("Advance season"));
+    anyhow::ensure!(html.contains("Game progress"));
     // A catalog with no team belonging to a league must keep manager mode disabled.
     db.get_conn()?.execute("UPDATE team SET league_id = -league_id", [])?;
     h.click("refresh").await?;
@@ -761,7 +761,7 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
         h.html().contains("id=\"manage-process-season\"")
             && !h.html().contains("id=\"manage-process-amount\"")
             && h.html().contains("スケジュール済みの試合がありません"),
-        "process tab must replace the round input with an empty season selector"
+        "process tab defaults to season mode even without schedules"
     );
     anyhow::ensure!(h.html().contains("並列数"));
     h.save(output,"management-error")?;
@@ -879,9 +879,22 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(
         h.html().contains("id=\"manage-process-season\"")
             && !h.html().contains("id=\"manage-process-amount\""),
-        "process tab must use a season selector instead of a round count"
+        "process tab must default to a season selector"
     );
     let selected_season:i64=db.get_conn()?.query_row("SELECT MIN(season) FROM game WHERE actual_date IS NULL AND weather IS NOT 'Rain'",[],|r|r.get(0))?;
+    h.input("manage-process-unit","change","round").await?;
+    for invalid in ["0", "65535"] {
+        h.input("manage-process-amount","input",invalid).await?;
+        anyhow::ensure!(h.html().contains("の整数を入力してください。"));
+    }
+    h.input("manage-process-amount","input","1").await?;
+    h.save(output,"management-round")?;
+    h.click("manage-process-run").await?;
+    let processed:i64=db.get_conn()?.query_row(
+        "SELECT COUNT(DISTINCT round_seq) FROM game WHERE season=?1 AND (actual_date IS NOT NULL OR weather='Rain')",
+        [selected_season],|r|r.get(0))?;
+    anyhow::ensure!(processed==1,"one round requested, processed {processed}");
+    h.input("manage-process-unit","change","season").await?;
     h.event("manage-process-run","click",EventData::Mouse(SerializedMouseData::default()))?;
     h.event("manage-process-run","click",EventData::Mouse(SerializedMouseData::default()))?;
     let edits=h.dom.render_immediate_to_vec();h.apply(edits);

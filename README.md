@@ -532,12 +532,14 @@ The operations are split into three tabs, and each tab shows only its own form:
 | Operation | Count | Behavior |
 | --- | --- | --- |
 | Generate players & managers | 0–65535 players | Distribute players and fill vacant manager positions; 0 fills managers only. Enable **Delete existing players and managers** to clear all players, managers and assignments before generating a new roster and filling every manager vacancy |
-| Create schedule | 1–255 seasons | Add future season schedules. **Delete games** is checked by default to remove all existing game results/statistics and rebuild the schedule from the current year; uncheck it to keep existing results. **Process games** is checked by default to simulate the created schedule without diagnostics; uncheck it to only create the schedule |
-| Process games | Season with pending games | Simulate every unprocessed game in the selected season; enable **With diagnostics** to save detailed contact diagnostics |
+| Create schedule | 1–255 seasons | Add future season schedules. **Delete games** is checked by default to remove all existing game results/statistics and rebuild the schedule from the current year; uncheck it to keep existing results. **Advance season** is checked by default to simulate the created schedule without diagnostics; uncheck it to only create the schedule |
+| Game progress | Season or round count | Simulate all remaining games or the next specified number of rounds in the selected season; enable **With diagnostics** to save detailed contact diagnostics |
 
-The Process games tab lists the years that still have scheduled games. Selecting a
-season and running it processes all remaining rounds in that season; earlier
-pending seasons must be processed first.
+In **Game progress**, select the earliest season with pending games. **Season**
+(the default) plays all remaining rounds, including rain makeups. Choose **Round**
+and leave the count at **1** to play only the next scheduled round. The count
+cannot exceed the remaining rounds in that season. Any newly added makeup rounds
+stay pending when the requested count is reached.
 
 Progress is reported after each saved player, season, or completed round. Only one
 management job runs at a time in the GUI. Keep the app open until it finishes; page
@@ -550,8 +552,7 @@ Game processing selects the first unfinished scheduled round, including when
 moving from the initial seed year or an exhausted season into a scheduled future
 season. No pending games is an error without advancing the cursor. Unprocessed
 past-season games require inspecting the cursor rather than silently skipping them.
-The GUI processes every remaining round in the selected season. The CLI processes
-the requested number of rounds. Both use the same cursor behavior.
+The GUI and CLI use the same cursor behavior.
 
 The optional mutating event harness below must use an isolated, freshly initialized
 test database with no players or schedules. It checks the real GUI events and DB
