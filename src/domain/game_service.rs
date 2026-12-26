@@ -258,11 +258,14 @@ impl ScheduledGameSimulation {
             );
         }
         let exhibition = matches!(schedule.game_type, GameType::Exhibition);
+        drop(prep_timer);
         let injuries = if self.settings.player_injuries && !exhibition {
+            let _injury_timer = crate::perf::start("worker_injury_history");
             repo.load_player_injury_history(&schedule)?
         } else {
             Default::default()
         };
+        let prep_timer = crate::perf::start("worker_lineup");
         let teams = [&mut schedule.away_team, &mut schedule.home_team];
         for (team, registration) in teams.into_iter().zip(registrations) {
             let Some(mut state) = registration else { continue };

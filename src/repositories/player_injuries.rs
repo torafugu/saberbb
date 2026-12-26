@@ -89,6 +89,23 @@ pub(crate) fn active_for_team(
     stmt.query_map(params![team, date], read_injury)?.collect()
 }
 
+// Keep game first: SQLite can otherwise scan the entire player index to
+// satisfy GROUP BY. The slot bound includes earlier games of a doubleheader.
+// Within a player preserve the original workload insertion order for REAL sums.
+fn workload_sql(table: &str, workloads: &str) -> String {
+    format!(
+        "SELECT w.player_id,{workloads} FROM (
+             SELECT w.* FROM game g
+             CROSS JOIN {table} w ON w.game_id=g.id
+             CROSS JOIN player_info p ON p.id=w.player_id
+             WHERE g.actual_date >= date(?3,'-365 days')
+               AND (g.actual_date,COALESCE(g.seq,0),g.id)<(?3,?4,?5)
+               AND p.team_id IN (?1,?2)
+             ORDER BY w.rowid
+         ) w GROUP BY w.player_id"
+    )
+}
+
 pub(super) fn load_before_game(conn: &Connection, game: &GameSchedule) -> Result<InjuryHistory> {
     let mut history = InjuryHistory::new();
     let args = params![
@@ -129,14 +146,7 @@ pub(super) fn load_before_game(conn: &Connection, game: &GameSchedule) -> Result
         if !table_exists(conn, table)? {
             continue;
         }
-        let mut stmt = conn.prepare_cached(&format!(
-            "SELECT w.player_id,{workloads}
-             FROM {table} w JOIN game g ON g.id=w.game_id
-             JOIN player_info p ON p.id=w.player_id
-             WHERE p.team_id IN (?1,?2) AND g.actual_date >= date(?3,'-365 days')
-               AND (g.actual_date,COALESCE(g.seq,0),g.id)<(?3,?4,?5)
-             GROUP BY w.player_id"
-        ))?;
+        let mut stmt = conn.prepare_cached(&workload_sql(table, workloads))?;
         let mut rows = stmt.query(args)?;
         while let Some(row) = rows.next()? {
             let player_id = row.get(0)?;
@@ -218,6 +228,77 @@ mod tests {
     use crate::domain::shared::injury::{InjuryRegion, InjurySeverity};
     use crate::domain::test_support::game_schedule;
     use chrono::Days;
+
+    #[test]
+    fn annual_load_uses_date_range_and_respects_slot_and_current_team() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(include_str!("../../migrations/ddl/game_table.sql"))?;
+        conn.execute_batch(include_str!(
+            "../../migrations/ddl/game_pitcher_workload_table.sql"
+        ))?;
+        conn.execute_batch(include_str!(
+            "../../migrations/ddl/game_position_player_workload_table.sql"
+        ))?;
+        conn.execute_batch(
+            "CREATE TABLE player_info(id INTEGER PRIMARY KEY, team_id INTEGER);
+             INSERT INTO player_info VALUES(1,1),(2,2),(3,3);
+             DROP INDEX game_actual_date_seq;",
+        )?;
+        conn.execute_batch(include_str!("../../migrations/upgrades/season_indexes.sql"))?;
+        let mut game = game_schedule();
+        game.id = 5;
+        game.seq = 2;
+        let date = game.planned_date;
+        for (id, days, seq) in [
+            (1, 366, 1),
+            (2, 365, 1),
+            (3, 0, 1),
+            (4, 0, 2),
+            (5, 0, 2),
+            (6, 0, 2),
+            (7, 0, 3),
+        ] {
+            conn.execute(
+                "INSERT INTO game(id,seq,planned_date,actual_date,home_team_id,away_team_id,game_type)
+                 VALUES(?1,?2,?3,?3,1,2,'Regular')",
+                params![id,seq,date-Days::new(days)],
+            )?;
+            conn.execute(
+                "INSERT INTO game_pitcher_workload(game_id,player_id,pitches,reference_pitches)
+                          VALUES(?1,1,?1,100),(?1,3,?1,100)",
+                [id],
+            )?;
+            conn.execute(
+                "INSERT INTO game_position_player_workload VALUES(?1,2,?1,2*?1,3*?1)",
+                [id],
+            )?;
+        }
+        let result = load_before_game(&conn, &game)?;
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[&1].workload.pitching, 0.09);
+        let f = &result[&2].workload;
+        assert_eq!((f.fielding, f.running, f.batting), (9., 18., 27.));
+        for table in ["game_pitcher_workload", "game_position_player_workload"] {
+            let sql = format!("EXPLAIN QUERY PLAN {}", workload_sql(table, "COUNT(*)"));
+            let plan = conn
+                .prepare(&sql)?
+                .query_map(params![1, 2, date, game.seq, game.id], |r| {
+                    r.get::<_, String>(3)
+                })?
+                .collect::<Result<Vec<_>>>()?;
+            assert!(
+                plan.iter()
+                    .any(|line| line.contains("SEARCH g") && line.contains("game_actual_date_seq")),
+                "{plan:?}"
+            );
+            assert!(
+                plan.iter()
+                    .any(|line| line.contains("SEARCH w") && line.contains("game_id=?")),
+                "{plan:?}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn injury_repository_round_trips_history_and_respects_game_order_and_return_date() {
