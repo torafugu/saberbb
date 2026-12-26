@@ -86,6 +86,7 @@ class SeasonBalance(unittest.TestCase):
             self.db.executescript((DDL.parent / "upgrades" / (script + ".sql")).read_text(encoding="utf-8"))
         self.db.executescript("""
             INSERT INTO season_turnover_review VALUES(2026),(2027);
+            INSERT INTO player_development_event VALUES(2,2027,'pitch_adjustment');
             INSERT INTO player_development VALUES(2,2027,'{}','University',NULL);
             INSERT INTO season_turnover VALUES(2026,1,1,2,'release',26,0,-1,0,0,0);
         """)
@@ -94,6 +95,9 @@ class SeasonBalance(unittest.TestCase):
         self.assertEqual(a["turnover"]["entrants"], {"University": 1})
         self.assertEqual(a["turnover"]["exits"], {"release": 1})
         self.assertEqual(b["turnover"]["total"], 0)
+        self.assertNotIn("development_events", a)
+        self.assertEqual(b["development_events"], {"pitch_adjustment": 1})
+        self.assertIn("新球種による制球難", audit.html(result))
         self.assertNotIn("turnover", c)
         self.assertIn("シーズン終了後", audit.html(result))
 

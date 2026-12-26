@@ -37,9 +37,10 @@ pub(super) fn advance(
     c: &Connection,
     year: u16,
     profiles: &HashMap<i64, (Career, Career)>,
-) -> Result<()> {
+) -> Result<Vec<i64>> {
+    let mut promoted = Vec::new();
     if profiles.is_empty() || !c.table_exists(None, "pitch_skill")? {
-        return Ok(());
+        return Ok(promoted);
     }
     c.execute_batch(SCHEMA)?;
     let stats = records(c, year)?;
@@ -92,11 +93,12 @@ pub(super) fn advance(
             if old >= 40. {
                 update.execute(params![p.control(), p.usage(), id, kind])?;
             } else if p.mastery >= 40. {
+                promoted.push(id);
                 promote.execute(params![id, kind, p.control(), p.usage()])?;
             }
         }
     }
-    Ok(())
+    Ok(promoted)
 }
 
 const ARSENAL:&str="SELECT pitch_type,base_control,base_usage,mastery,potential,learned FROM pitch_development WHERE player_id=?1

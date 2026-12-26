@@ -67,6 +67,7 @@ pub struct RosterStatus {
     pub date: NaiveDate,
     pub season: u16,
     pub seed: Option<u64>,
+    pub form_enabled: bool,
     pub injuries: Vec<crate::domain::shared::injury::PlayerInjury>,
 }
 
@@ -87,6 +88,7 @@ pub fn roster_status(team: u16) -> Result<RosterStatus> {
         .optional()?
         .unwrap_or_else(|| (Local::now().date_naive(), None));
     let staff = scouting::Staff::load(&conn, team)?;
+    let settings = crate::repositories::simulation_settings::read_for_replay(&conn)?;
     Ok(RosterStatus {
         training: Default::default(),
         grades: AbilityGrades::load(&conn)?,
@@ -94,7 +96,8 @@ pub fn roster_status(team: u16) -> Result<RosterStatus> {
         staff,
         date,
         season: season.unwrap_or(date.year() as u16),
-        seed: crate::repositories::simulation_settings::read_for_replay(&conn)?.scheduled_game_seed,
+        seed: settings.scheduled_game_seed,
+        form_enabled: settings.player_form,
         injuries: crate::repositories::player_injuries::active_for_team(&conn, team, date)?,
     })
 }

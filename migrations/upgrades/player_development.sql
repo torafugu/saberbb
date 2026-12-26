@@ -26,3 +26,11 @@ CREATE TABLE IF NOT EXISTS player_learning_history (
  gaps TEXT NOT NULL,
  PRIMARY KEY(player_id, season)
 );
+
+-- Season in which the change first affects the roster.
+CREATE TABLE IF NOT EXISTS player_development_event (
+ player_id INTEGER NOT NULL REFERENCES player_info(id) ON DELETE CASCADE,
+ season INTEGER NOT NULL,
+ event TEXT NOT NULL,
+ PRIMARY KEY(player_id,season,event)
+);

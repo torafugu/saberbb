@@ -40,10 +40,11 @@ pub(crate) fn review(c: &rusqlite::Transaction<'_>, year: u16) -> Result<Vec<(Re
     );
     let injuries = if c.table_exists(None, "game_player_injury")? {
         "SELECT player_id,MAX(eligible_on='9999-12-31') ended,
-         SUM(CASE WHEN g.season>=?1-2 THEN MIN(365,julianday(eligible_on)-julianday(injured_on)) ELSE 0 END) days
+         SUM(CASE WHEN g.season>=?1-2 THEN MIN(365,julianday(eligible_on)-julianday(injured_on)) ELSE 0 END) days,
+         SUM(CASE WHEN g.season=?1 THEN MIN(365,julianday(eligible_on)-julianday(injured_on)) ELSE 0 END) recent_days
          FROM game_player_injury JOIN game g ON g.id=game_id WHERE g.season<=?1 GROUP BY player_id"
     } else {
-        "SELECT NULL player_id,0 ended,0 days"
+        "SELECT NULL player_id,0 ended,0 days,0 recent_days"
     };
     let mut stmt=c.prepare(&format!("
         WITH played AS (SELECT id,home_team_id,away_team_id FROM game WHERE season=?1 AND game_type='Regular' AND actual_date>'1900-01-01'),
@@ -62,7 +63,8 @@ pub(crate) fn review(c: &rusqlite::Transaction<'_>, year: u16) -> Result<Vec<(Re
           a.velocity-40.5+a.control+0.5*a.stamina,
           b.batting_eye+b.bat_control+0.5*b.swing_speed+r.speed,
           h.fast-a.velocity,h.swing-b.swing_speed,
-          COALESCE(json_extract(dev.profile,'$.permanent'),0),COALESCE(days,0),COALESCE(ended,0)
+          COALESCE(json_extract(dev.profile,'$.permanent'),0),COALESCE(days,0),COALESCE(ended,0),
+          COALESCE(recent_days,0),COALESCE(json_extract(dev.profile,'$.wear'),0)
         FROM player_info p JOIN schedule s ON s.team=p.team_id
         JOIN defense_skills d ON d.player_id=p.id JOIN running_skills r ON r.player_id=p.id
         LEFT JOIN player_development dev ON dev.player_id=p.id
@@ -90,6 +92,8 @@ pub(crate) fn review(c: &rusqlite::Transaction<'_>, year: u16) -> Result<Vec<(Re
                 permanent: r.get(12)?,
                 injury_days: r.get(13)?,
                 career_ending: r.get(14)?,
+                recent_days: r.get(15)?,
+                wear: r.get(16)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -122,6 +126,12 @@ pub(crate) fn review(c: &rusqlite::Transaction<'_>, year: u16) -> Result<Vec<(Re
 }
 
 pub(crate) fn replace(c: &Connection, year: u16, p: Review, exit: Exit, new_id: i64) -> Result<()> {
+    // Advancement runs before replacements. Departing players do not enter
+    // next year's training program.
+    c.execute(
+        "DELETE FROM player_development_event WHERE player_id=? AND season=?",
+        params![p.id, year + 1],
+    )?;
     let reason = match exit {
         Exit::Injury => "retirement",
         Exit::Retirement => "voluntary",
@@ -176,6 +186,12 @@ mod tests {
         db.execute_batch("INSERT INTO team_registration VALUES(1,1,1,NULL);
         INSERT INTO game_batting_stat_cache(game_id,player_id,ab,single,double,triple,homerun,rbi) VALUES(1,1,0,0,0,0,0,0);
         INSERT INTO game_pitching_stat_cache VALUES(1,1,1,27,0,1,0,0,0,6,0,1,1,1,1,0,0,3,0,0,0,0,0,0,30,30,1,1);")?;
+        db.execute_batch(include_str!(
+            "../../../migrations/ddl/game_player_injury_table.sql"
+        ))?;
+        db.execute_batch(
+            "INSERT INTO game_player_injury VALUES(1,1,'elbow','severe','2026-04-01','2026-04-29')",
+        )?;
         for commit in [false, true] {
             let tx = db.transaction()?;
             let exits = review(&tx, 2026)?;
@@ -183,6 +199,7 @@ mod tests {
             let (old, reason) = exits[0];
             assert_eq!(reason, Exit::Retirement);
             assert_eq!(old.usage, 1.);
+            assert_eq!(old.recent_days, 28.);
             tx.execute_batch(
                 "INSERT INTO player_info VALUES(2,1,'New','Arm','2009-01-01',13);
               INSERT INTO defense_skills VALUES(2,'P');",

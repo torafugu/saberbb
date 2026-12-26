@@ -334,6 +334,17 @@ pub(super) fn initial_tables(
     tables
 }
 
+fn event_label(event: &str) -> String {
+    let (ja,en) = match event {
+        "pitch_adjustment" => ("新球種の影響で制球難","Command loss after adding pitch"),
+        "injury_damage" => ("故障の後遺症","Lasting injury effects"),
+        "rebuild_success" => ("打撃フォーム改造成功","Successful swing change"),
+        "rebuild_setback" => ("打撃フォーム改造に苦戦","Struggling with new swing"),
+        _ => return String::new(),
+    };
+    super::bilingual(ja.into(),en.into())
+}
+
 pub(super) fn annual(
     player: &Player,
     status: &super::viewing::RosterStatus,
@@ -350,7 +361,13 @@ pub(super) fn annual(
                 table {
                     thead { tr {
                         th { {super::bilingual("能力".into(),"Ability".into())} }
-                        for year in years.iter().rev(){ th { "{year}" } }
+                        for year in years.iter().rev(){
+                            th { "{year}"
+                                for event in status.growth.events.get(&(player.info.id,*year)).into_iter().flatten() {
+                                    div { class:"muted", {event_label(event)} }
+                                }
+                            }
+                        }
                     } }
                     tbody {
                         for line in &lines {
@@ -407,6 +424,7 @@ fn player_views_respect_mode() {
             date: chrono::NaiveDate::from_ymd_opt(2027, 4, 1).unwrap(),
             season: 2027,
             seed: None,
+            form_enabled: true,
             injuries: vec![],
             training: Default::default(),
             grades: Default::default(),

@@ -1,8 +1,9 @@
 //! Annual progression. A player's ceiling is anchored once in native units.
 //! A deficit is the distance below that ceiling, never a multiplier on a raw rating.
 pub(crate) mod aptitude;
-pub(crate) mod turnover;
 mod body;
+mod setbacks;
+pub(crate) mod turnover;
 pub(crate) mod wear;
 use wear::WearPolicy;
 pub(crate) mod pitches;
@@ -31,6 +32,8 @@ pub(crate) struct Career {
     cognition: f64,
     wear: f64,
     permanent: f64,
+    #[serde(default)]
+    pub setbacks: setbacks::Setbacks,
     #[serde(default)]
     body: Option<[body::Body; 9]>,
     #[serde(default)]
@@ -93,6 +96,7 @@ impl Career {
             cognition: 1. - (0.55 + 0.4 * draw()) * (-0.1 * years).exp(),
             wear: 0.,
             permanent: 0.,
+            setbacks: Default::default(),
             body: None,
             curves: None,
             timing_curve: None,
@@ -129,6 +133,8 @@ impl Career {
     }
 
     pub fn advance_with_policy(&mut self, l: Load, pitcher: bool, policy: WearPolicy) {
+        self.setbacks.rebuild = 0.;
+        self.setbacks.pitch_adjustment = 0.;
         self.advance_skills(l);
         let exposure = if pitcher {
             l.pitches / 2600.
@@ -150,10 +156,12 @@ impl Career {
         };
         let strain = load / self.durability;
         let excess = (strain - 1.).max(0.).powi(2);
+        // Consecutive heavy years leave an extra irreversible component.
+        let accumulated = (self.wear - 0.02).max(0.) * (strain - 0.8).max(0.);
         self.wear =
             (policy.retention * self.wear + policy.normal * strain + policy.overload * excess)
                 .min(1.);
-        self.permanent = (self.permanent + policy.permanent * excess).min(0.6);
+        self.permanent = (self.permanent + policy.permanent * (excess + accumulated)).min(0.6);
         self.age += 1.;
     }
     fn weights(s: Skill) -> (f64, f64, f64, f64, f64) {
@@ -183,16 +191,19 @@ impl Career {
     pub fn deficit(&self, s: Skill) -> f64 {
         let (_, _, p, t, span) = Self::weights(s);
         let body = self.physical_gap(s);
+        let penalty = self.setbacks.penalty(s);
         let learned = match s {
             Skill::Timing => self.timing_curve,
             _ => self.curves.as_ref().map(|curves| curves[s as usize]),
         };
         if let Some(curve) = learned {
-            return span * p * body + curve.span * (1. - curve.mastery);
+            return penalty + span * p * body + curve.span * (1. - curve.mastery);
         }
-        span * (p * body
-            + t * (1. - self.technique)
-            + (1_f64 - p - t).max(0.) * (1. - self.cognition))
+        penalty
+            + span
+                * (p * body
+                    + t * (1. - self.technique)
+                    + (1_f64 - p - t).max(0.) * (1. - self.cognition))
     }
 }
 

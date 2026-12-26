@@ -118,6 +118,58 @@ pub fn batting_form_on(
     form_cycle_on(player_id, season, date, seed, consistency, false).form()
 }
 
+/// A longer spell overlays the normal cycle without changing the roster or
+/// consuming simulation RNG. The final third tapers back to normal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Spell {
+    Slump(f64),
+    Yips(f64),
+}
+
+pub fn spell_on(
+    id: i64,
+    season: u16,
+    date: NaiveDate,
+    seed: Option<u64>,
+    consistency: f64,
+    pitching: bool,
+) -> Option<Spell> {
+    let start = NaiveDate::from_ymd_opt(season.into(), 3, 1)?;
+    let day = (date - start).num_days();
+    let mut hash = Sha256::new();
+    hash.update(b"saberbb:spell:v1");
+    hash.update(id.to_le_bytes());
+    hash.update(season.to_le_bytes());
+    hash.update(seed.unwrap_or_default().to_le_bytes());
+    hash.update([pitching as u8]);
+    let bytes = hash.finalize();
+    let risk = if consistency.is_finite() {
+        (1. - (consistency - 0.03) * 12.).clamp(0.6, 1.4)
+    } else {
+        1.
+    };
+    let roll = u16::from_le_bytes([bytes[0], bytes[1]]) as f64 / 65536.;
+    let yips = pitching && roll < 0.025 * risk;
+    if !yips && roll >= (if pitching { 0.145 } else { 0.12 }) * risk {
+        return None;
+    }
+    let elapsed = day - (i64::from(bytes[2]) * 184 / 256);
+    let span = if yips {
+        35 + i64::from(bytes[3] % 50)
+    } else {
+        21 + i64::from(bytes[3] % 29)
+    };
+    if !(0..span).contains(&elapsed) {
+        return None;
+    }
+    let strength = (3. * (span - elapsed) as f64 / span as f64).min(1.);
+    Some(if yips {
+        Spell::Yips(strength)
+    } else {
+        Spell::Slump(strength)
+    })
+}
+
 fn apply_batting_form(batter: &mut BatterInfo, form: Form) {
     if form == Form::Neutral {
         return;
@@ -183,6 +235,11 @@ pub(crate) fn apply_observed(
                 true,
             ));
             apply_pitching_form(pitcher, form, game.base_four_seam_speed);
+            pitcher.control -= match spell_on(id, season, date, seed, pitcher.consistency, true) {
+                Some(Spell::Yips(level)) => 1.25 * level,
+                Some(Spell::Slump(level)) => 0.24 * level,
+                None => 0.,
+            };
         } else if let Some(batter) = &mut player.offense_skills.batter {
             let form = adjusted(form_cycle_on(
                 id,
@@ -193,6 +250,12 @@ pub(crate) fn apply_observed(
                 false,
             ));
             apply_batting_form(batter, form);
+            if let Some(Spell::Slump(level)) =
+                spell_on(id, season, date, seed, batter.consistency, false)
+            {
+                batter.swing_timing = Some(batter.swing_timing() - 0.25 * level);
+                batter.batting_eye -= 0.15 * level;
+            }
         }
     }
 }
@@ -203,6 +266,39 @@ mod tests {
     use crate::domain::random_provider::FixedRng;
     use crate::domain::shared::player::RL;
     use crate::domain::test_support::{batter_info, pitcher_info};
+
+    #[test]
+    fn spells_are_repeatable_and_recover_without_an_injury() {
+        let start = NaiveDate::from_ymd_opt(2026, 3, 1).unwrap();
+        for pitching in [false, true] {
+            let at = |id, day| {
+                spell_on(
+                    id,
+                    2026,
+                    start + chrono::Duration::days(day),
+                    Some(42),
+                    0.03,
+                    pitching,
+                )
+            };
+            let id = (1..5000)
+                .find(|&id| {
+                    matches!(
+                        (pitching, at(id, 105)),
+                        (true, Some(Spell::Yips(_))) | (false, Some(Spell::Slump(_)))
+                    )
+                })
+                .unwrap();
+            let spell: Vec<_> = (0..300).filter_map(|day| at(id, day)).collect();
+            assert!(spell.len() >= 21);
+            assert_eq!(
+                spell,
+                (0..300).filter_map(|day| at(id, day)).collect::<Vec<_>>()
+            );
+            assert!(matches!(spell.last(), Some(Spell::Slump(x)|Spell::Yips(x)) if *x<0.2));
+            assert_eq!(at(id, 290), None);
+        }
+    }
 
     #[test]
     fn high_consistency_extends_hot_form_and_shortens_cold_form() {

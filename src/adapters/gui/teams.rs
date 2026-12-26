@@ -152,6 +152,17 @@ fn form_arrow(p: &Player, status: &viewing::RosterStatus) -> Element {
     } else {
         return rsx! { "—" };
     };
+    use crate::domain::shared::player_form::{spell_on,Spell};
+    if !status.form_enabled {
+        return rsx! { "—" };
+    }
+    if let Some(spell) = spell_on(p.info.id,status.season,status.date,status.seed,consistency,pitching) {
+        let label = match spell {
+            Spell::Slump(_) => bilingual("スランプ".into(),"Slump".into()),
+            Spell::Yips(_) => bilingual("イップス".into(),"Yips".into()),
+        };
+        return rsx! { span { style:"color:#8a3b19;font-weight:700;font-size:12px", "{label}" } };
+    }
     let cycle = form_cycle_on(
         p.info.id,
         status.season,

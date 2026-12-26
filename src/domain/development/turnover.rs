@@ -14,6 +14,8 @@ pub(crate) struct Review {
     pub decline: f64,
     pub permanent: f64,
     pub injury_days: f64,
+    pub recent_days: f64,
+    pub wear: f64,
     pub career_ending: bool,
 }
 
@@ -25,6 +27,25 @@ pub(crate) enum Exit {
 }
 
 impl Review {
+    fn health_risk(self) -> f64 {
+        // Count fresh absences once. The previous two seasons amplify a recurrence
+        // but do not independently repeat the same injury draw every winter.
+        let prior = (self.injury_days - self.recent_days).max(0.);
+        let recovery = ((self.recent_days - 30.).max(0.) / 335.).min(1.);
+        let vulnerability = 0.10
+            + 0.12 * (prior / 120.).min(1.)
+            + 0.08 * ((self.age - 28).max(0) as f64 / 10.).min(1.)
+            + 0.08 * (1. - self.usage);
+        let chronic = (self.permanent - 0.025).max(0.) * 0.60 + (self.wear - 0.08).max(0.) * 0.10;
+        (recovery * vulnerability + chronic).min(0.45)
+    }
+
+    fn medical_exit(self) -> bool {
+        use crate::domain::random_provider::{RandomProvider, RealRng};
+        let seed = (self.id as u64).wrapping_mul(0x9e3779b97f4a7c15) ^ self.age as u64 ^ 0x5ca4;
+        self.career_ending || RealRng::from_seed(seed).random_bool(self.health_risk())
+    }
+
     // Stable individual willingness to keep playing and a separate yearly draw.
     fn retires(self) -> bool {
         use crate::domain::random_provider::{RandomProvider, RealRng};
@@ -35,13 +56,7 @@ impl Review {
             + self.permanent * 20.
             + (self.injury_days / 120.).min(2.);
         let chance = 1. / (1. + ((38. - effective_age) / 1.55).exp());
-        // A prolonged absence or substantial irreversible wear can also end a
-        // young career. This is the annual decision, separate from acute injury.
-        let health = ((self.permanent - 0.04).max(0.) * 0.5
-            + (self.injury_days - 180.).max(0.) / 365. * 0.06)
-            .min(0.35);
-        let age_risk = if self.age >= 29 { chance } else { 0. };
-        RealRng::from_seed(seed ^ self.age as u64).random_bool(age_risk + (1. - age_risk) * health)
+        self.age >= 29 && RealRng::from_seed(seed ^ self.age as u64).random_bool(chance)
     }
     fn keep_score(self) -> f64 {
         self.ability + self.usage * 2.
@@ -56,7 +71,7 @@ pub(crate) fn departures(club: &[Review]) -> Vec<(Review, Exit)> {
     let mut leaving = Vec::new();
     let mut fringe = Vec::new();
     for &p in club {
-        if p.career_ending {
+        if p.medical_exit() {
             leaving.push((p, Exit::Injury));
         } else if p.retires() {
             leaving.push((p, Exit::Retirement));
@@ -95,6 +110,8 @@ mod tests {
             decline: 0.,
             permanent: 0.,
             injury_days: 0.,
+            recent_days: 0.,
+            wear: 0.,
             career_ending: false,
         }
     }
@@ -127,12 +144,28 @@ mod tests {
         let mut cases = 0;
         for id in 1..=500 {
             let mut p = player(id);
-            assert!(!p.retires());
+            assert!(!p.medical_exit());
             p.permanent = 0.2;
-            cases += usize::from(p.retires());
+            cases += usize::from(p.medical_exit());
         }
         assert!((1..100).contains(&cases));
     }
+    #[test]
+    fn recovery_and_recurrence_affect_medical_exits_only() {
+        let mut p = player(123);
+        p.injury_days = 260.;
+        assert_eq!(p.health_risk(), 0.);
+        p.recent_days = 260.;
+        let single = p.health_risk();
+        assert!(single > 0. && !p.retires());
+        p.injury_days += 100.;
+        assert!(p.health_risk() > single);
+        let id = (1..1000)
+            .find(|&id| Review { id, ..p }.medical_exit())
+            .unwrap();
+        assert_eq!(departures(&[Review { id, ..p }])[0].1, Exit::Injury);
+    }
+
     #[test]
     fn healthy_regulars_last_longer() {
         let mut regular = 0;
