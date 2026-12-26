@@ -609,11 +609,21 @@ impl SqlGameRepository {
 
         drop(detail_timer);
         let _stats_timer = crate::perf::start("stats");
-        super::pitcher_workload::record_game(tx, game.id)?;
-        super::bullpen::record(tx, game)?;
-        super::position_player_workload::record_game(tx, game)?;
-        super::player_injuries::record_game(tx, game)?;
-        refresh_player_game_pitching_decisions(&self.db_client, tx, game.id)?;
+        crate::perf::measure("stats.pitcher_workload", || {
+            super::pitcher_workload::record_game(tx, game.id)
+        })?;
+        crate::perf::measure("stats.bullpen", || {
+            super::bullpen::record(tx, game)
+        })?;
+        crate::perf::measure("stats.position_workload", || {
+            super::position_player_workload::record_game(tx, game)
+        })?;
+        crate::perf::measure("stats.injuries", || {
+            super::player_injuries::record_game(tx, game)
+        })?;
+        crate::perf::measure("stats.decisions", || {
+            refresh_player_game_pitching_decisions(&self.db_client, tx, game.id)
+        })?;
         crate::repositories::stat_cache::refresh_game(tx,game.id).map_err(AppError::Internal)?;
 
         Ok(())

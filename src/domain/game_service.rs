@@ -230,7 +230,9 @@ impl ScheduledGameSimulation {
                 || (self.settings.batting_timing_or_correction
                     && matches!(schedule.game_type, GameType::Regular))
             {
-                repo.load_batting_timing_or_reference(schedule.season)?
+                crate::perf::measure("history.batting_reference", || {
+                    repo.load_batting_timing_or_reference(schedule.season)
+                })?
             } else {
                 None
             },

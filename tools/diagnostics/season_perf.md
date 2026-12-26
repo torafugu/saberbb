@@ -37,3 +37,40 @@ worker_ms は play の中で各試合にかかった時間の累計。registrati
 負傷判定の履歴取得を分離した版では、worker_ms.injury_history が負傷履歴と直近365日の投手・野手の負荷取得を表す。負傷判定が無効な試合や練習試合では省略される。旧版の lineup と比較するときは、新版の lineup と injury_history を足して games で割る。実際の短縮時間は elapsed_ms / games で比較する。
 
 既存セーブでも起動時に game_actual_date_seq インデックスを自動作成する。長期セーブのまま次の年度を進めれば、履歴が多い場合の処理時間を確認できる。同条件の比較には同一のセーブのコピーで並列数とビルド設定を揃える。ログは追記式なので前回分との境目を確認する。
+
+## 試合前後の内訳
+
+`history_ms` は `worker_ms.history` の内訳、`stats_ms` は `wall_ms.stats` の内訳。単位はミリ秒。総時間に再加算しない。実行されない項目は省略する。各値を games で割ると1試合あたりの時間になる。
+
+| history_ms | 対象 |
+|---|---|
+| batting_reference | 打撃タイミング補正の基準値 |
+| bullpen / pitcher_roles | 中継ぎ登板履歴 / 投手の役割 |
+| pitcher_loads / pitching_stats | 投手の負荷 / 年度成績 |
+| position_fatigue / batting_form | 野手疲労 / 直近の打撃成績 |
+
+| stats_ms | 対象 |
+|---|---|
+| pitcher_workload / bullpen | 投手負荷 / 中継ぎ記録 |
+| position_workload / injuries | 野手負荷 / 負傷記録 |
+| decisions | 勝敗・セーブ等の投手記録 |
+| cache_setup | スキーマ、既存記録、キャッシュ状態の確認 |
+| cache_fill / cache_history | 新規試合の成績キャッシュ作成 / 履歴追加 |
+| cache_replace | 既存試合の置換やキャッシュ未準備時の再集計 |
+| cache_team / cache_fielding | チーム成績 / 守備成績 |
+
+## 同じセーブで並列数を比較する
+
+アプリを閉じ、未消化の節があるセーブを指定する。Windows コマンドプロンプトで次を実行する。Python 3 の標準ライブラリのみ使用する。
+
+```cmd
+set "SABERBB_DB=C:\path\to\saberbb.db"
+cargo build --release --bin saberbb
+python tools/diagnostics/compare_workers.py --rounds 5 --repeat 3 > workers.json
+```
+
+比較スクリプトは元のDBを読み取り専用で開き、SQLiteの同一スナップショットから毎回一時DBを作る。作業領域にはDB一つ分と試合の追加・更新に必要な空き容量を確保する。各試行の終了時にコピーを削除する。コピー時間は計測外。試合用シードはコピー上のみ変更し、同じ反復内で共通にする。年度切替や天候などによって試合数が変わる場合は games も確認する。通常時の比較にはシーズン途中のセーブを推奨する。
+
+並列上限は3、6、9の順で、反復ごとに先頭を入れ替える。既定は5節、1反復。6チームの日程なら `--include-lower` で1、2も比較できる。未消化節数が少ない場合は `--rounds` を減らす。CLIの `--process 5 --workers 9` は保存済みの設定や環境変数より優先され、その実行だけに適用される。CLIを直接実行すると指定したDBの試合が進む。
+
+`workers.json` の median_ms_per_game は並列上限別の1試合平均経過時間の中央値、speedup_vs_3 は並列数3を基準にした速度比。runs に各試行の計測ログを収録する。worker_limit は並列上限、max_batch_games は雨天中止を除いて一度に処理した最大試合数。同日・同じ試合順でチームが重複しない試合だけをまとめるため、1節9試合でも3日間に分かれていれば1日3試合が上限になる。

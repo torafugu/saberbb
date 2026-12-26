@@ -346,8 +346,7 @@ fn GameWorkers(busy: bool) -> Element {
             bilingual(format!("自動（CPU：{cpus}）"), format!("Auto (CPU: {cpus})"))
         }
     };
-    // Up to two six-team leagues can play six independent fixtures.
-    let choices = (1..=6).chain((limit > 6).then_some(limit));
+    let choices = (1..=9).chain((limit > 9).then_some(limit));
     rsx! {
         label { r#for:"manage-game-workers", {bilingual("同時に進める試合数（並列数）".into(), "Concurrent games".into())} }
         select { id:format!("manage-game-workers"), value:limit.to_string(), disabled:busy,
