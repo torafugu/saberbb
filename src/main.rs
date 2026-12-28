@@ -23,7 +23,7 @@ fn main() -> Result<()> {
         );
     }
     if args.gui && !cfg!(feature = "desktop") {
-        anyhow::bail!("GUI support is optional. Run: cargo run --features desktop -- --gui");
+        anyhow::bail!("GUI support is optional. Run: cargo run --release --features desktop");
     }
 
     // load default-config.toml and initialize I18nManager
@@ -104,8 +104,8 @@ fn main() -> Result<()> {
         maintenance()?;
     }
 
-    if args.gui {
-        #[cfg(feature = "desktop")]
+    #[cfg(feature = "desktop")]
+    if args.should_open_gui() {
         saberbb::adapters::gui::launch();
     }
 
@@ -172,7 +172,7 @@ fn schedule_games(num_of_schedules: u8) -> Result<()> {
     Ok(())
 }
 
-#[derive(Parser, Debug)]
+#[derive(Parser, Debug, Default, PartialEq)]
 #[command(author, version, about, long_about = None)]
 struct Args {
     /// Recreate database tables and load SQL seeds and name CSVs from migrations
@@ -215,9 +215,16 @@ struct Args {
     #[arg(short, long)]
     schedule: Option<u8>,
 
-    /// Open the desktop GUI (requires --features desktop)
+    /// Open the GUI after CLI tasks (desktop builds open it by default without arguments)
     #[arg(long)]
     gui: bool,
+}
+
+#[cfg(any(feature = "desktop", test))]
+impl Args {
+    fn should_open_gui(&self) -> bool {
+        self.gui || self == &Self::default()
+    }
 }
 
 #[cfg(test)]
@@ -345,6 +352,30 @@ mod tests {
             assert_eq!(Args::try_parse_from(["saberbb", flag, "5"]).unwrap().analysis, Some(5));
         }
         assert!(Args::try_parse_from(["saberbb", "--process", "--analysis"]).is_err());
+    }
+
+    #[test]
+    fn desktop_defaults_to_gui_only_when_no_task_is_requested() {
+        assert!(Args::try_parse_from(["saberbb"]).unwrap().should_open_gui());
+        for task in [
+            &["--setup"][..],
+            &["--sampleyear"],
+            &["--process"],
+            &["--process", "5", "--workers", "3"],
+            &["--analysis"],
+            &["--generate", "0"],
+            &["--schedule", "1"],
+            &["--injuries"],
+            &["--rebuild-stats"],
+            &["--maintenance"],
+            &["--setup", "--generate", "100", "--schedule", "1"],
+        ] {
+            let argv = ["saberbb"].into_iter().chain(task.iter().copied());
+            let cli = Args::try_parse_from(argv.clone()).unwrap();
+            assert!(!cli.should_open_gui(), "{task:?}");
+            let explicit = Args::try_parse_from(argv.chain(["--gui"])).unwrap();
+            assert!(explicit.should_open_gui());
+        }
     }
 
     #[test]

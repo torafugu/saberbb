@@ -30,7 +30,13 @@ cargo test
 cargo run -- --help
 ```
 
-Initialize the configured database from the project root:
+With an initialized database, launch the desktop app from the project root:
+
+```sh
+cargo run --release --features desktop
+```
+
+For a fresh database or an intentional reset only, run:
 
 ```sh
 cargo run -- --setup
@@ -90,7 +96,7 @@ Typical simulation flow:
 cargo run -- --generate 100
 cargo run -- --schedule 1
 cargo run -- --process 10
-cargo run --features desktop -- --gui
+cargo run --release --features desktop
 ```
 
 The default database file is created at the platform-specific config path for
@@ -135,7 +141,7 @@ cargo run -- --process 5       # Process 5 game rounds without detailed contact 
 cargo run -- --analysis 5      # Process 5 game rounds with detailed contact diagnostics
 cargo run -- --sampleyear      # Clear game data, reset to this year, schedule 1 season, analyze 40 rounds
 cargo run -- --maintenance     # Run SQLite VACUUM and PRAGMA optimize
-cargo run --features desktop -- --gui  # Desktop management, results and statistics
+cargo run --release --features desktop  # Desktop management, results and statistics
 ```
 
 `--process` and `--analysis` default to one round when the count is omitted.
@@ -447,7 +453,20 @@ and CLI share the application logic for scheduling, player and manager generatio
 and ordinary or diagnostic game processing.
 
 ```sh
-cargo run --features desktop -- --gui
+cargo run --release --features desktop
+```
+
+Use `cargo run --features desktop` for a debug build during development.
+For simulations, use the release command above. On Windows, double-click
+`target/release/saberbb.exe` after building with `cargo build --release --features desktop`.
+
+A desktop build opens the GUI when launched without arguments. CLI tasks such
+as `--process`, `--setup` and `--maintenance` run and exit without opening a window.
+The optional `--gui` flag still opens the GUI explicitly, including after CLI tasks.
+For example, to process five rounds and then open the GUI, run
+
+```sh
+cargo run --release --features desktop -- --process 5 --gui
 ```
 
 The GUI reads the same configured SQLite database as the CLI. It includes league

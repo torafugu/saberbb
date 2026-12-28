@@ -4,7 +4,7 @@ Windows コマンドプロンプトで既存セーブのパスを SABERBB_DB に
 
 ```cmd
 set "SABERBB_DB=C:\path\to\saberbb.db"
-cargo run --release --features desktop -- --gui
+cargo run --release --features desktop
 ```
 
 管理画面の「試合進行」で対象シーズンを選ぶ。1節だけ計測するには「進行単位」を「節単位」にし、「進める節数」を1のまま「実行」を押す。「診断付き」はオフでよい。「シーズン単位」では振替を含む残り全試合を進める。
