@@ -937,9 +937,55 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     // Process games must run the created schedule without contact diagnostics.
     h.input("manage-schedule-delete-games","change","true").await?;
     h.input("manage-schedule-process-games","change","true").await?;
-    h.input("manage-schedule-amount","input","1").await?;
+    h.input("manage-schedule-amount", "input", "2").await?;
     h.click("manage-schedule-run").await?;
     anyhow::ensure!(count("player_game_batting")? > 0 && count("player_game_contact_state")? == 0,"scheduling with process games did not simulate the created schedule without diagnostics");
+    let catalog = viewing::catalog()?;
+    anyhow::ensure!(
+        catalog.seasons.len() == 2,
+        "both seasons must be available after the batch"
+    );
+    let latest = catalog.seasons[1];
+    for (tab, id) in [
+        ("nav-1", "standings-season-filter"),
+        ("nav-2", "batting-season-filter"),
+        ("nav-3", "pitching-season-filter"),
+        ("nav-4", "fielding-season-filter"),
+    ] {
+        h.click(tab).await?;
+        let html = h.html();
+        anyhow::ensure!(
+            options(&html, id)?.contains(&format!("value=\"{latest}\" selected=true"))
+                && html.contains("<tbody><tr"),
+            "{id} must show the latest season with rows after the batch",
+        );
+    }
+    h.click("nav-5").await?;
+    h.input("team-filter", "change", &catalog.teams[0].id.to_string())
+        .await?;
+    anyhow::ensure!(
+        options(&h.html(), "schedule-season")?
+            .contains(&format!("value=\"{latest}\" selected=true"))
+            && h.html().contains("calendar-game"),
+        "team schedule must show the latest games after the batch",
+    );
+    h.click("team-tab-roster").await?;
+    h.click("refresh").await?;
+    anyhow::ensure!(
+        h.html().contains("class=\"roster-button\""),
+        "team roster must load after refresh"
+    );
+    h.click("nav-2").await?;
+    let first = catalog.seasons[0];
+    h.input("batting-season-filter", "change", &first.to_string())
+        .await?;
+    h.click("refresh").await?;
+    anyhow::ensure!(
+        options(&h.html(), "batting-season-filter")?
+            .contains(&format!("value=\"{first}\" selected=true")),
+        "refresh must keep a valid explicit season selection",
+    );
+    h.click("nav-6").await?;
     h.click("management-leagues").await?;
     h.input("manage-teams-0", "change", "10").await?;
     h.input("manage-league-count", "change", "2").await?;
