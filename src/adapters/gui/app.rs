@@ -62,11 +62,13 @@ pub fn App() -> Element {
     super::teams::window::refresh_on_change(team, refresh);
     super::management::provide_controller(refresh);
     let catalog = use_resource(move || {
-        refresh();
+        // Reload the views with the catalog that belongs to this refresh.
+        let revision = refresh();
         async move {
-            let (catalog, saved) = blocking(|| Ok((viewing::catalog()?, game_mode::load()?))).await?;
+            let (catalog, saved) =
+                blocking(|| Ok((viewing::catalog()?, game_mode::load()?))).await?;
             team.set(saved.filter(|id| catalog.teams.iter().any(|t| t.id == *id)));
-            Ok::<_, String>(catalog)
+            Ok::<_, String>((catalog, revision))
         }
     });
     rsx! {
@@ -75,7 +77,7 @@ pub fn App() -> Element {
             match catalog.read().as_ref() {
                 None => rsx! { main { class:"loading", {tr("データベースを読み込み中…")} } },
                 Some(Err(e)) => rsx! { main { ErrorPanel {message:e.clone()} button {onclick:move |_|refresh+=1,{tr("再読み込み")}} } },
-                Some(Ok(data)) => rsx! { Browser { catalog:data.clone(), refresh:refresh(), onrefresh:move |_|refresh+=1 } },
+                Some(Ok((data, revision))) => rsx! { Browser { catalog:data.clone(), refresh:*revision, onrefresh:move |_|refresh+=1 } },
             }
         }
     }
@@ -99,13 +101,12 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
     // The selected game lives here so its back button can render in the header
     // row and the Games filters can be hidden while the detail is open.
     let mut selected_game = use_signal(|| None::<u32>);
-    // Each statistics screen remembers its season and starts on the
-    // latest processed season, matching the Games list. 0 keeps the career total.
+    // Follow the latest processed season until the user selects a year or career totals (0).
     let stats_default_season = catalog.seasons.last().copied().unwrap_or(0);
-    let standings_season = use_signal(|| stats_default_season);
-    let batting_season = use_signal(|| stats_default_season);
-    let pitching_season = use_signal(|| stats_default_season);
-    let fielding_season = use_signal(|| stats_default_season);
+    let standings_season = use_signal(|| None::<u16>);
+    let batting_season = use_signal(|| None::<u16>);
+    let pitching_season = use_signal(|| None::<u16>);
+    let fielding_season = use_signal(|| None::<u16>);
     let mut fielding_position = use_signal(|| None::<FieldingPosition>);
     let team_tab = use_signal(|| TeamTab::Schedule);
     // League setup can reuse IDs for unrelated teams or remove them entirely.
@@ -127,12 +128,10 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
         4 => Some((fielding_season, "fielding-season-filter")),
         _ => None,
     };
-    let stats_season = match stats_view {
-        2 => batting_season(),
-        3 => pitching_season(),
-        4 => fielding_season(),
-        _ => standings_season(),
-    };
+    let stats_season = season_filter
+        .and_then(|(selected, _)| selected())
+        .filter(|year| *year == 0 || catalog.seasons.contains(year))
+        .unwrap_or(stats_default_season);
     let qualified_batters = use_signal(|| false);
     let qualified_pitchers = use_signal(|| false);
     let qualification_filter = match stats_view {
@@ -236,9 +235,9 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
                     if catalog.seasons.is_empty() { option {value:"0",{tr("完了試合なし")}} }
                     for year in &catalog.seasons { option {value:year.to_string(),selected:current_season==*year,"{year}"} }
                 } } }
-                if let Some((mut selected, id)) = season_filter { label { {tr("シーズン")} select { id: id, value:selected().to_string(), onchange:move |e|selected.set(e.value().parse().unwrap_or(0)),
-                    option {value:"0",selected:selected()==0,{tr("全シーズン")}}
-                    for year in &catalog.seasons { option {value:year.to_string(),selected:selected()==*year,"{year}"} }
+                if let Some((mut selected, id)) = season_filter { label { {tr("シーズン")} select { id: id, value:stats_season.to_string(), onchange:move |e|selected.set(e.value().parse().ok()),
+                    option {value:"0",selected:stats_season==0,{tr("全シーズン")}}
+                    for year in &catalog.seasons { option {value:year.to_string(),selected:stats_season==*year,"{year}"} }
                 } } }
                 label { {tr("リーグ")} select { id:format!("league-filter"), value:league().to_string(), onchange:move |e|{league.set(e.value().parse().unwrap_or(0));team.set(0);games_date.set(None);},
                     option { value:"0",{tr("全リーグ")} }
