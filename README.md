@@ -154,7 +154,7 @@ cargo run --release -- --process 40
 Automatic CLI and desktop rounds simulate independent fixtures with the same
 season, date and sequence in parallel. Weather, makeups and database writes stay
 in schedule order. Games sharing a team run sequentially, as do live manager rounds.
-Management lets you choose Auto or 1–9 concurrent games in the Game progress
+Management lets you choose Auto or up to half the team count (rounded down) in the Game progress
 tab and when processing a new schedule. Both views save the same setting, which
 also applies to CLI processing. Auto uses available CPU parallelism unless
 `SABERBB_GAME_WORKERS` specifies a positive integer. With Auto selected,
@@ -165,7 +165,9 @@ set "SABERBB_GAME_WORKERS=1"
 cargo run --release -- --process 5
 ```
 
-Use `--process 5 --workers 9` to override the saved limit for one run.
+Use `--process 5 --workers 3` to override the saved limit for one run.
+Each round caps all settings at half the number of participating teams. A larger
+saved preference is preserved for saves with more teams.
 See [the performance guide](tools/diagnostics/season_perf.md) to compare limits
 on disposable copies of one save.
 

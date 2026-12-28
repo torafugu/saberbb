@@ -56,6 +56,7 @@ impl Cache {
 
     pub(super) fn pitchers(&self, conn: &Connection, game: &GameSchedule) -> Result<Loads> {
         if !Self::supported(conn)? {
+            let _fallback = crate::perf::start("workload.legacy");
             return super::pitcher_workload::load_before_game(conn, game);
         }
         self.load(conn, game, true)
@@ -76,6 +77,7 @@ impl Cache {
             let mut history = self.histories.lock().unwrap().remove(&team.id).unwrap_or_default();
             history.advance(conn, team, (game.planned_date, game.seq, game.id))?;
             if pitchers {
+                let _decay = crate::perf::start("workload.pitching");
                 history.pitching(game.planned_date, &mut loads);
             } else {
                 for player in &team.players {
@@ -119,6 +121,12 @@ impl History {
         if self.until == Some(until) {
             return Ok(());
         }
+        // Both pitcher and fielder reads share this per-team checkpoint.
+        let _advance = crate::perf::start(if self.until.is_none() {
+            "workload.initial"
+        } else {
+            "workload.incremental"
+        });
         let from = self.until.unwrap_or((NaiveDate::MIN, 0, 0));
         let args = params![team.id, from.0, from.1, from.2, until.0, until.1, until.2];
         // Drive the workload joins from the small set of newly completed games.

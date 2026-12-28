@@ -20,7 +20,7 @@ struct Metrics {
 pub(crate) fn record_batch(limit: usize, games: usize) {
     if let Some(report) = current() {
         let mut metrics = report.0.lock().unwrap();
-        metrics.worker_limit = limit;
+        metrics.worker_limit = metrics.worker_limit.max(limit);
         metrics.max_batch_games = metrics.max_batch_games.max(games);
     }
 }
@@ -67,11 +67,16 @@ impl Report {
         let mut workers = serde_json::Map::new();
         let mut history = serde_json::Map::new();
         let mut stats = serde_json::Map::new();
+        let mut workload = serde_json::Map::new();
+        let mut workload_calls = serde_json::Map::new();
         let mut other = elapsed;
-        for (&name, &(time, _)) in data.iter() {
+        for (&name, &(time, calls)) in data.iter() {
             let ms = serde_json::json!(time.as_secs_f64() * 1000.);
             // Nested timers are already included in their parent totals.
-            if let Some(key) = name.strip_prefix("history.") {
+            if let Some(key) = name.strip_prefix("workload.") {
+                workload.insert(key.into(), ms);
+                workload_calls.insert(key.into(), calls.into());
+            } else if let Some(key) = name.strip_prefix("history.") {
                 history.insert(key.into(), ms);
             } else if let Some(key) = name.strip_prefix("stats.") {
                 stats.insert(key.into(), ms);
@@ -90,7 +95,8 @@ impl Report {
         serde_json::json!({"season":season,"ok":ok,"rounds":count("round_load"),"games":count("worker_simulation"),
             "worker_limit":metrics.worker_limit,"max_batch_games":metrics.max_batch_games,
             "batches":count("play"),"elapsed_ms":elapsed.as_secs_f64()*1000.,"wall_ms":wall,"worker_ms":workers,
-            "history_ms":history,"stats_ms":stats})
+            "history_ms":history,"stats_ms":stats,
+            "workload_ms":workload,"workload_calls":workload_calls})
     }
 }
 
@@ -155,6 +161,7 @@ fn nested_times_do_not_reduce_other_or_duplicate_parent_totals() {
     for (key, ms) in [
         ("worker_history", 90),
         ("history.bullpen", 80),
+        ("workload.initial", 5),
         ("stats", 50),
         ("stats.injuries", 40),
     ] {
@@ -164,6 +171,8 @@ fn nested_times_do_not_reduce_other_or_duplicate_parent_totals() {
             .insert(key, (Duration::from_millis(ms), 1));
     }
     let v = r.summary(None, Duration::from_millis(100), true);
+    assert_eq!(v["workload_ms"]["initial"], 5.);
+    assert_eq!(v["workload_calls"]["initial"], 1);
     assert_eq!(v["history_ms"]["bullpen"], 80.);
     assert_eq!(v["stats_ms"]["injuries"], 40.);
     assert_eq!(v["wall_ms"]["other"], 50.);

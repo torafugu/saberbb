@@ -73,6 +73,20 @@ fn affected(conn: &Connection,game:u32)->Result<Vec<u16>> {
 }
 pub fn refresh_game(conn: &Connection,game:u32)->Result<()> {
     let mut teams=affected(conn,game)?;
+    if teams.is_empty() {
+        fill(conn, Some(game))?;
+        let updates = COUNTS.split(',')
+            .map(|c| format!("{c}={c}+excluded.{c}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        conn.execute(
+            &format!("INSERT INTO team_stat_totals(team_id,{COUNTS})
+                      SELECT team_id,{COUNTS} FROM game_team_stat_cache WHERE game_id=?1
+                      ON CONFLICT(team_id) DO UPDATE SET {updates}"),
+            [game],
+        )?;
+        return Ok(());
+    }
     conn.execute("DELETE FROM game_team_stat_cache WHERE game_id=?1",[game])?;
     fill(conn,Some(game))?;
     teams.extend(affected(conn,game)?);teams.sort_unstable();teams.dedup();
@@ -116,6 +130,21 @@ mod tests {
         let home:(i64,i64,i64)=conn.query_row("SELECT steals,pitching_outs,errors FROM team_stat_totals WHERE team_id=2",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
         assert_eq!(home,(1,6,1));
     }
+    #[test]
+    fn append_then_replace_matches_full_rebuild() -> Result<()> {
+        let conn = fixture();
+        for game in [1, 2, 2, 3, 4] {
+            refresh_game(&conn, game)?;
+        }
+        conn.execute_batch("CREATE TEMP TABLE incremental AS SELECT * FROM team_stat_totals")?;
+        rebuild(&conn)?;
+        for (left, right) in [("incremental", "team_stat_totals"), ("team_stat_totals", "incremental")] {
+            let sql = format!("SELECT COUNT(*) FROM (SELECT * FROM {left} EXCEPT SELECT * FROM {right})");
+            assert_eq!(conn.query_row(&sql, [], |r| r.get::<_, i64>(0))?, 0);
+        }
+        Ok(())
+    }
+
     #[test]
     fn replacing_or_deleting_game_replaces_old_team_contributions() {
         let conn=fixture();rebuild(&conn).unwrap();

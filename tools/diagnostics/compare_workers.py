@@ -53,7 +53,6 @@ def main():
     if not path.strip():
         parser.error("SABERBB_DB is not set or is blank")
     binary = args.binary.resolve(strict=True)
-    limits = [3, 6, 9] + ([1, 2] if args.include_lower else [])
     results = []
     with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)) as source:
         # Pin one read snapshot across all backups, including WAL databases.
@@ -65,6 +64,23 @@ def main():
         ).fetchone()
         if not pending or pending[1] < args.rounds:
             parser.error("Schedule enough pending rounds in one season or reduce --rounds")
+        # Use the largest round in this sample, including both leagues.
+        cap = source.execute("""
+            WITH pending AS (
+                SELECT round_seq, away_team_id, home_team_id FROM game
+                WHERE season=? AND actual_date IS NULL AND weather IS NOT 'Rain'
+            ), teams AS (
+                SELECT round_seq, away_team_id FROM pending
+                UNION SELECT round_seq, home_team_id FROM pending
+            )
+            SELECT MAX(n) FROM (
+                SELECT COUNT(*) / 2 AS n FROM teams GROUP BY round_seq ORDER BY round_seq LIMIT ?
+            )""", (pending[0], args.rounds)).fetchone()[0]
+        if not cap:
+            parser.error("No playable teams in the selected rounds")
+        limits = sorted({min(n, cap) for n in (3, 6, 9, cap)})
+        if args.include_lower:
+            limits.extend(n for n in (1, 2) if n < min(3, cap))
         for i in range(args.repeat):
             offset = i % len(limits)
             for workers in limits[offset:] + limits[:offset]:
@@ -74,7 +90,8 @@ def main():
     times = {n: median(r["ms_per_game"] for r in results if r["workers"] == n)
              for n in limits}
     print(json.dumps(dict(season=pending[0], median_ms_per_game=times,
-                          speedup_vs_3={n: times[3]/times[n] for n in limits},
+                          worker_cap=cap,
+                          **{f"speedup_vs_{limits[0]}": {n: times[limits[0]]/times[n] for n in limits}},
                           runs=results), indent=2))
 
 
