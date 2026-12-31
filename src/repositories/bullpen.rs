@@ -1,6 +1,6 @@
 use crate::domain::{
     shared::game::{GameResult, GameSchedule},
-    strategy::bullpen::{History, Policy},
+    strategy::bullpen::{History, Policy, Settings},
 };
 use anyhow::Result;
 use chrono::NaiveDate;
@@ -35,36 +35,65 @@ pub fn record(conn: &Connection, game: &GameResult) -> Result<()> {
     Ok(())
 }
 
-pub fn policy(conn: &Connection, team: u16, manager: i64) -> Result<Policy> {
-    if conn.table_exists(None, "bullpen_policy")? {
-        let value: Option<String> = conn
-            .query_row(
-                "SELECT policy FROM bullpen_policy WHERE team_id=?1 AND manager_id=?2",
-                (team, manager),
-                |r| r.get(0),
-            )
-            .optional()?;
-        if let Some(value) = value {
-            return Ok(value.parse()?);
-        }
+pub fn settings(conn: &Connection, team: u16, manager: i64) -> Result<Settings> {
+    if !conn.table_exists(None, "bullpen_policy")? {
+        return Ok(Settings::default());
     }
-    Ok(Policy::default())
+    let column = if super::fielding_scoring::has_column(conn, "bullpen_policy", "parameters")? {
+        "parameters"
+    } else {
+        "NULL"
+    };
+    let row = conn
+        .query_row(
+            &format!(
+                "SELECT policy,{column} FROM bullpen_policy WHERE team_id=?1 AND manager_id=?2"
+            ),
+            (team, manager),
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+        )
+        .optional()?;
+    let Some((preset, parameters)) = row else {
+        return Ok(Settings::default());
+    };
+    let mut settings = preset.parse::<Policy>()?.settings();
+    if let Some(parameters) = parameters {
+        settings.params = serde_json::from_str(&parameters)?;
+        anyhow::ensure!(settings.params.valid(), "Invalid bullpen policy parameters");
+    }
+    Ok(settings)
+}
+
+#[cfg(test)]
+pub fn policy(conn: &Connection, team: u16, manager: i64) -> Result<Policy> {
+    Ok(settings(conn, team, manager)?.preset)
 }
 
 #[cfg(feature = "gui")]
+pub(super) fn write_settings(conn: &Connection, team: u16, settings: Settings) -> Result<()> {
+    anyhow::ensure!(settings.params.valid(), "Invalid bullpen policy parameters");
+    conn.execute_batch(include_str!("../../migrations/ddl/bullpen_policy.sql"))?;
+    if !super::fielding_scoring::has_column(conn, "bullpen_policy", "parameters")? {
+        conn.execute("ALTER TABLE bullpen_policy ADD COLUMN parameters TEXT", [])?;
+    }
+    let count = conn.execute(
+        "INSERT INTO bullpen_policy(team_id,manager_id,policy,parameters)
+         SELECT team_id,manager_id,?2,?3 FROM team_manager WHERE team_id=?1
+         ON CONFLICT(team_id,manager_id) DO UPDATE SET policy=excluded.policy,parameters=excluded.parameters",
+        (team, settings.preset.as_ref(), serde_json::to_string(&settings.params)?),
+    )?;
+    anyhow::ensure!(count == 1, "Missing manager");
+    Ok(())
+}
+
+#[cfg(all(test, feature = "gui"))]
 pub fn save(conn: &mut Connection, team: u16, policy: Policy) -> Result<()> {
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     anyhow::ensure!(
         super::game_mode::read(&tx)? == Some(team),
         "Only the managed team can change policy"
     );
-    tx.execute_batch(include_str!("../../migrations/ddl/bullpen_policy.sql"))?;
-    let count = tx.execute(
-        "INSERT INTO bullpen_policy SELECT team_id,manager_id,?2 FROM team_manager WHERE team_id=?1
-        ON CONFLICT(team_id,manager_id) DO UPDATE SET policy=excluded.policy",
-        (team, policy.as_ref()),
-    )?;
-    anyhow::ensure!(count == 1, "Missing manager");
+    write_settings(&tx, team, policy.settings())?;
     tx.commit()?;
     Ok(())
 }
@@ -77,7 +106,7 @@ pub fn history(conn: &Connection, game: &GameSchedule) -> Result<History> {
     let snapshots = conn.table_exists(None, "game_bullpen")?;
     for team in [&game.away_team, &game.home_team] {
         let manager = team.manager.as_ref().map_or(0, |m| m.id);
-        h.policies.insert(team.id, policy(conn, team.id, manager)?);
+        h.policies.insert(team.id, settings(conn, team.id, manager)?);
         if snapshots {
             let mut q=conn.prepare_cached("SELECT b.player_id,g.actual_date,b.role FROM game_bullpen b JOIN game g ON g.id=b.game_id
               WHERE b.team_id=?1 AND b.manager_id=?2 AND g.season=?3

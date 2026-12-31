@@ -1,5 +1,5 @@
 //! Select pitchers using pregame workload, in-game pitches and an ability evaluation.
-use super::bullpen::{History, Policy, Usage};
+use super::bullpen::{History, Settings, Usage};
 use super::pitcher_evaluation::{PitcherAttributeRating, PitcherAttributeWeights, rotation_score};
 use crate::domain::shared::{
     pitcher_fatigue::{PitchExecutionFatigue, PitcherFatigue},
@@ -40,7 +40,7 @@ pub(crate) struct Plan {
     pub starter: Option<i64>,
     pub roles: BTreeMap<i64, PitcherRole>,
     pub usage: BTreeMap<i64, Usage>,
-    pub policy: Policy,
+    pub policy: Settings,
     manual: std::collections::BTreeSet<i64>,
 }
 
@@ -270,53 +270,65 @@ impl<'a> PitchingStaff<'a> {
         let load = *loads.get(&active)?;
         let starting = Some(active) == plan.starter;
         let role = |id| plan.roles.get(&id).copied().unwrap_or(Middle);
-        let close = inning >= 7 && (-1..=3).contains(&lead);
-        let high_leverage = inning >= 7 && lead.abs() <= 1;
-        let wanted = match (inning, lead) {
-            (9.., 0) if plan.policy == Policy::WinNow => Closer,
-            (7.., -1) if plan.policy == Policy::WinNow => Setup,
-            (9.., 1..=3) => Closer,
-            (7..=8, 0..=3) | (9.., 0) => Setup,
-            (_, ..=-4) => MopUp,
-            (..=5, _) => Long,
-            _ => Middle,
+        let settings = &plan.policy.params;
+        let close = settings.close(inning, lead);
+        let specialist_lead = settings.specialist_lead[0]..=settings.specialist_lead[1];
+        let wanted = if inning >= settings.closer_inning
+            && (specialist_lead.contains(&lead) || (lead == 0 && settings.closer_when_tied))
+        {
+            Closer
+        } else if inning >= settings.setup_inning
+            && ((lead == -1 && settings.setup_when_one_behind)
+                || lead == 0
+                || (inning < settings.closer_inning && specialist_lead.contains(&lead)))
+        {
+            Setup
+        } else if lead < 0 && lead.unsigned_abs() >= settings.mop_up_deficit {
+            MopUp
+        } else if inning <= settings.long_through_inning {
+            Long
+        } else {
+            Middle
         };
-        let limit = match plan.policy {
-            Policy::Protect => 0.80,
-            Policy::Balanced => 0.90,
-            Policy::WinNow if close => 0.85,
-            Policy::WinNow => 0.90,
+        let limit = if close {
+            settings.close_fatigue_limit
+        } else {
+            settings.fatigue_limit
         };
         let fatigue = current.fatigue(load + if starting { 0. } else { 10. });
+        let long = matches!(role(active), Long | MopUp);
         let spent = fatigue >= limit
             || (!starting
                 && load
-                    >= match role(active) {
-                        Long | MopUp => 50.,
-                        _ => 30.,
+                    >= if long {
+                        settings.long_relief_pitches
+                    } else {
+                        settings.short_relief_pitches
                     });
         let handoff = opening
-            && (if starting {
-                (plan.policy == Policy::WinNow && close)
-                    || inning >= 8 && lead.abs() <= 3
-                    || inning >= 7 && close && load >= 65.
-                    || inning >= 6 && load >= 85.
+            && if starting {
+                (settings.hook_in_close_game && close)
+                    || (inning >= settings.starter_late_inning
+                        && lead.unsigned_abs() <= settings.starter_late_margin)
+                    || (inning >= settings.starter_close_inning
+                        && close
+                        && load >= settings.starter_close_pitches)
+                    || (inning >= settings.starter_bulk_inning
+                        && load >= settings.starter_bulk_pitches)
             } else {
-                !matches!(role(active), Long | MopUp) || close || load >= 35.
-            });
+                !long || close || load >= settings.long_handoff_pitches
+            };
         if !spent && !handoff {
             return None;
         }
         let rank = |c: &Candidate| {
             let id = c.player.info.id;
-            let tier = plan.policy.tier(
+            let tier = settings.tier(
                 c.fatigue(0.),
                 plan.usage[&id].streak,
-                if plan.policy == Policy::Balanced {
-                    high_leverage
-                } else {
-                    close
-                },
+                close,
+                inning >= settings.close_inning
+                    && (settings.streak_min_lead..=settings.streak_max_lead).contains(&lead),
             );
             let fit = match role(id) {
                 r if r == wanted => 0,
@@ -327,11 +339,15 @@ impl<'a> PitchingStaff<'a> {
                 Closer if !close => 4,
                 _ => 3,
             };
-            let fit = if inning >= 7
-                && (lead.abs() >= 5 || (plan.development && !close))
-                && tier <= 1
+            let fit = if inning >= settings.development_inning
+                && (lead.unsigned_abs() >= settings.development_margin
+                    || (plan.development && !close))
+                && tier <= settings.development_tier
                 && matches!(role(id), Middle | Long | MopUp)
-                && c.player.info.age_on(plan.today).is_some_and(|a| a <= 25)
+                && c.player
+                    .info
+                    .age_on(plan.today)
+                    .is_some_and(|a| a <= u32::from(settings.development_age))
             {
                 -1
             } else {
@@ -339,22 +355,25 @@ impl<'a> PitchingStaff<'a> {
             };
             // A light workload is a small deduction, not an automatic veto.
             (
-                tier >= 4,
-                tier >= 3,
+                tier >= settings.emergency_tier,
+                tier >= settings.rest_tier,
                 fit,
-                -c.relief_score + [0., 0.025, 0.12, 0.30, 0.60][tier as usize],
+                -c.relief_score + settings.tier_penalties[tier as usize],
             )
         };
         self.candidates
             .iter()
             .filter(|c| {
                 let id = c.player.info.id;
-                if id == active || loads.contains_key(&id) || c.fatigue(0.) >= 1. {
+                if id == active
+                    || loads.contains_key(&id)
+                    || c.fatigue(0.) >= settings.candidate_limit
+                {
                     return false;
                 }
                 let (emergency, rest, fit, _) = rank(c);
                 if emergency {
-                    return fatigue >= 1.0;
+                    return fatigue >= settings.emergency_limit;
                 }
                 if rest && !spent {
                     return false;

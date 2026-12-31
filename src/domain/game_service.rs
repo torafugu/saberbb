@@ -1986,7 +1986,7 @@ mod tests {
     }
 
     #[test]
-    fn manager_office_applies_starting_order_rotation_and_spot_starter() -> Result<()> {
+    fn manager_office_applies_starting_order_and_advances_the_rotation() -> Result<()> {
         use crate::domain::{
             strategy::manager_office::{BattingOrder, GamePlan, Rotation},
             test_support::{game_schedule, player},
@@ -2001,7 +2001,7 @@ mod tests {
         let mut pregame = ReplayPregame {
             manager_office: Some(GamePlan {
                 team: game.home_team.id,
-                rotation: Rotation { starters: vec![213, 212], reserves: vec![214] },
+                rotation: Rotation { starters: vec![213, 212, 214], ..Default::default() },
                 order: Some(order),
                 last_primary: Some(213),
                 ..Default::default()

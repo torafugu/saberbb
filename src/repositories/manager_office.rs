@@ -3,7 +3,7 @@ use crate::domain::strategy::manager_office::BattingOrder;
 use crate::domain::{
     shared::game::GameSchedule,
     strategy::manager_office::{
-        GamePlan, PINCH_HITTERS, REST_DAYS, ROTATION_SIZE, Rotation, SPOT_STARTERS,
+        GamePlan, PINCH_HITTERS, REST_DAYS, ROTATION_SIZE, Rotation, SETUP_SLOTS,
     },
 };
 use anyhow::Result;
@@ -43,7 +43,7 @@ pub(crate) fn load(conn: &Connection, team: u16) -> Result<Option<GamePlan>> {
         .transpose()?
         .unwrap_or_default();
     rotation.starters.truncate(ROTATION_SIZE);
-    rotation.reserves.truncate(SPOT_STARTERS);
+    rotation.setups.truncate(SETUP_SLOTS);
     let mut pinch_hitters: Vec<i64> = pinch_hitters
         .as_deref()
         .map(serde_json::from_str)
@@ -130,7 +130,10 @@ pub(super) fn for_game(conn: &Connection, game: &GameSchedule) -> Result<Option<
 
 #[cfg(feature = "gui")]
 pub(crate) enum Change {
-    Rotation(Rotation),
+    Pitching {
+        rotation: Rotation,
+        policy: crate::domain::strategy::bullpen::Settings,
+    },
     Fielders {
         order: Option<BattingOrder>,
         pinch_hitters: Vec<i64>,
@@ -166,18 +169,29 @@ pub(crate) fn save(
     };
     let mut selected = HashSet::new();
     match change {
-        Change::Rotation(rotation) => {
+        Change::Pitching { rotation, policy } => {
+            use crate::domain::strategy::pitching_usage::PitcherRole;
             ensure!(
-                rotation.starters.len() <= ROTATION_SIZE
-                    && rotation.reserves.len() <= SPOT_STARTERS,
-                "Too many rotation pitchers"
+                rotation.complete(),
+                "Select six starters, two setup pitchers and a closer"
             );
-            for &id in rotation.starters.iter().chain(&rotation.reserves) {
+            let active = super::registration::active_ids(&tx, team, players)?;
+            for id in rotation.required() {
                 ensure!(
-                    selected.insert(id) && eligible(id, Position::P)?,
-                    "Select distinct pitchers from the managed team"
+                    selected.insert(id) && active.contains(&id) && eligible(id, Position::P)?,
+                    "Select distinct first-team pitchers"
                 );
             }
+            for (&id, &role) in &rotation.others {
+                ensure!(
+                    matches!(role, PitcherRole::Long | PitcherRole::MopUp)
+                        && selected.insert(id)
+                        && active.contains(&id)
+                        && eligible(id, Position::P)?,
+                    "Assign relief duties to distinct remaining first-team pitchers"
+                );
+            }
+            super::bullpen::write_settings(&tx, team, *policy)?;
             tx.execute(
                 "INSERT INTO manager_office(team_id,rotation) VALUES(?1,?2)
                  ON CONFLICT(team_id) DO UPDATE SET rotation=excluded.rotation",
@@ -249,7 +263,10 @@ mod tests {
              CREATE TABLE league(id); INSERT INTO league VALUES(1);
              CREATE TABLE user_game_mode(id,team_id); INSERT INTO user_game_mode VALUES(1,1);
              CREATE TABLE manager_office(team_id INTEGER PRIMARY KEY,rotation TEXT,batting_order TEXT);
-             CREATE TABLE player_info(id,team_id); INSERT INTO player_info VALUES(11,1),(12,1),(13,1),(14,1),(21,2);
+             CREATE TABLE team_manager(team_id,manager_id); INSERT INTO team_manager VALUES(1,10);
+             CREATE TABLE bullpen_policy(team_id,manager_id,policy,PRIMARY KEY(team_id,manager_id));
+             INSERT INTO bullpen_policy VALUES(1,10,'Protect');
+             CREATE TABLE player_info(id,team_id); INSERT INTO player_info VALUES(11,1),(12,1),(13,1),(14,1),(15,1),(16,1),(17,1),(18,1),(19,1),(20,1),(21,2),(22,1);
              CREATE TABLE game(id,season,seq,actual_date,home_team_id,away_team_id);
              INSERT INTO game VALUES(1,2026,1,'2026-04-01',1,2),(2,2026,1,'2026-04-05',2,1),
                 (3,2026,2,'2026-04-05',2,1),(4,2026,3,NULL,2,1),(5,2026,4,'2026-04-05',2,1);
@@ -259,44 +276,83 @@ mod tests {
              CREATE TABLE game_roster(game_id,player_id,team_id);
              INSERT INTO game_roster VALUES(1,11,1),(2,13,1),(3,12,2),(5,11,1);",
         )?;
-        let roster = [
-            player(11, Position::P, None),
-            player(12, Position::P, None),
-            player(13, Position::P, None),
-            player(14, Position::C, None),
-            player(21, Position::P, None),
-        ];
+        use crate::domain::strategy::{bullpen::Policy, pitching_usage::PitcherRole};
+        let mut roster: Vec<_> = [11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22]
+            .into_iter()
+            .map(|id| player(id, Position::P, None))
+            .collect();
+        roster.push(player(14, Position::C, None));
         assert!(load(&conn, 1)?.is_none());
-        let legacy = Rotation {
-            starters: vec![11, 12, 13, 14, 15, 16],
-            reserves: vec![17, 18, 19],
-        };
         conn.execute(
             "INSERT INTO manager_office(team_id,rotation) VALUES(1,?1)",
-            [serde_json::to_string(&legacy)?],
+            [r#"{"starters":[11,12,13,15,16,17],"reserves":[18,19]}"#],
         )?;
         let loaded = load(&conn, 1)?.unwrap();
-        assert_eq!(loaded.rotation.starters, legacy.starters[..5]);
-        assert_eq!(loaded.rotation.reserves, legacy.reserves[..2]);
+        assert_eq!(loaded.rotation.starters, [11, 12, 13, 15, 16, 17]);
+        assert!(loaded.rotation.setups.is_empty());
         assert!(loaded.pinch_hitters.is_empty());
+        assert_eq!(
+            super::super::bullpen::settings(&conn, 1, 10)?,
+            Policy::Protect.settings()
+        );
         let rotation = Rotation {
-            starters: vec![11, 12],
-            reserves: vec![13],
+            starters: vec![11, 12, 15, 16, 17, 18],
+            setups: vec![13, 19],
+            closer: Some(20),
+            others: [(22, PitcherRole::Long)].into(),
         };
-        save(&mut conn, 1, &roster, &Change::Rotation(rotation.clone()))?;
-        assert!(save(&mut conn, 2, &roster, &Change::Rotation(rotation.clone())).is_err());
+        let mut policy = Policy::WinNow.settings();
+        policy.params.close_fatigue_limit = 0.77;
+        let change = Change::Pitching {
+            rotation: rotation.clone(),
+            policy,
+        };
+        assert!(save(&mut conn, 2, &roster, &change).is_err());
+        let mut incomplete = rotation.clone();
+        incomplete.closer = None;
         assert!(
             save(
                 &mut conn,
                 1,
                 &roster,
-                &Change::Rotation(Rotation {
-                    starters: vec![11, 21],
-                    reserves: vec![]
-                })
+                &Change::Pitching {
+                    rotation: incomplete,
+                    policy
+                }
             )
             .is_err()
         );
+        let mut outsider = rotation.clone();
+        outsider.closer = Some(21);
+        assert!(
+            save(
+                &mut conn,
+                1,
+                &roster,
+                &Change::Pitching {
+                    rotation: outsider,
+                    policy
+                }
+            )
+            .is_err()
+        );
+        save(&mut conn, 1, &roster, &change)?;
+        assert_eq!(super::super::bullpen::settings(&conn, 1, 10)?, policy);
+        let mut invalid = policy;
+        invalid.params.fatigue_bands[2] = 0.01;
+        assert!(
+            save(
+                &mut conn,
+                1,
+                &roster,
+                &Change::Pitching {
+                    rotation: rotation.clone(),
+                    policy: invalid
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(super::super::bullpen::settings(&conn, 1, 10)?, policy);
         let mut order = BattingOrder::default();
         order.0[0].player = Some(14);
         assert!(

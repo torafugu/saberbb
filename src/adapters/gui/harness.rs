@@ -1254,7 +1254,7 @@ async fn snapshot_live_inner(output: &Path, office_only: bool) -> anyhow::Result
     let office = h.html();
     anyhow::ensure!(office.contains("<h1>監督室</h1>") && !office.contains("tactics-batting")
         && office.contains("投手起用") && office.contains("野手起用")
-        && office.contains("担当チームの継投方針") && office.contains("担当チームの一軍投手")
+        && office.contains("id=\"bullpen-policy\"") && !office.contains("担当チームの一軍投手")
         && !office.contains("打者・野手の起用基準"));
     h.save(output, "office-pitching")?;
     h.click("office-registration").await?;
@@ -1297,20 +1297,40 @@ async fn snapshot_live_inner(output: &Path, office_only: bool) -> anyhow::Result
         anyhow::ensure!(updated.active.contains(&incoming) && !updated.active.contains(&out));
     }
     let registered = viewing::registration(team, &players)?.active;
-    let starter = players.iter().rev().find(|p| registered.contains(&p.info.id) && p.can_play(Position::P)).unwrap();
-    let reserve = players.iter().find(|p| p.info.id != starter.info.id && registered.contains(&p.info.id) && p.can_play(Position::P)).unwrap();
     h.click("office-rotation").await?;
-    anyhow::ensure!(h.html().matches("id=\"office-pitcher-").count() == 7);
+    anyhow::ensure!(h.html().matches("id=\"office-pitcher-").count() == 9);
+    let disabled_save = |html: &str| {
+        html.split_once("id=\"office-save-rotation\"")
+            .is_some_and(|(_, attrs)| attrs.split('>').next().unwrap().contains("disabled"))
+    };
+    anyhow::ensure!(disabled_save(&h.html()), "an incomplete pitching staff must not be saved");
     h.click("office-auto-rotation").await?;
+    anyhow::ensure!(!disabled_save(&h.html()));
+    h.input("policy-close_fatigue_limit", "input", "77").await?;
+    h.input("bullpen-policy", "change", "WinNow").await?;
+    let reset = h.html();
+    anyhow::ensure!(reset.split_once("id=\"policy-close_fatigue_limit\"")
+        .is_some_and(|(_, attrs)| attrs.split('>').next().unwrap().contains("value=\"85\"")));
+    h.input("policy-close_fatigue_limit", "input", "81").await?;
     h.click("office-save-rotation").await?;
     let conn = db.get_conn()?;
     let auto = crate::repositories::manager_office::load(&conn, team)?.unwrap().rotation;
+    let manager = conn.query_row("SELECT manager_id FROM team_manager WHERE team_id=?1", [team], |r| r.get(0))?;
+    let policy = crate::repositories::bullpen::settings(&conn, team, manager)?;
+    anyhow::ensure!(auto.complete() && policy.params.close_fatigue_limit == 0.81);
+    let starter = players.iter().find(|p| p.info.id == auto.starters[0]).unwrap();
     drop(conn);
-    anyhow::ensure!(!auto.starters.is_empty() && auto.starters.len() <= 5 && auto.reserves.len() <= 2);
-    h.click("office-reset-rotation").await?;
-    h.input("office-pitcher-0", "change", &starter.info.id.to_string()).await?;
-    h.input("office-pitcher-5", "change", &reserve.info.id.to_string()).await?;
-    h.click("office-save-rotation").await?;
+    if let Some(other) = players.iter().find(|p| registered.contains(&p.info.id) && p.can_play(Position::P)
+        && !auto.required().any(|id| id == p.info.id))
+    {
+        let id = other.info.id;
+        h.input(&format!("office-long-{id}"), "change", "true").await?;
+        h.input(&format!("office-mop-up-{id}"), "change", "true").await?;
+        h.click("office-save-rotation").await?;
+        let conn = db.get_conn()?;
+        let plan = crate::repositories::manager_office::load(&conn, team)?.unwrap();
+        anyhow::ensure!(plan.rotation.role(id) == crate::domain::strategy::pitching_usage::PitcherRole::MopUp);
+    }
     anyhow::ensure!(h.html().contains("設定を保存しました"));
     h.save(output, "office-rotation")?;
     h.click("office-batting-order").await?;
@@ -1333,7 +1353,7 @@ async fn snapshot_live_inner(output: &Path, office_only: bool) -> anyhow::Result
     let conn = db.get_conn()?;
     let plan = crate::repositories::manager_office::load(&conn, team)?.unwrap();
     drop(conn);
-    anyhow::ensure!(plan.rotation.starters == [starter.info.id] && plan.rotation.reserves == [reserve.info.id]);
+    anyhow::ensure!(plan.rotation.complete() && plan.rotation.starters[0] == starter.info.id);
     anyhow::ensure!(plan.order.unwrap().0[1].player == Some(catcher.info.id));
     anyhow::ensure!(plan.pinch_hitters == [pinch.info.id]);
     let verify_opening = |html: &str| -> anyhow::Result<()> {

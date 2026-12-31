@@ -18,7 +18,7 @@ pub(crate) fn read(conn: &Connection, away: u16, home: u16) -> Result<BTreeMap<i
     .collect()
 }
 
-#[cfg(feature = "gui")]
+#[cfg(all(test, feature = "gui"))]
 pub(crate) fn save(
     conn: &mut Connection,
     team: u16,

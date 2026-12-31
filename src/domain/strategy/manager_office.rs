@@ -1,30 +1,61 @@
+use super::pitching_usage::PitcherRole;
 use crate::domain::shared::{coverage, player::Position};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub(crate) const REST_DAYS: i64 = 4;
-pub(crate) const ROTATION_SIZE: usize = super::pitching_usage::MAX_ROTATION_SIZE;
-pub(crate) const SPOT_STARTERS: usize = 2;
+pub(crate) const ROTATION_SIZE: usize = 6;
+pub(crate) const SETUP_SLOTS: usize = 2;
 pub(crate) const PINCH_HITTERS: usize = 3;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub(crate) struct Rotation {
     pub starters: Vec<i64>,
-    pub reserves: Vec<i64>,
+    pub setups: Vec<i64>,
+    pub closer: Option<i64>,
+    pub others: BTreeMap<i64, PitcherRole>,
 }
 
 impl Rotation {
+    #[cfg(feature = "gui")]
+    pub fn required(&self) -> impl Iterator<Item = i64> + '_ {
+        self.starters
+            .iter()
+            .chain(&self.setups)
+            .copied()
+            .chain(self.closer)
+    }
+
+    pub fn complete(&self) -> bool {
+        self.starters.len() == ROTATION_SIZE
+            && self.setups.len() == SETUP_SLOTS
+            && self.closer.is_some()
+    }
+
+    pub fn role(&self, id: i64) -> PitcherRole {
+        if self.starters.contains(&id) {
+            PitcherRole::Starter
+        } else if self.setups.contains(&id) {
+            PitcherRole::Setup
+        } else if self.closer == Some(id) {
+            PitcherRole::Closer
+        } else {
+            self.others.get(&id).copied().unwrap_or(PitcherRole::Middle)
+        }
+    }
+
     pub fn next(&self, last_primary: Option<i64>, available: impl Fn(i64) -> bool) -> Option<i64> {
         let next = last_primary
             .and_then(|id| self.starters.iter().position(|&p| p == id))
             .map_or(0, |index| (index + 1) % self.starters.len());
         let (before, after) = self.starters.split_at(next);
-        let mut turn = after.iter().chain(before).copied();
-        turn.next()
-            .filter(|&id| available(id))
-            .or_else(|| self.reserves.iter().copied().find(|&id| available(id)))
-            .or_else(|| turn.find(|&id| available(id)))
+        after
+            .iter()
+            .chain(before)
+            .copied()
+            .find(|&id| available(id))
     }
 }
 

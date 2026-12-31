@@ -3,7 +3,6 @@ use super::{
     locale::{bilingual, tr},
     management::Controller,
     tables::ErrorPanel,
-    tactics::roles::TeamPitching,
     teams::{RosterTab, farm_summary},
 };
 use crate::{
@@ -15,7 +14,7 @@ use crate::{
         registration::LIMIT,
         shared::{injury::PlayerInjury, player::Position},
         strategy::manager_office::{
-            BattingOrder, PINCH_HITTERS, ROTATION_SIZE, Rotation, SPOT_STARTERS,
+            BattingOrder, PINCH_HITTERS,
         },
     },
 };
@@ -28,7 +27,7 @@ enum Tab {
     Registration,
 }
 
-const PITCHING_SLOTS: usize = ROTATION_SIZE + SPOT_STARTERS;
+mod pitching;
 
 #[component]
 pub(super) fn ManagerOffice(team: u16) -> Element {
@@ -56,7 +55,7 @@ fn OfficeEditor(team: u16, tab: Tab) -> Element {
         use_resource(
             move || async move { blocking(move || manager_office::load(team, true)).await },
         );
-    let mut pitching = use_signal(|| None::<[Option<i64>; PITCHING_SLOTS]>);
+    let mut pitching = use_signal(|| None::<pitching::Draft>);
     let mut batting = use_signal(|| None::<BattingOrder>);
     let mut pinch_draft = use_signal(|| None::<[Option<i64>; PINCH_HITTERS]>);
     let mut position_tab = use_signal(|| RosterTab::Pitchers);
@@ -121,63 +120,16 @@ fn OfficeEditor(team: u16, tab: Tab) -> Element {
             p { role: "status", {tr("設定を保存しました")} }
         }
         match tab {
-            Tab::Rotation => {
-                let slots = pitching().unwrap_or_else(|| rotation_slots(&office.plan.rotation, office));
-                rsx! {
-                    section { class: "panel",
-                        p { {tr("先発は登録順に回します。順番の投手が出場できないか、前回先発から中4日未満の場合は補欠を上から確認します。")} }
-                        div { class: "manager-office-rotation",
-                            for (label, span) in [("先発ローテーション", 0..ROTATION_SIZE), ("補欠（谷間の先発）", ROTATION_SIZE..PITCHING_SLOTS)] {
-                                fieldset {
-                                    legend { {tr(label)} }
-                                    for index in span.clone() {
-                                        label { class: "manager-office-pick", key: "{index}",
-                                            span { "{index - span.start + 1}" }
-                                            select { id: "office-pitcher-{index}", disabled, value: selection_value(slots[index]),
-                                                onchange: move |event| {
-                                                    let mut next = slots;
-                                                    next[index] = event.value().parse().ok();
-                                                    pitching.set(Some(next));
-                                                    saved.set(None);
-                                                },
-                                                option { value: "", {tr("未指定")} }
-                                                for (id, name) in candidates(office, Position::P, slots[index], slots.iter().flatten().copied()) {
-                                                    option { key: "{id}", value: "{id}", selected: slots[index] == Some(id), "{name}" }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        div { class: "manager-office-actions",
-                            button { id: format!("office-auto-rotation"), disabled,
-                                onclick: move |_| {
-                                    saving.set(true);
-                                    error.set(None);
-                                    saved.set(None);
-                                    spawn(async move {
-                                        match blocking(move || manager_office::recommend_rotation(team)).await {
-                                            Ok(rotation) => {
-                                                if let Some(Ok(office)) = data.read().as_ref() {
-                                                    pitching.set(Some(rotation_slots(&rotation, office)));
-                                                }
-                                            }
-                                            Err(message) => error.set(Some(message)),
-                                        }
-                                        saving.set(false);
-                                    });
-                                }, {tr("自動設定")} }
-                            button { id: format!("office-save-rotation"), disabled, onclick: move |_| save(Change::Rotation(Rotation {
-                                starters: slots[..ROTATION_SIZE].iter().flatten().copied().collect(),
-                                reserves: slots[ROTATION_SIZE..].iter().flatten().copied().collect(),
-                            })), {tr("保存")} }
-                            button { id: format!("office-reset-rotation"), disabled, onclick: move |_| save(Change::Rotation(Rotation::default())), {tr("自動に戻す")} }
-                        }
-                    }
-                    TeamPitching { team, disabled }
+            Tab::Rotation => rsx! {
+                pitching::Editor {
+                    team, draft: pitching, disabled,
+                    roster: candidates(office, Position::P, None, std::iter::empty()),
+                    rotation: office.plan.rotation.clone(),
+                    settings: office.bullpen,
+                    on_save: move |change| save(change),
+                    on_edit: move |_| saved.set(None),
                 }
-            }
+            },
             Tab::Order => {
                 let selected_order = batting().or_else(|| office.plan.order.clone());
                 let has_order = selected_order.is_some();
@@ -365,23 +317,6 @@ fn OfficeEditor(team: u16, tab: Tab) -> Element {
             }
         }
     }
-}
-
-fn rotation_slots(rotation: &Rotation, office: &Office) -> [Option<i64>; PITCHING_SLOTS] {
-    let mut slots = [None; PITCHING_SLOTS];
-    let (starters, reserves) = slots.split_at_mut(ROTATION_SIZE);
-    for (target, &id) in starters
-        .iter_mut()
-        .zip(&rotation.starters)
-        .chain(reserves.iter_mut().zip(&rotation.reserves))
-    {
-        *target = office
-            .players
-            .iter()
-            .any(|p| p.info.id == id && p.can_play(Position::P))
-            .then_some(id);
-    }
-    slots
 }
 
 fn selection_value(id: Option<i64>) -> String {
