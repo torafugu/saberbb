@@ -16,6 +16,7 @@ pub(super) fn DataTable(
     #[props(default = true)] searchable: bool,
     #[props(default = true)] paginated: bool,
     #[props(default = true)] show_heading: bool,
+    #[props(default)] show_rank: bool,
     #[props(default)] initial_sort: Option<(usize, bool)>,
     #[props(default)] empty_message: Option<&'static str>,
     #[props(default)] action_columns: Vec<usize>,
@@ -40,7 +41,11 @@ pub(super) fn DataTable(
     }
     let pages = rows.len().div_ceil(100).max(1);
     let current = page().min(pages - 1);
-    let visible = rows.iter().skip(if interactive && paginated {current*100} else {0}).take(if interactive && paginated {100} else {usize::MAX});
+    let start = if interactive && paginated { current * 100 } else { 0 };
+    let visible = rows
+        .iter()
+        .skip(start)
+        .take(if interactive && paginated { 100 } else { usize::MAX });
     rsx! {
         section { class: if data.title=="順位表" {"panel data-panel standings-panel"}else{"panel data-panel"},
             if show_heading {
@@ -60,10 +65,19 @@ pub(super) fn DataTable(
             div { class: "table-scroll",
                 table { class:match data.title.as_str() {"順位表"=>"standings-table","打撃成績"=>"batting-table","投手成績"=>"pitching-table","守備成績"=>"fielding-table","投球基本能力" | "打撃能力"=>"two-column-abilities",_=>""},
                     thead { tr {
+                        if show_rank { th { class: "row-rank", scope: "col", {tr("順位")} } }
                         for (i, column) in data.columns.iter().enumerate() {
                             th { aria_sort: if sort().is_some_and(|(c,_)|c==i) { if sort().unwrap().1 { "descending" } else { "ascending" } } else { "none" },
                                 if interactive {
-                                    button { id:format!("sort-{i}"), onclick: move |_| { let descending = sort().is_some_and(|(c,d)|c==i && !d); sort.set(Some((i,descending)));page.set(0); }, {tr(column)} }
+                                    button {
+                                        id: format!("sort-{}", i + usize::from(show_rank)),
+                                        onclick: move |_| {
+                                            let descending = sort().is_some_and(|(c, d)| c == i && !d);
+                                            sort.set(Some((i, descending)));
+                                            page.set(0);
+                                        },
+                                        {tr(column)}
+                                    }
                                 } else if let Some(on_click) = on_header_click.filter(|_| action_columns.contains(&i)) {
                                     button {
                                         id: "table-header-action-{i}",
@@ -78,6 +92,7 @@ pub(super) fn DataTable(
                     tbody {
                         for (index, row) in visible.enumerate() {
                             tr { key: "{index}",
+                                if show_rank { td { class: "row-rank", "{start + index + 1}" } }
                                 for (column, cell) in row.iter().enumerate() {
                                     td { title: cell.clone(),
                                         if let Some(on_click) = on_cell_click.filter(|_| !interactive && action_cells.contains(&(index, column))) {

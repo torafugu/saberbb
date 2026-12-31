@@ -163,7 +163,9 @@ pub(super) fn Notices(
         .map(i32::from)
         .chain(rows.iter().map(|row| row.season))
         .collect();
-    let year = season();
+    let year = season()
+        .filter(|year| seasons.contains(year))
+        .or_else(|| seasons.last().copied());
     let selected_league = league();
     let selected_team = team();
     let filter = kind();
@@ -174,7 +176,7 @@ pub(super) fn Notices(
     let visible: Vec<_> = rows
         .iter()
         .filter(|r| {
-            year.is_none_or(|value| r.season == value)
+            year == Some(r.season)
                 && (selected_league == 0 || league_teams.iter().any(|club| club.id == r.team_id))
                 && (selected_team == 0 || r.team_id == selected_team)
                 && (filter.is_empty()
@@ -189,8 +191,9 @@ pub(super) fn Notices(
         div { class:"filters notice-filters",
             label { {tr("シーズン")}
                 select { id: format!("notice-season"), value: year.map_or_else(String::new, |year| year.to_string()),
+                    disabled: year.is_none(),
                     onchange: move |event| season.set(event.value().parse().ok()),
-                    option { value: "", selected: year.is_none(), {tr("全シーズン")} }
+                    if year.is_none() { option { value: "", {tr("シーズンなし")} } }
                     for choice in seasons.iter().rev() {
                         option { value: choice.to_string(), selected: year == Some(*choice), "{choice}" }
                     }

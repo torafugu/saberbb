@@ -29,8 +29,8 @@ pub(super) fn batting_summary(
     BATTING_COLUMNS
         .iter()
         .copied()
-        .zip(batting_row(stats, "", None))
-        .skip(3)
+        .zip(batting_row(stats, ""))
+        .skip(2)
         .map(|(label, value)| {
             (
                 match label {

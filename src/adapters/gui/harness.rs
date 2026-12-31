@@ -60,6 +60,44 @@ fn replay_index_is(html: &str, index: usize) -> bool {
         .any(|(attrs, _)| attrs.contains("type=\"range\"") && attrs.contains(&format!("value=\"{index}\"")))
 }
 
+#[tokio::test]
+async fn ranks_follow_sort_search_and_pagination() -> anyhow::Result<()> {
+    fn fixture() -> Element {
+        let rows = (1..=105)
+            .map(|number| vec![format!("Player {number:03}"), number.to_string()])
+            .collect();
+        rsx! {
+            super::tables::DataTable {
+                data: viewing::TableData::new("打撃成績", &["選手名", "本塁打"], rows),
+                show_rank: true,
+                initial_sort: Some((1, true)),
+            }
+        }
+    }
+
+    dioxus::html::set_event_converter(Box::new(SerializedHtmlEventConverter));
+    let mut h = Harness {
+        dom: VirtualDom::new(fixture),
+        ids: HashMap::new(),
+    };
+    let edits = h.dom.rebuild_to_vec();
+    h.apply(edits);
+    let ranked_as = |h: &Harness, rank, player| {
+        h.html().contains(&format!(
+            "<td class=\"row-rank\">{rank}</td><td title=\"Player {player:03}\">"
+        ))
+    };
+    assert!(ranked_as(&h, 1, 105));
+    h.click("table-page-next").await?;
+    assert!(ranked_as(&h, 101, 5));
+    h.input("table-search", "input", "Player 042").await?;
+    assert!(ranked_as(&h, 1, 42));
+    h.input("table-search", "input", "").await?;
+    h.click("sort-2").await?;
+    assert!(ranked_as(&h, 1, 1));
+    Ok(())
+}
+
 pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     std::fs::create_dir_all(output)?;
     dioxus::html::set_event_converter(Box::new(SerializedHtmlEventConverter));
@@ -96,6 +134,9 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     }
     h.save(output,"notices")?;
     let rows = viewing::notices()?;
+    let latest_notice_season = catalog.seasons.iter().copied().map(i32::from)
+        .chain(rows.iter().map(|row| row.season))
+        .max().unwrap();
     let club = &catalog.teams[0];
     let year = rows.iter()
         .find(|row| row.team_id == club.id)
@@ -104,6 +145,12 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
         let html = h.html();
         html.matches("class=\"notice-up\"").count() + html.matches("class=\"notice-down\"").count()
     };
+    anyhow::ensure!(
+        !notices.contains("全シーズン")
+            && notices.contains(&format!("value=\"{latest_notice_season}\" selected=true"))
+            && notice_count(&h) == rows.iter().filter(|row| row.season == latest_notice_season).count(),
+        "transactions must open on the latest season",
+    );
     h.input("notice-season", "change", &year.to_string()).await?;
     anyhow::ensure!(notice_count(&h) == rows.iter().filter(|row| row.season == year).count());
     h.input("notice-league", "change", &club.league.to_string()).await?;
@@ -197,7 +244,9 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     h.save(output, "game-pitching")?;
     h.click("nav-2").await?;
     h.save(output,"batting")?;anyhow::ensure!(h.html().contains("打点"),"batting statistics failed; inspect batting.html");
-    for label in ["位置","選手名","チーム","打席","犠飛","盗塁死","ＯＰＳ","得点圏打率","失策"] {
+    anyhow::ensure!(h.html().contains("<th class=\"row-rank\" scope=\"col\">順位</th>")
+        && !h.html().contains(">位置</button>"), "batting must show rank in place of position");
+    for label in ["選手名","チーム","打席","犠飛","盗塁死","ＯＰＳ","得点圏打率","失策"] {
         anyhow::ensure!(h.html().contains(&format!(">{label}</button>")), "missing batting column: {label}");
     }
     h.input("table-search","input","__no_such_player__").await?;
@@ -244,7 +293,8 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     anyhow::ensure!(!h.html().contains("All seasons") && !h.html().contains("All leagues"));
     h.save(output,"standings-english")?;
     h.language("ja-JP","nav-3").await?;
-    for (index, label) in [(0, "選手名"), (1, "チーム"), (2, "防御率"), (14, "投球回"), (28, "ＷＨＩＰ")] {
+    anyhow::ensure!(h.html().contains("<th class=\"row-rank\" scope=\"col\">順位</th>"), "pitching must show rank first");
+    for (index, label) in [(1, "選手名"), (2, "チーム"), (3, "防御率"), (15, "投球回"), (29, "ＷＨＩＰ")] {
         anyhow::ensure!(h.html().contains(&format!("id=\"sort-{index}\">{label}</button>")), "missing pitching column: {label}");
     }
     h.language("en-US","nav-3").await?;
@@ -311,11 +361,11 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
             (Some(team), Some(position)) if team < position),
         "the batting position filter must follow the team filter",
     );
-    let batting_rows =
-        viewing::statistics_with_filter(2, 0, 0, &catalog, false, stats_season, None)?.rows;
-    for (code, label) in [("C", "捕"), ("Outfielder", "外")] {
+    for code in ["C", "Outfielder"] {
         h.input("batting-position-filter", "change", code).await?;
-        let count = batting_rows.iter().filter(|row| row[0] == label).count();
+        let position = Some(code.parse::<FieldingPosition>()?);
+        let count = viewing::statistics_with_filter(2, 0, 0, &catalog, false, stats_season, position)?
+            .rows.len();
         anyhow::ensure!(
             h.html().contains(&format!("<span>{count} 件</span>")),
             "batting position filter did not scope rows to {code}",

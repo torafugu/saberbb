@@ -73,7 +73,7 @@ pub fn translate(source:&str,language:Language)->String {
         "抹消選手"=>"Deregistered players",
         "登録選手"=>"Registered players",
         "公示"=>"Transactions", "公示日"=>"Date", "区分"=>"Type",
-        "全シーズン"=>"All seasons", "すべて"=>"All", "出場選手登録"=>"Registered", "登録抹消"=>"Deregistered",
+        "シーズンなし"=>"No seasons", "すべて"=>"All", "出場選手登録"=>"Registered", "登録抹消"=>"Deregistered",
         "入れ替え理由"=>"Reason", "守備位置の補充"=>"Position coverage", "空き枠の補充"=>"Vacancy",
         "手動操作"=>"Manual", "負傷による入れ替え"=>"Injury", "成績による入れ替え"=>"Performance",
         "疲労による入れ替え"=>"Fatigue", "公示を読み込み中…"=>"Loading transactions…",
