@@ -381,7 +381,8 @@ fn Statistics(
                 data: table.clone(),
                 searchable: kind!=1,
                 paginated: kind!=1,
-                initial_sort: match kind {1=>None,2=>Some((6,true)),_=>Some((3,true))},
+                show_rank: matches!(kind, 2 | 3),
+                initial_sort: match kind {1=>None,2=>Some((5,true)),_=>Some((3,true))},
                 empty_message: (qualified_only && table.rows.is_empty()).then_some("規定に達した選手はいません。"),
             }
         },

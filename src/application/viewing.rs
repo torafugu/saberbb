@@ -193,7 +193,7 @@ pub(crate) fn statistics_with_filter(
                             position.is_some_and(Position::is_outfielder)
                         }
                     });
-                    matches.then(|| batting_row(&s, team, position))
+                    matches.then(|| batting_row(&s, team))
                 })
                 .collect();
             Ok(TableData::new("打撃成績", BATTING_COLUMNS, rows))
@@ -223,30 +223,20 @@ fn qualified_season(season: u16, catalog: &Catalog) -> Option<u16> {
 }
 
 const BATTING_COLUMNS: &[&str] = &[
-    "位置", "選手名", "チーム", "打率", "試合", "打席", "打数", "安打", "二塁打", "三塁打",
+    "選手名", "チーム", "打率", "試合", "打席", "打数", "安打", "二塁打", "三塁打",
     "本塁打", "塁打", "打点", "得点", "三振", "四球", "死球", "犠打", "犠飛",
     "盗塁", "盗塁死", "併殺打", "出塁率", "長打率", "ＯＰＳ", "得点圏打率", "失策",
 ];
 
-fn batting_row(s: &crate::domain::shared::stats::BattingStats, team: &str, position: Option<Position>) -> Vec<String> {
+fn batting_row(s: &crate::domain::shared::stats::BattingStats, team: &str) -> Vec<String> {
     let hits = s.single + s.double + s.triple + s.homerun;
     let total_bases = s.single + 2 * s.double + 3 * s.triple + 4 * s.homerun;
     let ratio = |n, d| (d != 0).then(|| f64::from(n) / f64::from(d));
     let display = |value: Option<f64>| value.map(decimal_rate).unwrap_or_else(|| "—".into());
     let obp = ratio(hits + s.bb + s.hbp, s.ab + s.bb + s.hbp + s.sf);
     let slg = ratio(total_bases, s.ab);
-    let position_label = match position {
-        Some(Position::FB | Position::SB | Position::TB | Position::SS | Position::DH) => {
-            if I18nManager::global().is_japanese() { "内" } else { "IF" }.to_owned()
-        }
-        Some(Position::LF | Position::CF | Position::RF) => {
-            if I18nManager::global().is_japanese() { "外" } else { "OF" }.to_owned()
-        }
-        Some(position) => position.to_string(),
-        None => "—".to_owned(),
-    };
     vec![
-        position_label, s.batter.info.full_name(), team.into(), display(ratio(hits, s.ab)),
+        s.batter.info.full_name(), team.into(), display(ratio(hits, s.ab)),
         s.games.to_string(), s.pa.to_string(), s.ab.to_string(), hits.to_string(),
         s.double.to_string(), s.triple.to_string(), s.homerun.to_string(), total_bases.to_string(),
         s.rbi.to_string(), s.runs.to_string(), s.so.to_string(), s.bb.to_string(),

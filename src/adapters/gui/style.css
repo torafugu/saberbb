@@ -13,8 +13,10 @@
 .batting-table th:nth-child(2), .batting-table td:nth-child(2),
 .batting-table th:nth-child(3), .batting-table td:nth-child(3),
 .pitching-table th:nth-child(2), .pitching-table td:nth-child(2),
+.pitching-table th:nth-child(3), .pitching-table td:nth-child(3),
 .fielding-table th:nth-child(2), .fielding-table td:nth-child(2),
 .fielding-table th:nth-child(3), .fielding-table td:nth-child(3) { text-align: left; }
+.batting-table .row-rank, .pitching-table .row-rank { width: 1%; text-align: center; }
 th .table-header-action, td .table-cell-action {
   color: #146b60;
   text-decoration: underline;
