@@ -248,6 +248,7 @@ mod tests {
             entering: &Default::default(),
             opportunities: None,
             pending: None,
+            pinch_hitters: &[],
         };
         let choice = policy.pinch_hit(&s.game_result, active).unwrap();
         assert_eq!((choice.hitter.info.id, choice.defender.info.id), (31, 31));

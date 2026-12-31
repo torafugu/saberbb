@@ -4,10 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub(crate) const REST_DAYS: i64 = 4;
-#[cfg(feature = "gui")]
-pub(crate) const ROTATION_SIZE: usize = 6;
-#[cfg(feature = "gui")]
-pub(crate) const SPOT_STARTERS: usize = 6;
+pub(crate) const ROTATION_SIZE: usize = super::pitching_usage::MAX_ROTATION_SIZE;
+pub(crate) const SPOT_STARTERS: usize = 2;
+pub(crate) const PINCH_HITTERS: usize = 3;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Rotation {
@@ -84,6 +83,7 @@ pub(crate) struct GamePlan {
     pub team: u16,
     pub rotation: Rotation,
     pub order: Option<BattingOrder>,
+    pub pinch_hitters: Vec<i64>,
     pub last_primary: Option<i64>,
     pub last_starts: BTreeMap<i64, NaiveDate>,
 }

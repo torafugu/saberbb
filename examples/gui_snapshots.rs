@@ -9,6 +9,8 @@ async fn main()->anyhow::Result<()> {
     let output=std::env::args().nth(1).unwrap_or_else(||"/tmp/saberbb-gui-snapshots".into());
     if std::env::args().nth(2).as_deref()==Some("--live") {
         saberbb::adapters::gui::snapshot_live(std::path::Path::new(&output)).await?;
+    } else if std::env::args().nth(2).as_deref()==Some("--office") {
+        saberbb::adapters::gui::snapshot_office(std::path::Path::new(&output)).await?;
     } else if std::env::args().nth(2).as_deref()==Some("--management") {
         saberbb::adapters::gui::snapshot_management(std::path::Path::new(&output)).await?;
     } else {

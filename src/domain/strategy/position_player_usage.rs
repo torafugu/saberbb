@@ -235,10 +235,15 @@ pub(crate) struct PositionPlayers<'a> {
     pub team: &'a Team,
     pub entering: &'a BTreeMap<i64, f64>,
     pub opportunities: Option<&'a std::collections::BTreeSet<i64>>,
+    pub pinch_hitters: &'a [i64],
     pub pending: Option<PinchHit<'a>>,
 }
 
 impl<'a> PositionPlayers<'a> {
+    fn pinch_priority(&self, id: i64) -> usize {
+        self.pinch_hitters.iter().position(|&player| player == id).unwrap_or(usize::MAX)
+    }
+
     fn fatigue(&self, id: i64, game: &GameResult) -> f64 {
         position_player_fatigue(self.entering, game, id)
     }
@@ -333,7 +338,11 @@ impl<'a> PositionPlayers<'a> {
                     && (pos == Position::DH || p.can_play(pos))
                     && self.fatigue(p.info.id, game) < 0.35
             })
-            .max_by(|a, b| batting_score(a).total_cmp(&batting_score(b)))?;
+            .max_by(|a, b| {
+                self.pinch_priority(b.info.id)
+                    .cmp(&self.pinch_priority(a.info.id))
+                    .then_with(|| batting_score(a).total_cmp(&batting_score(b)))
+            })?;
         Some(PinchHit {
             hitter,
             defender: hitter,
@@ -374,8 +383,9 @@ impl<'a> PositionPlayers<'a> {
                 })
             })
             .max_by(|a, b| {
-                rank(a.hitter)
-                    .total_cmp(&rank(b.hitter))
+                self.pinch_priority(b.hitter.info.id)
+                    .cmp(&self.pinch_priority(a.hitter.info.id))
+                    .then_with(|| rank(a.hitter).total_cmp(&rank(b.hitter)))
                     .then_with(|| b.hitter.info.id.cmp(&a.hitter.info.id))
             });
         hitter
@@ -399,17 +409,22 @@ mod tests {
         let game = GameResult::new(1, test_date(), &lineup.players, &[]);
         let catcher = lineup.players.iter().find(|p| p.id == 2).unwrap();
         club.players.push(player(11, Position::C, None));
+        club.players.push(player(12, Position::C, None));
         let mut policy = PositionPlayers {
+            pinch_hitters: &[],
             team: &club,
             entering: &BTreeMap::new(),
             opportunities: None,
             pending: None,
         };
         assert!(policy.pinch_hit(&game, catcher).is_none());
-        let promoted = std::collections::BTreeSet::from([11]);
+        let promoted = std::collections::BTreeSet::from([11, 12]);
         policy.opportunities = Some(&promoted);
         let change = policy.pinch_hit(&game, catcher).unwrap();
         assert_eq!((change.hitter.info.id, change.defender.info.id), (11, 11));
+        policy.pinch_hitters = &[2, 12, 11];
+        let change = policy.pinch_hit(&game, catcher).unwrap();
+        assert_eq!((change.hitter.info.id, change.defender.info.id), (12, 12));
     }
 
     #[test]
@@ -437,6 +452,7 @@ mod tests {
             club.players.push(p);
         }
         let policy = PositionPlayers {
+            pinch_hitters: &[],
             team: &club,
             entering: &BTreeMap::new(),
             opportunities: None,

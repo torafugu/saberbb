@@ -2,7 +2,9 @@
 use crate::domain::strategy::manager_office::BattingOrder;
 use crate::domain::{
     shared::game::GameSchedule,
-    strategy::manager_office::{GamePlan, REST_DAYS, Rotation},
+    strategy::manager_office::{
+        GamePlan, PINCH_HITTERS, REST_DAYS, ROTATION_SIZE, Rotation, SPOT_STARTERS,
+    },
 };
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
@@ -11,29 +13,48 @@ pub(crate) fn load(conn: &Connection, team: u16) -> Result<Option<GamePlan>> {
     if !conn.table_exists(None, "manager_office")? {
         return Ok(None);
     }
+    let pinch_hitters =
+        if super::fielding_scoring::has_column(conn, "manager_office", "pinch_hitters")? {
+            "pinch_hitters"
+        } else {
+            "NULL"
+        };
     let row = conn
         .query_row(
-            "SELECT rotation,batting_order FROM manager_office WHERE team_id=?1",
+            &format!(
+                "SELECT rotation,batting_order,{pinch_hitters} FROM manager_office WHERE team_id=?1"
+            ),
             [team],
             |row| {
                 Ok((
                     row.get::<_, Option<String>>(0)?,
                     row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
                 ))
             },
         )
         .optional()?;
-    let Some((rotation, order)) = row else {
+    let Some((rotation, order, pinch_hitters)) = row else {
         return Ok(None);
     };
+    let mut rotation: Rotation = rotation
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or_default();
+    rotation.starters.truncate(ROTATION_SIZE);
+    rotation.reserves.truncate(SPOT_STARTERS);
+    let mut pinch_hitters: Vec<i64> = pinch_hitters
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or_default();
+    pinch_hitters.truncate(PINCH_HITTERS);
     Ok(Some(GamePlan {
         team,
-        rotation: rotation
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()?
-            .unwrap_or_default(),
+        rotation,
         order: order.as_deref().map(serde_json::from_str).transpose()?,
+        pinch_hitters,
         ..Default::default()
     }))
 }
@@ -110,7 +131,10 @@ pub(super) fn for_game(conn: &Connection, game: &GameSchedule) -> Result<Option<
 #[cfg(feature = "gui")]
 pub(crate) enum Change {
     Rotation(Rotation),
-    BattingOrder(Option<BattingOrder>),
+    Fielders {
+        order: Option<BattingOrder>,
+        pinch_hitters: Vec<i64>,
+    },
 }
 
 #[cfg(feature = "gui")]
@@ -120,10 +144,7 @@ pub(crate) fn save(
     players: &[crate::domain::shared::player::Player],
     change: &Change,
 ) -> Result<()> {
-    use crate::domain::{
-        shared::player::Position,
-        strategy::manager_office::{ROTATION_SIZE, SPOT_STARTERS},
-    };
+    use crate::domain::shared::player::Position;
     use anyhow::ensure;
     use std::collections::HashSet;
 
@@ -132,6 +153,7 @@ pub(crate) fn save(
         super::game_mode::read(&tx)? == Some(team),
         "Only the managed team can set its lineup"
     );
+    tx.execute_batch(include_str!("../../migrations/ddl/manager_office.sql"))?;
     let eligible = |id, position| -> Result<bool> {
         Ok(players
             .iter()
@@ -143,7 +165,7 @@ pub(crate) fn save(
             )?)
     };
     let mut selected = HashSet::new();
-    let (column, value) = match change {
+    match change {
         Change::Rotation(rotation) => {
             ensure!(
                 rotation.starters.len() <= ROTATION_SIZE
@@ -156,9 +178,16 @@ pub(crate) fn save(
                     "Select distinct pitchers from the managed team"
                 );
             }
-            ("rotation", Some(serde_json::to_string(rotation)?))
+            tx.execute(
+                "INSERT INTO manager_office(team_id,rotation) VALUES(?1,?2)
+                 ON CONFLICT(team_id) DO UPDATE SET rotation=excluded.rotation",
+                (team, serde_json::to_string(rotation)?),
+            )?;
         }
-        Change::BattingOrder(order) => {
+        Change::Fielders {
+            order,
+            pinch_hitters,
+        } => {
             if let Some(order) = order {
                 let mut positions = HashSet::new();
                 for slot in &order.0 {
@@ -176,20 +205,30 @@ pub(crate) fn save(
                     }
                 }
             }
-            (
-                "batting_order",
-                order.as_ref().map(serde_json::to_string).transpose()?,
-            )
+            ensure!(
+                pinch_hitters.len() <= PINCH_HITTERS,
+                "Too many pinch hitters"
+            );
+            selected.clear();
+            for &id in pinch_hitters {
+                ensure!(
+                    selected.insert(id) && eligible(id, Position::PH)?,
+                    "Select distinct pinch hitters from the managed team"
+                );
+            }
+            if !super::fielding_scoring::has_column(&tx, "manager_office", "pinch_hitters")? {
+                tx.execute(
+                    "ALTER TABLE manager_office ADD COLUMN pinch_hitters TEXT",
+                    [],
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO manager_office(team_id,batting_order,pinch_hitters) VALUES(?1,?2,?3)
+                 ON CONFLICT(team_id) DO UPDATE SET batting_order=excluded.batting_order,pinch_hitters=excluded.pinch_hitters",
+                (team, order.as_ref().map(serde_json::to_string).transpose()?, serde_json::to_string(pinch_hitters)?),
+            )?;
         }
-    };
-    tx.execute_batch(include_str!("../../migrations/ddl/manager_office.sql"))?;
-    tx.execute(
-        &format!(
-            "INSERT INTO manager_office(team_id,{column}) VALUES(?1,?2)
-        ON CONFLICT(team_id) DO UPDATE SET {column}=excluded.{column}"
-        ),
-        (team, value),
-    )?;
+    }
     tx.commit()?;
     Ok(())
 }
@@ -209,6 +248,7 @@ mod tests {
             "CREATE TABLE team(id,league_id); INSERT INTO team VALUES(1,1),(2,1);
              CREATE TABLE league(id); INSERT INTO league VALUES(1);
              CREATE TABLE user_game_mode(id,team_id); INSERT INTO user_game_mode VALUES(1,1);
+             CREATE TABLE manager_office(team_id INTEGER PRIMARY KEY,rotation TEXT,batting_order TEXT);
              CREATE TABLE player_info(id,team_id); INSERT INTO player_info VALUES(11,1),(12,1),(13,1),(14,1),(21,2);
              CREATE TABLE game(id,season,seq,actual_date,home_team_id,away_team_id);
              INSERT INTO game VALUES(1,2026,1,'2026-04-01',1,2),(2,2026,1,'2026-04-05',2,1),
@@ -227,6 +267,18 @@ mod tests {
             player(21, Position::P, None),
         ];
         assert!(load(&conn, 1)?.is_none());
+        let legacy = Rotation {
+            starters: vec![11, 12, 13, 14, 15, 16],
+            reserves: vec![17, 18, 19],
+        };
+        conn.execute(
+            "INSERT INTO manager_office(team_id,rotation) VALUES(1,?1)",
+            [serde_json::to_string(&legacy)?],
+        )?;
+        let loaded = load(&conn, 1)?.unwrap();
+        assert_eq!(loaded.rotation.starters, legacy.starters[..5]);
+        assert_eq!(loaded.rotation.reserves, legacy.reserves[..2]);
+        assert!(loaded.pinch_hitters.is_empty());
         let rotation = Rotation {
             starters: vec![11, 12],
             reserves: vec![13],
@@ -252,12 +304,50 @@ mod tests {
                 &mut conn,
                 1,
                 &roster,
-                &Change::BattingOrder(Some(order.clone()))
+                &Change::Fielders {
+                    order: Some(order.clone()),
+                    pinch_hitters: vec![14]
+                }
             )
             .is_ok()
         );
         order.0[1].player = Some(14);
-        assert!(save(&mut conn, 1, &roster, &Change::BattingOrder(Some(order))).is_err());
+        assert!(
+            save(
+                &mut conn,
+                1,
+                &roster,
+                &Change::Fielders {
+                    order: Some(order),
+                    pinch_hitters: vec![]
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            save(
+                &mut conn,
+                1,
+                &roster,
+                &Change::Fielders {
+                    order: None,
+                    pinch_hitters: vec![11]
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            save(
+                &mut conn,
+                1,
+                &roster,
+                &Change::Fielders {
+                    order: None,
+                    pinch_hitters: vec![14, 14]
+                }
+            )
+            .is_err()
+        );
 
         let mut game = game_schedule();
         game.id = 4;
@@ -265,6 +355,7 @@ mod tests {
         game.planned_date = "2026-04-05".parse().unwrap();
         let pregame = for_game(&conn, &game)?.unwrap();
         assert_eq!(pregame.rotation, rotation);
+        assert_eq!(pregame.pinch_hitters, [14]);
         assert_eq!(pregame.order.unwrap().0[0].player, Some(14));
         assert_eq!(pregame.last_primary, Some(11));
         assert_eq!(
@@ -273,7 +364,15 @@ mod tests {
         );
         assert_eq!(pregame.last_starts[&12], game.planned_date);
         assert_eq!(pregame.last_starts[&13], game.planned_date);
-        save(&mut conn, 1, &roster, &Change::BattingOrder(None))?;
+        save(
+            &mut conn,
+            1,
+            &roster,
+            &Change::Fielders {
+                order: None,
+                pinch_hitters: vec![],
+            },
+        )?;
         assert!(load(&conn, 1)?.unwrap().order.is_none());
         assert_eq!(load(&conn, 1)?.unwrap().rotation, rotation);
         conn.execute("DELETE FROM user_game_mode", [])?;

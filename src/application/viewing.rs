@@ -419,7 +419,7 @@ fn pitching_row(s: &PitchingStats, team: &str) -> Vec<String> {
     ]
 }
 
-fn format_innings(outs: u32) -> String {
+pub(crate) fn format_innings(outs: u32) -> String {
     match (outs / 3, outs % 3) {
         (full, 0) => full.to_string(),
         (full, partial) => format!("{full}.{partial}"),
