@@ -12,6 +12,7 @@ use crate::repositories::game_mode;
 use dioxus::prelude::*;
 use futures::StreamExt;
 
+const TEAM_VIEW: u8 = 5;
 const MANAGEMENT_VIEW: u8 = 6;
 const TACTICS_VIEW: u8 = 7;
 const LABORATORY_VIEW: u8 = 8;
@@ -116,9 +117,33 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
         selected_game.set(None);
         games_date.set(None);
     }));
-    let stats_view = match (view(), team(), team_tab()) {
-        (5, 1.., TeamTab::Batting) => 2,
-        (5, 1.., TeamTab::Pitching) => 3,
+    let team_view = view() == TEAM_VIEW;
+    let first_league = catalog.leagues.first().map_or(0, |entry| entry.id);
+    let filter_league = match (view(), league()) {
+        (TEAM_VIEW, 0) => catalog
+            .teams
+            .iter()
+            .find(|entry| entry.id == team())
+            .map_or(first_league, |entry| entry.league),
+        (1, 0) => first_league,
+        (_, selected) => selected,
+    };
+    let available_teams = catalog
+        .teams
+        .iter()
+        .filter(|entry| filter_league == 0 || entry.league == filter_league);
+    let filter_team = if team_view {
+        available_teams
+            .clone()
+            .find(|entry| entry.id == team())
+            .or_else(|| available_teams.clone().next())
+            .map_or(0, |entry| entry.id)
+    } else {
+        team()
+    };
+    let stats_view = match (view(), filter_team, team_tab()) {
+        (TEAM_VIEW, 1.., TeamTab::Batting) => 2,
+        (TEAM_VIEW, 1.., TeamTab::Pitching) => 3,
         (view, _, _) => view,
     };
     let season_filter = match stats_view {
@@ -132,11 +157,6 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
         .and_then(|(selected, _)| selected())
         .filter(|year| catalog.seasons.contains(year))
         .or_else(|| catalog.seasons.last().copied());
-    let filter_league = if view() == 1 && league() == 0 {
-        catalog.leagues.first().map_or(0, |entry| entry.id)
-    } else {
-        league()
-    };
     let position_filter = match stats_view {
         2 => Some((batting_position, "batting-position-filter")),
         4 => Some((fielding_position, "fielding-position-filter")),
@@ -167,7 +187,7 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
     };
     let qualified_only = qualification_filter.is_some_and(|(checked, _, _)| checked());
     let locale = super::locale::language();
-    let stats_team = if view() == 1 { 0 } else { team() };
+    let stats_team = if view() == 1 { 0 } else { filter_team };
     let controller = use_context::<super::management::Controller>();
     let busy = controller.state.read().busy;
     let headings = [
@@ -193,7 +213,7 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
         3,
         4,
         NOTICES_VIEW,
-        5,
+        TEAM_VIEW,
         TACTICS_VIEW,
         LABORATORY_VIEW,
         MANAGEMENT_VIEW,
@@ -211,9 +231,9 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
                     p { class: "empty", {tr("リーグなし")} }
                 } else {
                     Statistics {
-                        key: "stats-{stats_view}-{filter_league}-{stats_team}-{year}-{qualified_only}-{locale:?}-{position:?}",
+                        key: "stats-{stats_view}-{team_view}-{filter_league}-{stats_team}-{year}-{qualified_only}-{locale:?}-{position:?}",
                         kind: stats_view, catalog: catalog.clone(), league: filter_league, team: stats_team,
-                        season: year, qualified_only, refresh, position
+                        season: year, qualified_only, refresh, position, team_view
                     }
                 }
             } else {
@@ -268,15 +288,18 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
                     for year in &catalog.seasons { option {value:year.to_string(),selected:stats_season==Some(*year),"{year}"} }
                 } } }
                 label { {tr("リーグ")} select { id:format!("league-filter"), value:filter_league.to_string(),
-                    disabled: view()==1 && catalog.leagues.is_empty(),
+                    disabled: (view()==1 || team_view) && catalog.leagues.is_empty(),
                     onchange:move |e|{league.set(e.value().parse().unwrap_or(0));team.set(0);games_date.set(None);},
-                    if view()!=1 { option {value:"0",selected:filter_league==0,{tr("全リーグ")}} }
+                    if view()!=1 && !team_view { option {value:"0",selected:filter_league==0,{tr("全リーグ")}} }
                     else if catalog.leagues.is_empty() { option {value:"0",{tr("リーグなし")}} }
                     for l in &catalog.leagues { option {value:l.id.to_string(),selected:filter_league==l.id,"{l.name}"} }
                 } }
-                if view()!=1 { label { {tr("チーム")} select { id:format!("team-filter"), value:team().to_string(), onchange:move |e|{team.set(e.value().parse().unwrap_or(0));games_date.set(None);},
-                    option {value:"0",{tr("全チーム")}}
-                    for t in catalog.teams.iter().filter(|t|league()==0 || t.league==league()) { option {value:t.id.to_string(),"{t.name}"} }
+                if view()!=1 { label { {tr("チーム")} select { id:format!("team-filter"), value:filter_team.to_string(),
+                    disabled: team_view && filter_team==0,
+                    onchange:move |e|{team.set(e.value().parse().unwrap_or(0));games_date.set(None);},
+                    if !team_view { option {value:"0",selected:filter_team==0,{tr("全チーム")}} }
+                    else if filter_team==0 { option {value:"0",{tr("チームなし")}} }
+                    for t in available_teams { option {value:t.id.to_string(),selected:filter_team==t.id,"{t.name}"} }
                 } }
                 }
                 if let Some((mut selected, id)) = position_filter {
@@ -318,7 +341,7 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
                     key:"notices-{refresh}", leagues:catalog.leagues.clone(), teams:catalog.teams.clone(),
                     processed_seasons:catalog.seasons.clone()
                 } },
-                5 => rsx! { Teams { key: "team-{team()}", team: team(), refresh, tab: team_tab, {statistics} } },
+                TEAM_VIEW => rsx! { Teams { key: "team-{filter_team}", team: filter_team, refresh, tab: team_tab, {statistics} } },
                 GAME_PROGRESS_VIEW => rsx! {
                     if let Some(id) = (mode.team)() {
                         super::game::LiveGame { team:id, active:live_active, dirty:live_dirty }
@@ -344,10 +367,12 @@ fn Statistics(
     qualified_only: bool,
     refresh: u32,
     position: Option<FieldingPosition>,
+    team_view: bool,
 ) -> Element {
+    let layout = (kind, team_view);
     let data = use_resource(use_reactive(
         (
-            &kind,
+            &layout,
             &league,
             &team,
             &season,
@@ -356,10 +381,11 @@ fn Statistics(
             &catalog,
             &position,
         ),
-        |(kind, league, team, season, qualified_only, _refresh, catalog, position)| async move {
-            blocking(move || match kind {
-                1 => viewing::season_standings(season, league, &catalog),
-                4 => viewing::fielding_statistics(season, league, team, position, qualified_only),
+        |((kind, team_view), league, team, season, qualified_only, _refresh, catalog, position)| async move {
+            blocking(move || match (kind, team_view) {
+                (1, _) => viewing::season_standings(season, league, &catalog),
+                (4, _) => viewing::fielding_statistics(season, league, team, position, qualified_only),
+                (_, true) => viewing::team_statistics(kind, team, &catalog, qualified_only, season, position),
                 _ => viewing::statistics_with_filter(
                     kind,
                     league,
@@ -381,8 +407,13 @@ fn Statistics(
                 data: table.clone(),
                 searchable: kind!=1,
                 paginated: kind!=1,
-                show_rank: matches!(kind, 2 | 3),
-                initial_sort: match kind {1=>None,2=>Some((5,true)),_=>Some((3,true))},
+                show_rank: !team_view && matches!(kind, 2 | 3),
+                initial_sort: match (kind, team_view) {
+                    (1, _) => None,
+                    (2, _) => Some((5, true)),
+                    (3, true) => Some((2, true)),
+                    _ => Some((3, true)),
+                },
                 empty_message: (qualified_only && table.rows.is_empty()).then_some("規定に達した選手はいません。"),
             }
         },

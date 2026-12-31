@@ -15,20 +15,26 @@ impl Harness {
         }
     }
     async fn settle(&mut self) {
-        let edits=self.dom.render_immediate_to_vec();self.apply(edits);
-        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(600);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        let mut idle = false;
         loop {
-            assert!(std::time::Instant::now()<deadline,"GUI did not settle within 600 seconds");
-            if tokio::time::timeout(std::time::Duration::from_millis(100),self.dom.wait_for_work()).await.is_err(){
-                let html = self.html();
-                if html.contains("class=\"loading\"")
-                    || html.contains("id=\"live-waiting\"")
-                    || html.contains("class=\"job-banner\"")
-                    || html.contains("id=\"mode-saving\"")
-                    || html.contains("id=\"lab-running\"")
-                { continue; } else { break; }
+            assert!(std::time::Instant::now() < deadline, "GUI did not settle within 600 seconds");
+            // Dioxus 0.7.10 can spin in wait_for_work when a cancelled task
+            // leaves an empty scope queue. Rendering a dirty scope clears it.
+            self.dom.mark_dirty(ScopeId::ROOT);
+            let edits = self.dom.render_immediate_to_vec();
+            self.apply(edits);
+            let html = self.html();
+            let busy = html.contains("class=\"loading\"")
+                || html.contains("id=\"live-waiting\"")
+                || html.contains("class=\"job-banner\"")
+                || html.contains("id=\"mode-saving\"")
+                || html.contains("id=\"lab-running\"");
+            if !busy && idle {
+                break;
             }
-            let edits=self.dom.render_immediate_to_vec();self.apply(edits);
+            idle = !busy;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     }
     fn event(&self,id:&str,name:&str,data:EventData)->anyhow::Result<()> {
@@ -472,13 +478,36 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     h.click("nav-3").await?;
     anyhow::ensure!(h.html().contains("id=\"team-filter\"") && h.html().contains("id=\"table-search\""),"other statistics must retain their controls");
     h.input("league-filter", "change", "0").await?;
-    h.input("team-filter", "change", &team.to_string()).await?;
+    h.input("team-filter", "change", "0").await?;
     h.click("nav-5").await?;
     anyhow::ensure!(!h.html().contains("同じローカルDBから表示") && !h.html().contains("Using the same local database"),"teams screen must omit the local-database note");
-    anyhow::ensure!(h.html().contains("schedule-season"), "team screen must open on the schedule");
+    let default_team = h.html();
+    let team_league = catalog.teams[0].league;
+    anyhow::ensure!(
+        default_team.contains("schedule-season")
+            && !default_team.contains("全リーグ")
+            && !default_team.contains("全チーム")
+            && default_team.contains(&format!("value=\"{team}\" selected=true")),
+        "the team screen must open on a selected team's schedule",
+    );
+    if let Some(club) = catalog.teams.iter().find(|club| club.league != team_league) {
+        h.input("league-filter", "change", &club.league.to_string()).await?;
+        let html = h.html();
+        let options = html.split_once("id=\"team-filter\"")
+            .and_then(|(_, tail)| tail.split_once("</select>"))
+            .map_or("", |(options, _)| options);
+        anyhow::ensure!(
+            options.contains(&format!("value=\"{}\" selected=true", club.id))
+                && !options.contains(&format!("value=\"{team}\"")),
+            "a league change must select its first team and omit teams from other leagues",
+        );
+        h.input("league-filter", "change", &team_league.to_string()).await?;
+    }
+    h.input("team-filter", "change", &team.to_string()).await?;
     h.click("team-tab-head-to-head").await?;
     let blank = h.html();
     anyhow::ensure!(!blank.contains("schedule-season") && !blank.contains("<table") && !blank.contains("table-search"), "head-to-head tab must be blank");
+    let roster = viewing::players(team)?;
     for (tab, kind) in [("team-tab-batting", 2), ("team-tab-pitching", 3)] {
         h.click(tab).await?;
         let expected = viewing::statistics_with_filter(kind, 0, team, &catalog, false, stats_season, None)?;
@@ -487,14 +516,35 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
             html.contains("table-search") && html.contains(&format!("<span>{} 件</span>", expected.rows.len())),
             "{tab} did not show the selected team's statistics",
         );
-        let (_, table) = html.split_once("<table ").ok_or_else(|| anyhow::anyhow!("missing {tab} table"))?;
-        let (table, _) = table.split_once("</table>").unwrap();
-        h.click(&format!("nav-{kind}")).await?;
-        anyhow::ensure!(h.html().contains(table), "{tab} must match the top-level table for the same team");
-        h.click("nav-5").await?;
+        let (_, header) = html.split_once("<thead>").ok_or_else(|| anyhow::anyhow!("missing {tab} table"))?;
+        let (header, _) = header.split_once("</thead>").unwrap();
+        anyhow::ensure!(
+            !header.contains(">順位</th>") && !header.contains(">チーム</button>"),
+            "{tab} must omit rank and team columns",
+        );
+        if kind == 2 {
+            anyhow::ensure!(header.contains("id=\"sort-0\">守備位置</button>"));
+            for player in &roster {
+                let name = player.info.full_name();
+                if expected.rows.iter().any(|row| row[0] == name) {
+                    let position = player.defense_skills.position;
+                    anyhow::ensure!(
+                        html.contains(&format!("<td title=\"{position}\">{position}</td><td title=\"{name}\">")),
+                        "team batting must show {name}'s fielding position",
+                    );
+                    break;
+                }
+            }
+        } else {
+            anyhow::ensure!(header.contains("id=\"sort-0\">選手名</button>"));
+        }
     }
     h.click("team-tab-roster").await?;
-    let roster = viewing::players(team)?;
+    let roster_html = h.html();
+    anyhow::ensure!(
+        !roster_html.contains(">登録</th>") && !roster_html.contains(">守備位置</th>"),
+        "the team roster must omit registration and position columns",
+    );
     let active = viewing::registration(team, &roster)?.active;
     for (tab, positions) in [
         ("pitchers", &[Position::P][..]),
@@ -1211,7 +1261,12 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
         anyhow::ensure!(disabled(&h.html(), out) && !disabled(&h.html(), incoming));
         let farm = h.html();
         let row = farm.split_once(&format!("id=\"roster-move-{out}\"")).unwrap().1.split("</tr>").next().unwrap();
-        anyhow::ensure!(row.contains("</button></td><td><small") && row.contains(&(board.date + chrono::Days::new(10)).to_string()));
+        anyhow::ensure!(
+            row.contains("<small class=\"muted\">再登録可能日")
+                && row.contains(&(board.date + chrono::Days::new(10)).to_string())
+                && !row.contains("</td><td>"),
+            "the move button and eligibility date must share the notes column",
+        );
         h.click(&format!("roster-move-{incoming}")).await?;
         anyhow::ensure!(!h.html().contains(&format!("id=\"roster-{incoming}\"")));
         h.click("tier-tab-first").await?;

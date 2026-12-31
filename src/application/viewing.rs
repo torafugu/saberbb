@@ -158,6 +158,51 @@ pub(crate) fn statistics_with_filter(
     season: u16,
     batting_position: Option<FieldingPosition>,
 ) -> Result<TableData> {
+    statistics_for_scope(
+        kind,
+        StatisticsScope::League { league, team },
+        catalog,
+        qualified_only,
+        season,
+        batting_position,
+    )
+}
+
+pub(crate) fn team_statistics(
+    kind: u8,
+    team: u16,
+    catalog: &Catalog,
+    qualified_only: bool,
+    season: u16,
+    batting_position: Option<FieldingPosition>,
+) -> Result<TableData> {
+    statistics_for_scope(
+        kind,
+        StatisticsScope::TeamPage(team),
+        catalog,
+        qualified_only,
+        season,
+        batting_position,
+    )
+}
+
+enum StatisticsScope {
+    League { league: u16, team: u16 },
+    TeamPage(u16),
+}
+
+fn statistics_for_scope(
+    kind: u8,
+    scope: StatisticsScope,
+    catalog: &Catalog,
+    qualified_only: bool,
+    season: u16,
+    batting_position: Option<FieldingPosition>,
+) -> Result<TableData> {
+    let (league, team, team_view) = match scope {
+        StatisticsScope::League { league, team } => (league, team, false),
+        StatisticsScope::TeamPage(team) => (0, team, true),
+    };
     let repo = &app_context().statistics_repository;
     let team_filter = (team != 0).then_some(team);
     let roster_entry = |id: i64| {
@@ -193,10 +238,21 @@ pub(crate) fn statistics_with_filter(
                             position.is_some_and(Position::is_outfielder)
                         }
                     });
-                    matches.then(|| batting_row(&s, team))
+                    matches.then(|| {
+                        let mut row = batting_row(&s, team);
+                        if team_view {
+                            row[1] = position.map_or_else(|| "—".to_owned(), |p| p.to_string());
+                            row.swap(0, 1);
+                        }
+                        row
+                    })
                 })
                 .collect();
-            Ok(TableData::new("打撃成績", BATTING_COLUMNS, rows))
+            let mut columns = BATTING_COLUMNS.to_vec();
+            if team_view {
+                columns[..2].copy_from_slice(&["守備位置", "選手名"]);
+            }
+            Ok(TableData::new("打撃成績", &columns, rows))
         }
         _ => {
             let stats = if qualified_only {
@@ -208,10 +264,22 @@ pub(crate) fn statistics_with_filter(
             } else {
                 repo.load_pitching_stats()?
             };
-            let rows = stats.into_iter()
-                .filter_map(|s| roster_entry(s.batter.info.id).map(|(team, _)| pitching_row(&s, team)))
+            let rows = stats
+                .into_iter()
+                .filter_map(|s| {
+                    let (team, _) = roster_entry(s.batter.info.id)?;
+                    let mut row = pitching_row(&s, team);
+                    if team_view {
+                        row.remove(1);
+                    }
+                    Some(row)
+                })
                 .collect();
-            Ok(TableData::new("投手成績", PITCHING_COLUMNS, rows))
+            let mut columns = PITCHING_COLUMNS.to_vec();
+            if team_view {
+                columns.remove(1);
+            }
+            Ok(TableData::new("投手成績", &columns, rows))
         }
     }
 }
