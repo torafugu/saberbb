@@ -657,6 +657,38 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     h.language("ja-JP","nav-2").await?;
     anyhow::ensure!(h.html().contains(&ja),"switching back must restore family-first names");
     anyhow::ensure!(crate::config::load_app_config()?.language=="ja-JP","Japanese preference was not persisted");
+    if let Some(team) = crate::repositories::game_mode::load()? {
+        use super::teams::RosterTab;
+        use crate::application::management::manager_office;
+        let office = manager_office::load(team, true)?;
+        let records = office.records.unwrap();
+        h.click("nav-7").await?;
+        h.click("office-registration").await?;
+        for (group, id, _) in RosterTab::PLAYERS {
+            h.click(&format!("office-position-{id}")).await?;
+            for first in [true, false] {
+                h.click(if first { "office-first" } else { "office-farm" }).await?;
+                let html = h.html();
+                anyhow::ensure!(html.contains(&format!("今季の一軍成績 ({})", records.season)));
+                anyhow::ensure!(html.contains("<th>二軍成績</th>") != first);
+                for p in &office.players {
+                    let id = p.info.id;
+                    let row = html.split_once(&format!("id=\"office-player-{id}\""))
+                        .and_then(|(_, tail)| tail.split_once("</tr>")).map(|(row, _)| row);
+                    if let Some(row) = row {
+                        anyhow::ensure!(group.includes(p.defense_skills.position) && office.board.active.contains(&id) == first);
+                        if p.defense_skills.position == Position::P {
+                            if records.pitching.contains_key(&id) { anyhow::ensure!(row.contains("防御率")); }
+                        } else if records.batting.contains_key(&id) {
+                            anyhow::ensure!(row.contains("打率"));
+                        }
+                        if !first && records.farm.contains_key(&id) { anyhow::ensure!(row.contains("二軍推計（28日）")); }
+                    }
+                }
+            }
+        }
+        h.save(output, "office-registration-stats")?;
+    }
     std::fs::write(output.join("index.html"),std::fs::read(output.join("games.html"))?)?;
     println!("GUI event checks passed: game selection, next/previous pitch, box scores, standings, batting, pitching, fielding, search, team filter, roster, player details, monthly schedule.");
     Ok(())
@@ -850,10 +882,15 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     ]
     .map(|id| pitching.find(&format!("id=\"{id}\"")));
     anyhow::ensure!(
-        matches!(tab_positions, [Some(pitching), Some(defense), Some(running), None]
-            if pitching < defense && defense < running),
+        matches!(tab_positions, [Some(pitching), Some(defense), Some(running), Some(usage)]
+            if pitching < defense && defense < running && running < usage),
         "Defense must appear between Pitching and Baserunning"
     );
+    h.click("tactics-player-usage").await?;
+    let usage = h.html();
+    h.save(output, "tactics-player-usage-english")?;
+    anyhow::ensure!(usage.contains("Use pitching roles for all teams") && usage.contains("Batter and fielder usage criteria")
+        && !usage.contains("id=\"bullpen-policy\"") && !usage.contains("Managed team's active pitchers"));
     h.click("tactics-defense").await?;
     let defense = h.html();
     anyhow::ensure!(
@@ -1177,6 +1214,14 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
 
 /// Mutating check for an isolated database with rosters and a fresh schedule.
 pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
+    snapshot_live_inner(output, false).await
+}
+
+pub async fn snapshot_office(output: &Path) -> anyhow::Result<()> {
+    snapshot_live_inner(output, true).await
+}
+
+async fn snapshot_live_inner(output: &Path, office_only: bool) -> anyhow::Result<()> {
     use crate::application::management::live::{self, Command, Mode, Finish};
     use crate::repositories::{db::DbClient, game_mode};
     use std::time::Duration;
@@ -1199,15 +1244,19 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
     let edits = h.dom.rebuild_to_vec();
     h.apply(edits);
     h.settle().await;
-    h.click("nav-5").await?;
-    h.input("team-filter", "change", &team.to_string()).await?;
-    h.click("team-tab-roster").await?;
-    anyhow::ensure!(!h.html().contains("id=\"roster-move-") && h.html().contains("id=\"tier-tab-farm\""));
+    if !office_only {
+        h.click("nav-5").await?;
+        h.input("team-filter", "change", &team.to_string()).await?;
+        h.click("team-tab-roster").await?;
+        anyhow::ensure!(!h.html().contains("id=\"roster-move-") && h.html().contains("id=\"tier-tab-farm\""));
+    }
     h.click("nav-7").await?;
     let office = h.html();
     anyhow::ensure!(office.contains("<h1>監督室</h1>") && !office.contains("tactics-batting")
-        && office.contains("打者・野手の起用基準") && office.contains("監督の先発起用方針"));
-    h.save(output, "office-usage")?;
+        && office.contains("投手起用") && office.contains("野手起用")
+        && office.contains("担当チームの継投方針") && office.contains("担当チームの一軍投手")
+        && !office.contains("打者・野手の起用基準"));
+    h.save(output, "office-pitching")?;
     h.click("office-registration").await?;
     let players = viewing::players(team)?;
     let board = viewing::registration(team, &players)?;
@@ -1221,6 +1270,12 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
         let first = h.html();
         anyhow::ensure!(first.contains(&format!("id=\"roster-move-{out}\"")) && !first.contains(&format!("id=\"office-player-{incoming}\"")));
         h.click("office-farm").await?;
+        anyhow::ensure!(disabled(&h.html(), incoming));
+        h.click("office-position-catchers").await?;
+        let catchers = h.html();
+        anyhow::ensure!(catchers.contains("二軍成績") && catchers.contains("今季の一軍成績")
+            && !catchers.contains(&format!("id=\"office-player-{incoming}\"")));
+        h.click("office-position-pitchers").await?;
         anyhow::ensure!(disabled(&h.html(), incoming));
         h.click("office-first").await?;
         h.click(&format!("roster-move-{out}")).await?;
@@ -1245,15 +1300,33 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
     let starter = players.iter().rev().find(|p| registered.contains(&p.info.id) && p.can_play(Position::P)).unwrap();
     let reserve = players.iter().find(|p| p.info.id != starter.info.id && registered.contains(&p.info.id) && p.can_play(Position::P)).unwrap();
     h.click("office-rotation").await?;
+    anyhow::ensure!(h.html().matches("id=\"office-pitcher-").count() == 7);
+    h.click("office-auto-rotation").await?;
+    h.click("office-save-rotation").await?;
+    let conn = db.get_conn()?;
+    let auto = crate::repositories::manager_office::load(&conn, team)?.unwrap().rotation;
+    drop(conn);
+    anyhow::ensure!(!auto.starters.is_empty() && auto.starters.len() <= 5 && auto.reserves.len() <= 2);
+    h.click("office-reset-rotation").await?;
     h.input("office-pitcher-0", "change", &starter.info.id.to_string()).await?;
-    h.input("office-pitcher-6", "change", &reserve.info.id.to_string()).await?;
+    h.input("office-pitcher-5", "change", &reserve.info.id.to_string()).await?;
     h.click("office-save-rotation").await?;
     anyhow::ensure!(h.html().contains("設定を保存しました"));
     h.save(output, "office-rotation")?;
     h.click("office-batting-order").await?;
+    h.click("office-auto-order").await?;
+    h.click("office-save-order").await?;
+    let conn = db.get_conn()?;
+    let auto = crate::repositories::manager_office::load(&conn, team)?.unwrap().order.unwrap();
+    drop(conn);
+    anyhow::ensure!(auto.0.iter().all(|slot| slot.player.is_some()));
+    h.click("office-reset-order").await?;
     let catcher = players.iter().find(|p| registered.contains(&p.info.id) && p.can_play(Position::C)).unwrap();
+    let pinch = players.iter().rev().find(|p| p.info.id != catcher.info.id && registered.contains(&p.info.id) && p.can_play(Position::PH)).unwrap();
     h.input("office-hitter-0", "change", &catcher.info.id.to_string()).await?;
     h.click("office-batting-down-0").await?;
+    anyhow::ensure!(h.html().matches("id=\"office-pinch-").count() == 3);
+    h.input("office-pinch-0", "change", &pinch.info.id.to_string()).await?;
     h.click("office-save-order").await?;
     anyhow::ensure!(h.html().contains("設定を保存しました"));
     h.save(output, "office-batting-order")?;
@@ -1262,11 +1335,28 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
     drop(conn);
     anyhow::ensure!(plan.rotation.starters == [starter.info.id] && plan.rotation.reserves == [reserve.info.id]);
     anyhow::ensure!(plan.order.unwrap().0[1].player == Some(catcher.info.id));
+    anyhow::ensure!(plan.pinch_hitters == [pinch.info.id]);
+    let verify_opening = |html: &str| -> anyhow::Result<()> {
+        anyhow::ensure!(html.contains("data-count=\"1\"") && !html.contains("id=\"replay-next\""), "no first pitch");
+        let lineup = html.split_once("class=\"replay-lineup lineup-home\"")
+            .and_then(|(_, table)| table.split_once("</table>")).map(|(table, _)| table)
+            .ok_or_else(|| anyhow::anyhow!("the managed team's opening lineup did not render"))?;
+        for (player, slot, position) in [(starter, "—", Position::P), (catcher, "2", Position::C)] {
+            anyhow::ensure!(lineup.contains(&format!("<td>{slot}</td><td>{position}</td><td><button id=\"live-player-{team}-{}\"", player.info.id)),
+                "automatic play did not use the office selection for {position}");
+        }
+        Ok(())
+    };
     h.click("nav-9").await?;
     h.save(output,"live-schedule")?;
     anyhow::ensure!(h.html().contains("id=\"live-pause\"") && !h.html().contains("id=\"live-step\""));
     let preview = live::preview(team)?.unwrap();
     anyhow::ensure!(preview.recommended.contains(&starter.info.id) && preview.recommended.contains(&catcher.info.id));
+    if office_only {
+        anyhow::ensure!(preview.recommended.contains(&pinch.info.id), "the nominated pinch hitter must be in the recommended bench");
+        println!("Manager office GUI checks passed: auto-fill, saved plans, promotion and demotion, and the recommended bench.");
+        return Ok(());
+    }
     let schedule = h.html();
     anyhow::ensure!(schedule.matches("id=\"bench-player-").count() == registered.len());
     for id in &registered {
@@ -1371,15 +1461,7 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
     h.click("live-next").await?;
     h.click("live-play").await?;
     h.save(output,"live-first")?;
-    let first_pitch = h.html();
-    anyhow::ensure!(first_pitch.contains("data-count=\"1\"") && !first_pitch.contains("id=\"replay-next\""), "no first pitch");
-    let lineup = first_pitch.split_once("class=\"replay-lineup lineup-home\"")
-        .and_then(|(_, table)| table.split_once("</table>")).map(|(table, _)| table)
-        .ok_or_else(|| anyhow::anyhow!("the managed team's opening lineup did not render"))?;
-    for (player, slot, position) in [(starter, "—", Position::P), (catcher, "2", Position::C)] {
-        anyhow::ensure!(lineup.contains(&format!("<td>{slot}</td><td>{position}</td><td><button id=\"live-player-{team}-{}\"", player.info.id)),
-            "automatic play did not use the office selection for {position}");
-    }
+    verify_opening(&h.html())?;
     tokio::time::sleep(Duration::from_millis(3100)).await;
     h.settle().await;
     h.click("live-pause").await?;

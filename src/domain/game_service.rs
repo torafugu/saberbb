@@ -810,6 +810,7 @@ fn simulate_staffed_game(
                         team,
                         entering: history.fatigue,
                         opportunities: history.opportunities,
+                        pinch_hitters: office_history.map_or(&[], |office| bench::pinch_hitters(team, office)),
                         pending: None,
                     })
                 }),
@@ -1801,6 +1802,7 @@ mod tests {
             team: &schedule.away_team,
             entering: &loads,
             opportunities: None,
+            pinch_hitters: &[],
             pending: None,
         };
         state

@@ -70,7 +70,7 @@ pub(super) fn Teams(team: u16, refresh: u32, mut tab: Signal<TeamTab>, children:
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum RosterTab {
+pub(super) enum RosterTab {
     Pitchers,
     Catchers,
     Infielders,
@@ -79,7 +79,14 @@ enum RosterTab {
 }
 
 impl RosterTab {
-    fn includes(self, position: Position) -> bool {
+    pub(super) const PLAYERS: [(Self, &'static str, &'static str); 4] = [
+        (Self::Pitchers, "pitchers", "投手"),
+        (Self::Catchers, "catchers", "捕手"),
+        (Self::Infielders, "infielders", "内野手"),
+        (Self::Outfielders, "outfielders", "外野手"),
+    ];
+
+    pub(super) fn includes(self, position: Position) -> bool {
         use Position::*;
         match self {
             Self::Pitchers => position == P,
@@ -142,7 +149,7 @@ fn profile_cells(info: &PlayerInfo, date: NaiveDate) -> Element {
     }
 }
 
-fn farm_summary(line: crate::domain::registration::farm::Line) -> String {
+pub(super) fn farm_summary(line: crate::domain::registration::farm::Line) -> String {
     if line.innings > 0 {
         bilingual(
             format!("二軍推計（28日）{}回 失点率 {:.2}", line.innings, line.ra9()),
@@ -228,13 +235,7 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
     let mut selected = use_signal(|| None::<i64>);
     let mut tab = use_signal(|| RosterTab::Pitchers);
     let mut first_team = use_signal(|| true);
-    let tabs = [
-        (RosterTab::Pitchers, "pitchers", "投手"),
-        (RosterTab::Catchers, "catchers", "捕手"),
-        (RosterTab::Infielders, "infielders", "内野手"),
-        (RosterTab::Outfielders, "outfielders", "外野手"),
-        (RosterTab::Staff, "staff", "監督・コーチ"),
-    ];
+    let tabs = RosterTab::PLAYERS.into_iter().chain([(RosterTab::Staff, "staff", "監督・コーチ")]);
     let mode = use_context::<super::app::GameMode>();
     let observer = (mode.team)();
     let managed = observer == Some(team);

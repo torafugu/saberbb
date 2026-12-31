@@ -13,7 +13,7 @@ use crate::domain::strategy::{
 use dioxus::prelude::*;
 
 #[component]
-pub(in crate::adapters::gui) fn PlayerUsage() -> Element {
+pub(super) fn PlayerUsage() -> Element {
     let enabled = use_signal(|| false);
     let standard_pitches = PitcherFatigue::reference_pitches(0.0);
     let relief_percent = RELIEF_FATIGUE_THRESHOLD * 100.0;

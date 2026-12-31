@@ -78,6 +78,11 @@ pub(super) fn batting_order<'a>(team: &Team, history: &'a ReplayPregame) -> Opti
     history.manager_office.as_ref().filter(|plan| plan.team == team.id)?.order.as_ref()
 }
 
+pub(super) fn pinch_hitters<'a>(team: &Team, history: &'a ReplayPregame) -> &'a [i64] {
+    history.manager_office.as_ref().filter(|plan| plan.team == team.id)
+        .map_or(&[], |plan| plan.pinch_hitters.as_slice())
+}
+
 #[cfg(test)]
 pub(crate) fn automatic(team: &Team, history: &ReplayPregame, speed: f64) -> BTreeSet<i64> {
     select(team, history, speed, None)
@@ -183,6 +188,11 @@ pub(crate) fn select(
         arms[..=index].rotate_right(1);
     }
     ids.extend(arms.iter().take(arm_count).map(|a| a.0));
+    for &id in pinch_hitters(team, history) {
+        if ids.len() < LIMIT && bats.iter().any(|b| b.0 == id) {
+            ids.insert(id);
+        }
+    }
     for (id, _, _) in bats {
         if ids.len() == LIMIT {
             break;

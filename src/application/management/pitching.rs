@@ -6,18 +6,21 @@ use anyhow::Result;
 pub(crate) struct Assignments {
     pub enabled: bool,
     pub policy: Policy,
-    pub team: Option<u16>,
     pub pitchers: Vec<(i64, String, Option<PitcherRole>)>,
 }
 
-pub(crate) fn load() -> Result<Assignments> {
+pub(crate) fn enabled() -> Result<bool> {
+    Ok(super::load_balance_settings()?.pitcher_roles)
+}
+
+pub(crate) fn load(team: u16) -> Result<Assignments> {
+    anyhow::ensure!(game_mode::load()? == Some(team), "The managed team changed");
     let mut data = Assignments {
         policy: Policy::default(),
-        enabled: super::load_balance_settings()?.pitcher_roles,
-        team: game_mode::load()?,
+        enabled: enabled()?,
         pitchers: Vec::new(),
     };
-    if let Some(team) = data.team {
+    if data.enabled {
         let players = crate::application::viewing::players(team)?;
         let conn = SqlDb::new()?.get_conn()?;
         let manager = conn.query_row(

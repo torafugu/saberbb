@@ -131,6 +131,11 @@ impl<'a> PitchingStaff<'a> {
         }
     }
 
+    #[cfg(feature = "gui")]
+    pub(crate) fn ranked_starters(&self) -> impl Iterator<Item = i64> + '_ {
+        self.candidates.iter().map(|candidate| candidate.player.info.id)
+    }
+
     pub(crate) fn plan(
         &self,
         team: &Team,
