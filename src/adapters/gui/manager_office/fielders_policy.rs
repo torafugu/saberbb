@@ -79,7 +79,7 @@ pub(super) fn parameters(current: &Draft, disabled: bool, edit: Callback<Change>
             h2 { {bilingual("野手の起用方針".into(), "Position-player policy".into())} }
             label {
                 {bilingual("既定の方針".into(), "Policy preset".into())}
-                select { id: "fielder-policy-preset", disabled, value: preset_value,
+                select { id: format!("fielder-policy-preset"), disabled, value: preset_value,
                     onchange: move |event| {
                         if let Some(preset) = event.value().parse::<usize>().ok()
                             .and_then(|index| ManagerLineupStrategy::ALL.get(index)).copied() {
