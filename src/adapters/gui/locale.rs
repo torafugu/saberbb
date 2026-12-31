@@ -481,6 +481,7 @@ pub(super) fn pitcher_role(role: crate::domain::strategy::pitching_usage::Pitche
         Setup => ("セットアッパー", "Setup"),
         Closer => ("抑え", "Closer"),
         MopUp => ("敗戦処理", "Mop-up"),
+        LongMopUp => ("ロングリリーフ・敗戦処理", "Long relief and mop-up"),
     };
     bilingual(ja.into(), en.into())
 }

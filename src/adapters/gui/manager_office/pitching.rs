@@ -2,11 +2,10 @@ use super::{Change, blocking, manager_office, selection_value, tr};
 use crate::adapters::gui::locale::bilingual;
 use crate::domain::strategy::{
     bullpen::{Policy, Settings},
-    manager_office::{ROTATION_SIZE, Rotation, SETUP_SLOTS},
-    pitching_usage::PitcherRole,
+    manager_office::{MIN_OTHER_SLOTS, OtherPitcher, ROTATION_SIZE, Rotation, SETUP_SLOTS},
 };
 use dioxus::prelude::*;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 const SETUP_END: usize = ROTATION_SIZE + SETUP_SLOTS;
 const SLOTS: usize = SETUP_END + 1;
@@ -15,7 +14,7 @@ type Edit = Callback<Box<dyn FnOnce(&mut Draft)>>;
 #[derive(Clone)]
 pub(super) struct Draft {
     slots: [Option<i64>; SLOTS],
-    others: BTreeMap<i64, PitcherRole>,
+    others: Vec<Option<OtherPitcher>>,
     settings: Settings,
     invalid: HashSet<String>,
 }
@@ -65,16 +64,25 @@ pub(super) fn Editor(
     let filled = used.len() == SLOTS;
     let valid_policy = current.invalid.is_empty() && current.settings.params.valid();
     let slots = current.slots;
+    let other_slots = MIN_OTHER_SLOTS
+        .max(roster.len().saturating_sub(SLOTS))
+        .max(current.others.len());
+    current.others.resize(other_slots, None);
+    for slot in &mut current.others {
+        *slot = slot.filter(|pitcher| {
+            roster.iter().any(|(id, _)| *id == pitcher.id) && used.insert(pitcher.id)
+        });
+    }
     let edit = use_callback(move |change: Box<dyn FnOnce(&mut Draft)>| {
         let mut next = draft.peek().clone().unwrap_or_else(|| initial.clone());
         change(&mut next);
         draft.set(Some(next));
         on_edit.call(());
     });
-    let roster_for_save = roster.clone();
+    let others = current.others.clone();
     rsx! {
         section { class:"panel",
-            p { {bilingual("先発6人、セットアッパー2人、抑え1人を指定してください。先発が登板できないときは次のローテーション投手を確認します。".into(), "Select six starters, two setup pitchers, and one closer. If the next starter is unavailable, the rotation advances.".into())} }
+            p { {bilingual("先発6人、セットアッパー2人、抑え1人を指定してください。先発予定の投手が登板できないときは、登板可能なロングリリーフを上の枠から優先します。".into(), "Select six starters, two setup pitchers, and one closer. If the scheduled starter is unavailable, eligible long relievers are considered in slot order.".into())} }
             div { class:"manager-office-rotation",
                 for (title, range) in [("先発ローテーション", 0..ROTATION_SIZE), ("セットアッパー", ROTATION_SIZE..SETUP_END), ("抑え", SETUP_END..SLOTS)] {
                     fieldset {
@@ -85,10 +93,17 @@ pub(super) fn Editor(
                                 select { id:"office-pitcher-{index}", disabled, value:selection_value(slots[index]),
                                     onchange:move |event| {
                                         let value = event.value().parse().ok();
-                                        edit.call(Box::new(move |next| next.slots[index] = value));
+                                        edit.call(Box::new(move |next| {
+                                            next.slots[index] = value;
+                                            for slot in &mut next.others {
+                                                if slot.is_some_and(|p| Some(p.id) == value) {
+                                                    *slot = None;
+                                                }
+                                            }
+                                        }));
                                     },
                                     option { value:"", selected:slots[index].is_none(), {tr("未指定")} }
-                                    for (id, name) in roster.iter().filter(|(id, _)| slots[index] == Some(*id) || !used.contains(id)) {
+                                    for (id, name) in roster.iter().filter(|(id, _)| slots[index] == Some(*id) || !slots.contains(&Some(*id))) {
                                         option { key:"{id}", value:"{id}", selected:slots[index] == Some(*id), "{name}" }
                                     }
                                 }
@@ -112,35 +127,56 @@ pub(super) fn Editor(
             }
             if filling() { p { class:"loading", {tr("選手を読み込み中…")} } }
             if let Some(message) = error() { p { role:"alert", "{message}" } }
-            h3 { {tr("その他")} }
-            p { class:"muted", {bilingual("ロングリリーフと敗戦処理は、投手ごとにどちらか一方を指定できます。".into(), "Each remaining pitcher can be assigned one of the two relief duties.".into())} }
-            div { class:"table-scroll", table {
-                thead { tr { th { {tr("選手")} } th { {tr("ロングリリーフ")} } th { {tr("敗戦処理")} } } }
-                tbody {
-                    for (id, name) in roster.iter().filter(|(id, _)| !used.contains(id)) {
-                        tr { key:"{id}",
-                            th { scope:"row", "{name}" }
-                            for (key, role, label) in [("long", PitcherRole::Long, "ロングリリーフ"), ("mop-up", PitcherRole::MopUp, "敗戦処理")] {
-                                {
-                                    let id = *id;
-                                    rsx! {
-                                        td { input { id:"office-{key}-{id}", r#type:"checkbox", disabled,
-                                            aria_label:format!("{} {name}", tr(label)), checked:current.others.get(&id) == Some(&role),
-                                            onchange:move |event| {
-                                                let checked = event.checked();
-                                                edit.call(Box::new(move |next| {
-                                                    if checked { next.others.insert(id, role); }
-                                                    else if next.others.get(&id) == Some(&role) { next.others.remove(&id); }
-                                                }));
-                                            }
-                                        } }
+            fieldset { class:"manager-office-other",
+                legend { {tr("その他")} }
+                for (index, slot) in others.iter().copied().enumerate() {
+                    {
+                        let selected = slot.map(|p| p.id);
+                        rsx! {
+                            div { class:"manager-office-other-row", key:"{index}",
+                                label { class:"manager-office-pick",
+                                    span { "{index + 1}" }
+                                    select { id:"office-other-{index}", disabled, value:selection_value(selected),
+                                        onchange:move |event| {
+                                            let id = event.value().parse().ok();
+                                            edit.call(Box::new(move |next| {
+                                                next.others.resize(next.others.len().max(index + 1), None);
+                                                next.others[index] = id.map(|id| OtherPitcher { id, long:false, mop_up:false });
+                                            }));
+                                        },
+                                        option { value:"", selected:selected.is_none(), {tr("未指定")} }
+                                        for (id, name) in roster.iter().filter(|(id, _)| selected == Some(*id) || !used.contains(id)) {
+                                            option { key:"{id}", value:"{id}", selected:selected == Some(*id), "{name}" }
+                                        }
+                                    }
+                                }
+                                label {
+                                    {tr("ロングリリーフ")}
+                                    input { id:"office-long-{index}", r#type:"checkbox", disabled:disabled || slot.is_none(),
+                                        checked:slot.is_some_and(|p| p.long), onchange:move |event| {
+                                            let checked = event.checked();
+                                            edit.call(Box::new(move |next| {
+                                                if let Some(Some(pitcher)) = next.others.get_mut(index) { pitcher.long = checked; }
+                                            }));
+                                        },
+                                    }
+                                }
+                                label {
+                                    {tr("敗戦処理")}
+                                    input { id:"office-mop-up-{index}", r#type:"checkbox", disabled:disabled || slot.is_none(),
+                                        checked:slot.is_some_and(|p| p.mop_up), onchange:move |event| {
+                                            let checked = event.checked();
+                                            edit.call(Box::new(move |next| {
+                                                if let Some(Some(pitcher)) = next.others.get_mut(index) { pitcher.mop_up = checked; }
+                                            }));
+                                        },
                                     }
                                 }
                             }
                         }
                     }
                 }
-            } }
+            }
         }
         {parameters(&current, disabled, edit)}
         div { class:"manager-office-actions",
@@ -150,8 +186,7 @@ pub(super) fn Editor(
                         starters: slots[..ROTATION_SIZE].iter().flatten().copied().collect(),
                         setups: slots[ROTATION_SIZE..SETUP_END].iter().flatten().copied().collect(),
                         closer: slots[SETUP_END],
-                        others: current.others.iter().filter(|(id, _)| !slots.contains(&Some(**id)) && roster_for_save.iter().any(|(p, _)| p == *id))
-                            .map(|(&id, &role)| (id, role)).collect(),
+                        others: current.others.clone(),
                     };
                     on_save.call(Change::Pitching { rotation, policy: current.settings });
                 }, {tr("保存")} }

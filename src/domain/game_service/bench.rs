@@ -86,12 +86,23 @@ pub(crate) fn plan(team: &Team, history: &ReplayPregame, speed: f64) -> Plan {
 }
 
 pub(super) fn starter(team: &Team, history: &ReplayPregame) -> Option<i64> {
-    let office = history.manager_office.as_ref().filter(|plan| plan.team == team.id)?;
-    office.rotation.next(office.last_primary, |id| {
-        office.last_starts.get(&id).is_none_or(|&last| (history.bullpen.today - last).num_days() > REST_DAYS)
-            && team.players.iter().any(|p| p.info.id == id && p.can_play(Position::P)
-                && fatigue(p, history) < RELIEF_FATIGUE_THRESHOLD)
-    })
+    let office = history
+        .manager_office
+        .as_ref()
+        .filter(|plan| plan.team == team.id)?;
+    office
+        .rotation
+        .next(office.last_primary, office.spot_starts, |id| {
+            office
+                .last_starts
+                .get(&id)
+                .is_none_or(|&last| (history.bullpen.today - last).num_days() > REST_DAYS)
+                && team.players.iter().any(|p| {
+                    p.info.id == id
+                        && p.can_play(Position::P)
+                        && fatigue(p, history) < RELIEF_FATIGUE_THRESHOLD
+                })
+        })
 }
 
 pub(super) fn batting_order<'a>(team: &Team, history: &'a ReplayPregame) -> Option<&'a BattingOrder> {
@@ -432,7 +443,7 @@ mod tests {
     fn office_pitching_roles_and_custom_fatigue_limit_are_used_in_games() {
         use crate::domain::strategy::{
             bullpen::Policy,
-            manager_office::{GamePlan, Rotation},
+            manager_office::{GamePlan, OtherPitcher, Rotation},
         };
         use PitcherRole::*;
         let team = roster();
@@ -440,7 +451,10 @@ mod tests {
             starters: vec![1, 11, 12, 13, 14, 15],
             setups: vec![21, 22],
             closer: Some(23),
-            others: [(19, Long), (20, MopUp)].into(),
+            others: vec![
+                Some(OtherPitcher::from_role(19, LongMopUp)),
+                Some(OtherPitcher::from_role(20, MopUp)),
+            ],
         };
         let mut h = ReplayPregame {
             manager_office: Some(GamePlan {
@@ -462,7 +476,7 @@ mod tests {
         assert_eq!(default_plan.roles[&23], Closer);
         assert_eq!(default_plan.roles[&21], Setup);
         assert_eq!(default_plan.roles[&22], Setup);
-        assert_eq!(default_plan.roles[&19], Long);
+        assert_eq!(default_plan.roles[&19], LongMopUp);
         assert_eq!(default_plan.roles[&20], MopUp);
         assert_eq!(default_plan.roles[&18], Middle);
         staff.configure(Some(default_plan), Some(1));
@@ -479,6 +493,55 @@ mod tests {
                 .map(|p| p.info.id),
             Some(19)
         );
+        assert_eq!(
+            staff
+                .reliever_for(1, &loads, 5, -5, false)
+                .map(|p| p.info.id),
+            Some(19)
+        );
+    }
+
+    #[test]
+    fn a_rotation_gap_uses_a_ready_long_reliever_and_advances_the_turn() {
+        use crate::domain::strategy::manager_office::{GamePlan, OtherPitcher, Rotation};
+        use PitcherRole::*;
+        let mut team = roster();
+        let mut history = ReplayPregame {
+            manager_office: Some(GamePlan {
+                team: team.id,
+                rotation: Rotation {
+                    starters: vec![1, 11, 12, 13, 14, 15],
+                    setups: vec![21, 22],
+                    closer: Some(23),
+                    others: vec![
+                        Some(OtherPitcher::from_role(19, LongMopUp)),
+                        Some(OtherPitcher::from_role(18, Long)),
+                    ],
+                },
+                last_primary: Some(1),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        history.bullpen.today = chrono::NaiveDate::from_ymd_opt(2026, 4, 5).unwrap();
+        assert_eq!(starter(&team, &history), Some(11));
+        // The injury filter removes the scheduled pitcher from the available roster.
+        team.players.retain(|p| p.info.id != 11);
+        let pitching = plan(&team, &history, 40.833);
+        assert_eq!(pitching.starter, Some(19));
+        assert!(select(&team, &history, 40.833, Some(&pitching)).contains(&19));
+        history.pitcher_loads.insert(19, 140.0);
+        assert_eq!(starter(&team, &history), Some(18));
+        history
+            .manager_office
+            .as_mut()
+            .unwrap()
+            .last_starts
+            .insert(18, history.bullpen.today);
+        assert_eq!(starter(&team, &history), Some(12));
+        history.manager_office.as_mut().unwrap().spot_starts = 1;
+        history.pitcher_loads.clear();
+        assert_eq!(starter(&team, &history), Some(12));
     }
 
     #[test]

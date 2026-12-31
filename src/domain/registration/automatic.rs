@@ -204,7 +204,7 @@ impl ReviewRole {
             .take(ROLE_WINDOW)
             .map(|r| match r {
                 PitcherRole::Starter => Self::Starter,
-                PitcherRole::Long => Self::Long,
+                PitcherRole::Long | PitcherRole::LongMopUp => Self::Long,
                 _ => Self::Relief,
             })
             .collect();

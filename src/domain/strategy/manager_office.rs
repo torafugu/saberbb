@@ -7,7 +7,62 @@ use std::collections::BTreeMap;
 pub(crate) const REST_DAYS: i64 = 4;
 pub(crate) const ROTATION_SIZE: usize = 6;
 pub(crate) const SETUP_SLOTS: usize = 2;
+#[cfg(feature = "gui")]
+pub(crate) const MIN_OTHER_SLOTS: usize = 6;
 pub(crate) const PINCH_HITTERS: usize = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OtherPitcher {
+    pub id: i64,
+    #[serde(default)]
+    pub long: bool,
+    #[serde(default)]
+    pub mop_up: bool,
+}
+
+impl OtherPitcher {
+    pub fn from_role(id: i64, role: PitcherRole) -> Self {
+        Self {
+            id,
+            long: matches!(role, PitcherRole::Long | PitcherRole::LongMopUp),
+            mop_up: matches!(role, PitcherRole::MopUp | PitcherRole::LongMopUp),
+        }
+    }
+
+    fn role(self) -> PitcherRole {
+        match (self.long, self.mop_up) {
+            (true, true) => PitcherRole::LongMopUp,
+            (true, false) => PitcherRole::Long,
+            (false, true) => PitcherRole::MopUp,
+            (false, false) => PitcherRole::Middle,
+        }
+    }
+}
+
+fn read_others<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Option<OtherPitcher>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Slots(Vec<Option<OtherPitcher>>),
+        Legacy(BTreeMap<String, PitcherRole>),
+    }
+    Ok(match Saved::deserialize(deserializer)? {
+        Saved::Slots(slots) => slots,
+        Saved::Legacy(roles) => {
+            let mut pitchers = roles
+                .into_iter()
+                .map(|(key, role)| {
+                    let id = key.parse().map_err(serde::de::Error::custom)?;
+                    Ok(OtherPitcher::from_role(id, role))
+                })
+                .collect::<Result<Vec<_>, D::Error>>()?;
+            pitchers.sort_by_key(|p| p.id);
+            pitchers.into_iter().map(Some).collect()
+        }
+    })
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -15,7 +70,8 @@ pub(crate) struct Rotation {
     pub starters: Vec<i64>,
     pub setups: Vec<i64>,
     pub closer: Option<i64>,
-    pub others: BTreeMap<i64, PitcherRole>,
+    #[serde(deserialize_with = "read_others")]
+    pub others: Vec<Option<OtherPitcher>>,
 }
 
 impl Rotation {
@@ -42,20 +98,39 @@ impl Rotation {
         } else if self.closer == Some(id) {
             PitcherRole::Closer
         } else {
-            self.others.get(&id).copied().unwrap_or(PitcherRole::Middle)
+            self.others
+                .iter()
+                .flatten()
+                .find(|p| p.id == id)
+                .map_or(PitcherRole::Middle, |p| p.role())
         }
     }
 
-    pub fn next(&self, last_primary: Option<i64>, available: impl Fn(i64) -> bool) -> Option<i64> {
+    pub fn next(
+        &self,
+        last_primary: Option<i64>,
+        spot_starts: usize,
+        available: impl Fn(i64) -> bool,
+    ) -> Option<i64> {
+        if self.starters.is_empty() {
+            return None;
+        }
         let next = last_primary
             .and_then(|id| self.starters.iter().position(|&p| p == id))
-            .map_or(0, |index| (index + 1) % self.starters.len());
+            .map_or(0, |index| index + 1);
+        let next = (next + spot_starts) % self.starters.len();
         let (before, after) = self.starters.split_at(next);
-        after
-            .iter()
-            .chain(before)
-            .copied()
-            .find(|&id| available(id))
+        let mut turn = after.iter().chain(before).copied();
+        turn.next()
+            .filter(|&id| available(id))
+            .or_else(|| {
+                self.others
+                    .iter()
+                    .flatten()
+                    .find(|p| p.long && available(p.id))
+                    .map(|p| p.id)
+            })
+            .or_else(|| turn.find(|&id| available(id)))
     }
 }
 
@@ -116,5 +191,6 @@ pub(crate) struct GamePlan {
     pub order: Option<BattingOrder>,
     pub pinch_hitters: Vec<i64>,
     pub last_primary: Option<i64>,
+    pub spot_starts: usize,
     pub last_starts: BTreeMap<i64, NaiveDate>,
 }

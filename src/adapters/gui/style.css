@@ -361,6 +361,11 @@ td .table-cell-action { border: 0; background: transparent; }
 .roster-positions { flex-wrap:wrap; }
 .manager-office-rotation { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(17rem,100%),1fr)); gap:1rem; }
 .manager-office-pick { display:grid; grid-template-columns:2rem minmax(0,1fr); align-items:center; margin-block:.4rem; }
+.manager-office-other { min-width:0; margin-top:1rem; }
+.manager-office-other-row { display:flex; flex-wrap:wrap; align-items:center; column-gap:1rem; }
+.manager-office-other-row .manager-office-pick { flex:1 1 16rem; max-width:35rem; min-width:0; }
+.manager-office-other-row select { width:100%; min-width:0; }
+.manager-office-other-row label:not(.manager-office-pick) { display:flex; gap:.4rem; align-items:center; white-space:nowrap; }
 .manager-office-actions { display:flex; flex-wrap:wrap; gap:.5rem; }
 div.manager-office-actions { margin-top:1rem; }
 .manager-office-pinch { margin-top:1rem; max-width:24rem; }

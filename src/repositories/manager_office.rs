@@ -118,11 +118,20 @@ pub(super) fn for_game(conn: &Connection, game: &GameSchedule) -> Result<Option<
         let id = row.get(0)?;
         plan.last_starts.entry(id).or_insert(row.get(1)?);
         if plan.last_primary.is_none()
-            && plan.rotation.starters.contains(&id)
             && row.get::<_, u16>(2)? == game.season
             && row.get::<_, bool>(3)?
         {
-            plan.last_primary = Some(id);
+            if plan.rotation.starters.contains(&id) {
+                plan.last_primary = Some(id);
+            } else if plan
+                .rotation
+                .others
+                .iter()
+                .flatten()
+                .any(|p| p.id == id && p.long)
+            {
+                plan.spot_starts += 1;
+            }
         }
     }
     Ok(Some(plan))
@@ -170,7 +179,6 @@ pub(crate) fn save(
     let mut selected = HashSet::new();
     match change {
         Change::Pitching { rotation, policy } => {
-            use crate::domain::strategy::pitching_usage::PitcherRole;
             ensure!(
                 rotation.complete(),
                 "Select six starters, two setup pitchers and a closer"
@@ -182,12 +190,10 @@ pub(crate) fn save(
                     "Select distinct first-team pitchers"
                 );
             }
-            for (&id, &role) in &rotation.others {
+            for pitcher in rotation.others.iter().flatten() {
+                let id = pitcher.id;
                 ensure!(
-                    matches!(role, PitcherRole::Long | PitcherRole::MopUp)
-                        && selected.insert(id)
-                        && active.contains(&id)
-                        && eligible(id, Position::P)?,
+                    selected.insert(id) && active.contains(&id) && eligible(id, Position::P)?,
                     "Assign relief duties to distinct remaining first-team pitchers"
                 );
             }
@@ -272,11 +278,13 @@ mod tests {
                 (3,2026,2,'2026-04-05',2,1),(4,2026,3,NULL,2,1),(5,2026,4,'2026-04-05',2,1);
              CREATE TABLE player_game_entry(game_id,start_count_seq,end_count_seq,position,player_id);
              INSERT INTO player_game_entry VALUES(1,1,10,'P',11),(2,50,100,'P',13),
-                (2,1,0,'P',12),(2,1,49,'P',13),(3,1,90,'P',12),(5,1,90,'P',11);
+                (2,1,0,'P',12),(2,1,49,'P',22),(3,1,90,'P',12),(5,1,90,'P',11);
              CREATE TABLE game_roster(game_id,player_id,team_id);
-             INSERT INTO game_roster VALUES(1,11,1),(2,13,1),(3,12,2),(5,11,1);",
+             INSERT INTO game_roster VALUES(1,11,1),(2,22,1),(3,12,2),(5,11,1);",
         )?;
-        use crate::domain::strategy::{bullpen::Policy, pitching_usage::PitcherRole};
+        use crate::domain::strategy::{
+            bullpen::Policy, manager_office::OtherPitcher, pitching_usage::PitcherRole,
+        };
         let mut roster: Vec<_> = [11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22]
             .into_iter()
             .map(|id| player(id, Position::P, None))
@@ -285,11 +293,13 @@ mod tests {
         assert!(load(&conn, 1)?.is_none());
         conn.execute(
             "INSERT INTO manager_office(team_id,rotation) VALUES(1,?1)",
-            [r#"{"starters":[11,12,13,15,16,17],"reserves":[18,19]}"#],
+            [r#"{"starters":[11,12,13,15,16,17],"reserves":[18,19],"others":{"22":"Long","19":"MopUp"}}"#],
         )?;
         let loaded = load(&conn, 1)?.unwrap();
         assert_eq!(loaded.rotation.starters, [11, 12, 13, 15, 16, 17]);
         assert!(loaded.rotation.setups.is_empty());
+        assert_eq!(loaded.rotation.role(22), PitcherRole::Long);
+        assert_eq!(loaded.rotation.role(19), PitcherRole::MopUp);
         assert!(loaded.pinch_hitters.is_empty());
         assert_eq!(
             super::super::bullpen::settings(&conn, 1, 10)?,
@@ -299,7 +309,10 @@ mod tests {
             starters: vec![11, 12, 15, 16, 17, 18],
             setups: vec![13, 19],
             closer: Some(20),
-            others: [(22, PitcherRole::Long)].into(),
+            others: vec![
+                None,
+                Some(OtherPitcher::from_role(22, PitcherRole::LongMopUp)),
+            ],
         };
         let mut policy = Policy::WinNow.settings();
         policy.params.close_fatigue_limit = 0.77;
@@ -414,12 +427,14 @@ mod tests {
         assert_eq!(pregame.pinch_hitters, [14]);
         assert_eq!(pregame.order.unwrap().0[0].player, Some(14));
         assert_eq!(pregame.last_primary, Some(11));
+        assert_eq!(pregame.spot_starts, 1);
         assert_eq!(
             pregame.last_starts[&11],
             "2026-04-01".parse::<chrono::NaiveDate>().unwrap()
         );
         assert_eq!(pregame.last_starts[&12], game.planned_date);
-        assert_eq!(pregame.last_starts[&13], game.planned_date);
+        assert_eq!(pregame.last_starts[&22], game.planned_date);
+        assert!(!pregame.last_starts.contains_key(&13));
         save(
             &mut conn,
             1,

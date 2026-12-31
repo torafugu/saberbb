@@ -16,7 +16,8 @@ use crate::{
         strategy::{
             bullpen::Settings,
             manager_office::{
-                BattingOrder, GamePlan, LineupSlot, ROTATION_SIZE, Rotation, SETUP_SLOTS,
+                BattingOrder, GamePlan, LineupSlot, OtherPitcher, ROTATION_SIZE, Rotation,
+                SETUP_SLOTS,
             },
             pitcher_evaluation::PitcherAttributeWeights,
             pitching_usage::{PitcherRole, PitchingStaff},
@@ -85,8 +86,12 @@ pub(crate) fn load(team: u16, include_records: bool) -> Result<Office> {
                     plan.rotation.closer = Some(id);
                     selected.insert(id);
                 }
-                PitcherRole::Long | PitcherRole::MopUp => {
-                    plan.rotation.others.entry(id).or_insert(role);
+                PitcherRole::Long | PitcherRole::MopUp | PitcherRole::LongMopUp => {
+                    if !plan.rotation.others.iter().flatten().any(|p| p.id == id) {
+                        plan.rotation
+                            .others
+                            .push(Some(OtherPitcher::from_role(id, role)));
+                    }
                 }
                 _ => {}
             }
