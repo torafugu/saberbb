@@ -75,16 +75,68 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     h.click("nav-10").await?;
     anyhow::ensure!(h.html().contains("registration-notices"), "transactions did not load");
     let notices = h.html();
+    let filter_order: Option<Vec<_>> = ["notice-season", "notice-league", "notice-team", "notice-kind"]
+        .map(|id| notices.find(&format!("id=\"{id}\"")))
+        .into_iter()
+        .collect();
+    anyhow::ensure!(
+        filter_order.is_some_and(|order| order.windows(2).all(|pair| pair[0] < pair[1]))
+            && !notices.contains("id=\"notice-month\""),
+        "transactions must offer season, league, team and type in that order",
+    );
     if notices.contains("class=\"notice-table\"") {
-        for label in ["チーム名","登録選手","抹消選手"] {
-            anyhow::ensure!(notices.contains(&format!(">{label}</th>")), "missing transactions header {label}");
-        }
+        anyhow::ensure!(
+            notices.contains(">チーム名</th>")
+                && ((notices.contains(">登録選手</th>") && notices.contains(">抹消選手</th>"))
+                    || (notices.contains(">入団</th>") && notices.contains(">退団</th>"))),
+            "missing transactions headers",
+        );
         anyhow::ensure!(notices.contains("scope=\"rowgroup\""), "missing team groups");
         anyhow::ensure!(!notices.contains("9999-12-31"), "retirement date must not be displayed");
     }
     h.save(output,"notices")?;
+    let rows = viewing::notices()?;
+    let club = &catalog.teams[0];
+    let year = rows.iter()
+        .find(|row| row.team_id == club.id)
+        .map_or_else(|| i32::from(*catalog.seasons.last().unwrap()), |row| row.season);
+    let notice_count = |h: &Harness| {
+        let html = h.html();
+        html.matches("class=\"notice-up\"").count() + html.matches("class=\"notice-down\"").count()
+    };
+    h.input("notice-season", "change", &year.to_string()).await?;
+    anyhow::ensure!(notice_count(&h) == rows.iter().filter(|row| row.season == year).count());
+    h.input("notice-league", "change", &club.league.to_string()).await?;
+    anyhow::ensure!(
+        notice_count(&h) == rows.iter()
+            .filter(|row| row.season == year && catalog.includes_team(row.team_id, club.league, 0))
+            .count(),
+        "transactions did not apply the league and season filters together",
+    );
+    let html = h.html();
+    let team_options = html.split_once("id=\"notice-team\"")
+        .and_then(|(_, tail)| tail.split_once("</select>"))
+        .map_or("", |(options, _)| options);
+    for choice in &catalog.teams {
+        anyhow::ensure!(
+            team_options.contains(&format!("value=\"{}\"", choice.id)) == (choice.league == club.league),
+            "transactions team options did not match the chosen league",
+        );
+    }
+    h.input("notice-team", "change", &club.id.to_string()).await?;
+    anyhow::ensure!(
+        notice_count(&h) == rows.iter().filter(|row| row.season == year && row.team_id == club.id).count(),
+        "transactions did not apply the team and season filters together",
+    );
     h.input("notice-kind","change","down").await?;
     anyhow::ensure!(!h.html().contains("notice-up\""), "promotion in deregistration filter");
+    h.input("notice-league", "change", "0").await?;
+    anyhow::ensure!(
+        h.html().split_once("id=\"notice-team\"")
+            .and_then(|(_, tail)| tail.split_once("</select>"))
+            .is_some_and(|(options, _)| options.contains("value=\"0\" selected=true")),
+        "transactions must reset the team when the league changes",
+    );
     h.click("nav-0").await?;
     h.click(&first).await?;
     h.click("back-to-games").await?;

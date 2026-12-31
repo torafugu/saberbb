@@ -378,6 +378,7 @@ td .table-cell-action { border: 0; background: transparent; }
 .reserve-note { margin:0; padding:8px; font-size:12px; }
 
 .sidebar { overflow-y:auto }
+.notice-filters { flex-wrap: wrap; }
 .notice-days h2 { font-size:18px; margin:22px 0 10px }
 .notice-table { table-layout:fixed }
 .notice-table th,.notice-table td { text-align:left; white-space:normal; overflow-wrap:anywhere; border:1px solid #e3e8e6; padding:10px 12px }

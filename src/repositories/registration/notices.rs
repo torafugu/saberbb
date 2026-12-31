@@ -1,7 +1,7 @@
 //! All clubs, including manual moves without a game and dates before opening day.
 use crate::domain::shared::injury::PlayerInjury;
 use crate::domain::shared::player::Position;
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use rusqlite::Connection;
 
 pub(crate) struct Notice {
@@ -10,6 +10,7 @@ pub(crate) struct Notice {
     pub player_id: i64,
     pub injury: Option<PlayerInjury>,
     pub date: NaiveDate,
+    pub season: i32,
     pub team: String,
     pub first: String,
     pub last: String,
@@ -51,20 +52,28 @@ pub(crate) fn list(conn: &Connection) -> rusqlite::Result<Vec<Notice>> {
     // Keep offseason events out of the first-team promotion and demotion history.
     let mut sources = Vec::new();
     if has_moves {
-        sources.push("SELECT id,moved_on,team_id,player_id,active,eligible_on,reason FROM registration_history");
+        let (season, join) = if conn.table_exists(None, "game")? {
+            ("g.season", "LEFT JOIN game g ON g.id=h.game_id")
+        } else {
+            ("NULL", "")
+        };
+        sources.push(format!(
+            "SELECT h.id,h.moved_on,h.team_id,h.player_id,h.active,h.eligible_on,h.reason,{season}
+             FROM registration_history h {join}"
+        ));
     }
     if has_turnover {
-        sources.push("SELECT -2*outgoing, printf('%04d-12-31',season),team_id,outgoing,0,NULL,reason
+        sources.push("SELECT -2*outgoing, printf('%04d-12-31',season),team_id,outgoing,0,NULL,reason,season
                       FROM season_turnover WHERE reason!='retirement'
-                      UNION ALL SELECT -2*outgoing-1,printf('%04d-12-31',season),team_id,incoming,1,NULL,'rookie'
-                      FROM season_turnover");
+                      UNION ALL SELECT -2*outgoing-1,printf('%04d-12-31',season),team_id,incoming,1,NULL,'rookie',season
+                      FROM season_turnover".to_owned());
     }
     let events = sources.join(" UNION ALL ");
     conn.prepare(&format!(
-        "WITH events(id,moved_on,team_id,player_id,active,eligible_on,reason) AS ({events})
+        "WITH events(id,moved_on,team_id,player_id,active,eligible_on,reason,season) AS ({events})
          SELECT h.id, h.moved_on, COALESCE(t.name, '#' || h.team_id),
                 COALESCE(p.first_name,''), COALESCE(p.last_name,'#' || h.player_id),
-                d.position, h.active, h.eligible_on, h.reason, h.team_id, h.player_id
+                d.position, h.active, h.eligible_on, h.reason, h.team_id, h.player_id, h.season
          FROM events h
          LEFT JOIN team t ON t.id=h.team_id
          LEFT JOIN player_info p ON p.id=h.player_id
@@ -72,12 +81,14 @@ pub(crate) fn list(conn: &Connection) -> rusqlite::Result<Vec<Notice>> {
          ORDER BY h.moved_on DESC, h.team_id, h.id DESC",
     ))?
     .query_map([], |r| {
+        let date: NaiveDate = r.get(1)?;
         Ok(Notice {
             id: r.get(0)?,
             team_id: r.get(9)?,
             player_id: r.get(10)?,
             injury: injuries.remove(&r.get::<_, i64>(0)?),
-            date: r.get(1)?,
+            date,
+            season: r.get::<_, Option<i32>>(11)?.unwrap_or_else(|| date.year()),
             team: r.get(2)?,
             first: r.get(3)?,
             last: r.get(4)?,
@@ -126,5 +137,16 @@ fn all_clubs_and_manual_moves_in_newest_first_order() -> rusqlite::Result<()> {
     assert_eq!(rows[1].eligible.unwrap().to_string(), "2026-05-11");
     assert_eq!(rows[2].team, "B");
     assert!(rows[2].active && rows[2].eligible.is_none());
+    assert!(rows.iter().all(|row| row.season == 2026));
+    // Older schedules can have a game date in a different year from the season ID.
+    db.execute_batch(
+        "CREATE TABLE game (id INTEGER PRIMARY KEY, season INTEGER);
+         INSERT INTO game VALUES (5,2025);",
+    )?;
+    let rows = list(&db)?;
+    assert_eq!(
+        rows.iter().map(|row| row.season).collect::<Vec<_>>(),
+        [2026, 2026, 2025]
+    );
     Ok(())
 }
