@@ -162,8 +162,9 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     anyhow::ensure!(!h.html().contains("class=\"scope-note\""),"standings must omit the scope note");
     anyhow::ensure!(!catalog.seasons.is_empty(),"test DB needs a processed season");
     let stats_season=*catalog.seasons.last().unwrap();
-    let expected_standings=|h:&Harness,year:u16|->anyhow::Result<()> {
-        let expected=viewing::season_standings(year,0,&catalog)?;
+    let standings_league = catalog.leagues[0].id;
+    let expected_standings=|h:&Harness,year:u16,league:u16|->anyhow::Result<()> {
+        let expected=viewing::season_standings(year,league,&catalog)?;
         for row in &expected.rows {
             let cells=row[2..].iter().map(|cell|format!("<td title=\"{cell}\">{cell}</td>")).collect::<String>();
             anyhow::ensure!(h.html().contains(&cells),"displayed standings for season {year} differ from the expected rows");
@@ -172,21 +173,23 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     };
     // Every statistics screen opens on the latest processed season, so standings must
     // render that season before any selector change.
-    expected_standings(&h,stats_season)?;
+    let standings = h.html();
+    anyhow::ensure!(!standings.contains("全シーズン") && !standings.contains("全リーグ"));
+    anyhow::ensure!(standings.contains(&format!("value=\"{standings_league}\" selected=true")));
+    expected_standings(&h,stats_season,standings_league)?;
     for year in &catalog.seasons {
         h.input("standings-season-filter","change",&year.to_string()).await?;
         anyhow::ensure!(!h.html().contains("class=\"scope-note\""),"season selection must not add a scope note");
-        expected_standings(&h,*year)?;
+        expected_standings(&h,*year,standings_league)?;
         h.save(output,&format!("standings-{year}"))?;
     }
     h.click("sort-6").await?;
     anyhow::ensure!(h.html().contains("aria-sort=\"ascending\""),"standings sorting must remain interactive");
-    h.input("standings-season-filter","change","0").await?;
-    expected_standings(&h,0)?;
     h.save(output,"standings")?;
     anyhow::ensure!(!h.html().contains("id=\"language-en-US\""),"language switch must not render outside Management");
     h.language("en-US","nav-1").await?;
-    anyhow::ensure!(h.html().contains("Remaining") && h.html().contains("Runs allowed") && h.html().contains("All seasons"),"standings English labels missing");
+    anyhow::ensure!(h.html().contains("Remaining") && h.html().contains("Runs allowed"),"standings English labels missing");
+    anyhow::ensure!(!h.html().contains("All seasons") && !h.html().contains("All leagues"));
     h.save(output,"standings-english")?;
     h.language("ja-JP","nav-3").await?;
     for (index, label) in [(0, "選手名"), (1, "チーム"), (2, "防御率"), (14, "投球回"), (28, "ＷＨＩＰ")] {
@@ -207,7 +210,7 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
         h.click(tab).await?;
         anyhow::ensure!(!h.html().contains("class=\"scope-note\""), "{id} must not render a scope note");
         h.input(id, "change", "true").await?;
-        let expected = viewing::statistics_with_filter(kind, 0, 0, &catalog, true, stats_season)?;
+        let expected = viewing::statistics_with_filter(kind, 0, 0, &catalog, true, stats_season, None)?;
         let html = h.html();
         anyhow::ensure!(!html.contains("class=\"scope-note\""), "{id} must not render a scope note");
         anyhow::ensure!(
@@ -217,46 +220,62 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     }
     for (tab, kind, id) in qualification_tabs {
         h.click(tab).await?;
-        let filtered = viewing::statistics_with_filter(kind, 0, 0, &catalog, true, stats_season)?;
+        let filtered = viewing::statistics_with_filter(kind, 0, 0, &catalog, true, stats_season, None)?;
         anyhow::ensure!(!h.html().contains("class=\"scope-note\""), "{id} must not render a scope note");
         anyhow::ensure!(
             h.html().contains(&format!("<span>{} 件</span>", filtered.rows.len())),
             "{id} did not retain its qualification filter",
         );
         h.input(id, "change", "false").await?;
-        let unfiltered = viewing::statistics_with_filter(kind, 0, 0, &catalog, false, stats_season)?;
+        let unfiltered = viewing::statistics_with_filter(kind, 0, 0, &catalog, false, stats_season, None)?;
         anyhow::ensure!(
             h.html().contains(&format!("<span>{} 件</span>", unfiltered.rows.len())),
             "{id} did not restore the unfiltered rows",
         );
     }
-    // Each statistics screen owns its season selector: it opens on the latest processed
-    // season and 0 restores the career totals. Both screens are left on the career scope.
+    // Each statistics screen opens on the latest processed season.
     for (tab, kind, id) in [("nav-2", 2, "batting-season-filter"), ("nav-3", 3, "pitching-season-filter")] {
         h.click(tab).await?;
         anyhow::ensure!(h.html().contains(&format!("id=\"{id}\"")), "missing season selector: {id}");
-        let opening = viewing::statistics_with_filter(kind, 0, 0, &catalog, false, stats_season)?;
+        anyhow::ensure!(!h.html().contains("全シーズン"), "{id} offered a career scope");
+        let opening = viewing::statistics_with_filter(kind, 0, 0, &catalog, false, stats_season, None)?;
         anyhow::ensure!(
             h.html().contains(&format!("<span>{} 件</span>", opening.rows.len())),
             "{id} did not open on the latest processed season",
         );
         for year in &catalog.seasons {
             h.input(id, "change", &year.to_string()).await?;
-            let season = viewing::statistics_with_filter(kind, 0, 0, &catalog, false, *year)?;
+            let season = viewing::statistics_with_filter(kind, 0, 0, &catalog, false, *year, None)?;
             anyhow::ensure!(
                 h.html().contains(&format!("<span>{} 件</span>", season.rows.len())),
                 "{id} did not scope the rows to {year}",
             );
         }
-        h.input(id, "change", "0").await?;
-        let career = viewing::statistics_with_filter(kind, 0, 0, &catalog, false, 0)?;
+    }
+    h.click("nav-2").await?;
+    let batting = h.html();
+    anyhow::ensure!(
+        matches!((batting.find("id=\"team-filter\""), batting.find("id=\"batting-position-filter\"")),
+            (Some(team), Some(position)) if team < position),
+        "the batting position filter must follow the team filter",
+    );
+    let batting_rows =
+        viewing::statistics_with_filter(2, 0, 0, &catalog, false, stats_season, None)?.rows;
+    for (code, label) in [("C", "捕"), ("Outfielder", "外")] {
+        h.input("batting-position-filter", "change", code).await?;
+        let count = batting_rows.iter().filter(|row| row[0] == label).count();
         anyhow::ensure!(
-            h.html().contains(&format!("<span>{} 件</span>", career.rows.len())),
-            "{id} did not restore the career totals",
+            h.html().contains(&format!("<span>{count} 件</span>")),
+            "batting position filter did not scope rows to {code}",
         );
     }
+    h.input("batting-position-filter", "change", "").await?;
     h.click("nav-4").await?;
     let fielding = h.html();
+    anyhow::ensure!(!fielding.contains("全シーズン"));
+    anyhow::ensure!(
+        fielding.contains("規定試合数") && fielding.contains("id=\"qualified-fielding-filter\"")
+    );
     for (index, label) in [
         "選手名", "守備位置", "チーム", "守備率", "試合", "刺殺", "補殺", "失策", "併殺",
     ]
@@ -273,21 +292,21 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
         "fielding should initially sort by fielding percentage",
     );
     anyhow::ensure!(!fielding.contains(">捕逸</button>"), "passed balls appeared with all positions selected");
-    let fielding_count = |h: &Harness, season, league, team, position| -> anyhow::Result<()> {
-        let expected = viewing::fielding_statistics(season, league, team, position)?;
+    let fielding_count = |h: &Harness, league, team, position, qualified| -> anyhow::Result<()> {
+        let expected =
+            viewing::fielding_statistics(stats_season, league, team, position, qualified)?;
         anyhow::ensure!(
             h.html().contains(&format!("<span>{} 件</span>", expected.rows.len())),
             "fielding filters returned a different row count",
         );
         Ok(())
     };
-    fielding_count(&h, stats_season, 0, 0, None)?;
-    h.input("fielding-season-filter", "change", "0").await?;
+    fielding_count(&h, 0, 0, None, false)?;
     let league = catalog.teams[0].league;
     h.input("league-filter", "change", &league.to_string()).await?;
-    fielding_count(&h, 0, league, 0, None)?;
+    fielding_count(&h, league, 0, None, false)?;
     h.input("team-filter", "change", &team.to_string()).await?;
-    fielding_count(&h, 0, league, team, None)?;
+    fielding_count(&h, league, team, None, false)?;
     let fielding_filters = h.html();
     anyhow::ensure!(
         fielding_filters.contains("value=\"Outfielder\""),
@@ -300,16 +319,34 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
         );
     }
     h.input("fielding-position-filter", "change", "C").await?;
-    fielding_count(&h, 0, league, team, Some(FieldingPosition::Position(Position::C)))?;
+    let catcher = Some(FieldingPosition::Position(Position::C));
+    fielding_count(&h, league, team, catcher, false)?;
     let catchers = h.html();
     anyhow::ensure!(catchers.contains(">捕逸</button>"), "catcher passed balls column is missing");
     anyhow::ensure!(catchers.contains("<td title=\"捕\">捕</td>"), "catcher position cell is missing");
     h.save(output, "fielding-catchers")?;
+    h.input("qualified-fielding-filter", "change", "true").await?;
+    fielding_count(&h, league, team, catcher, true)?;
+    h.input("fielding-position-filter", "change", "P").await?;
+    fielding_count(
+        &h,
+        league,
+        team,
+        Some(FieldingPosition::Position(Position::P)),
+        true,
+    )?;
+    h.input("qualified-fielding-filter", "change", "false").await?;
     h.input("fielding-position-filter", "change", "SS").await?;
-    fielding_count(&h, 0, league, team, Some(FieldingPosition::Position(Position::SS)))?;
+    fielding_count(
+        &h,
+        league,
+        team,
+        Some(FieldingPosition::Position(Position::SS)),
+        false,
+    )?;
     anyhow::ensure!(!h.html().contains(">捕逸</button>"), "passed balls appeared for shortstops");
     h.input("fielding-position-filter", "change", "Outfielder").await?;
-    fielding_count(&h, 0, league, team, Some(FieldingPosition::Outfielder))?;
+    fielding_count(&h, league, team, Some(FieldingPosition::Outfielder), false)?;
     anyhow::ensure!(!h.html().contains(">捕逸</button>"), "passed balls appeared for outfielders");
     h.save(output, "fielding")?;
     h.input("league-filter", "change", "0").await?;
@@ -317,10 +354,23 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     h.click("nav-3").await?;
     h.click("nav-1").await?;
     anyhow::ensure!(!h.html().contains("id=\"team-filter\"") && !h.html().contains("id=\"table-search\""),"standings must omit team selection and search");
-    for t in &catalog.teams {anyhow::ensure!(h.html().contains(&t.name),"hidden team filter restricted standings: {}",t.name);}
+    for entry in &catalog.leagues {
+        h.input("league-filter", "change", &entry.id.to_string()).await?;
+        expected_standings(&h, stats_season, entry.id)?;
+        let standings = h.html();
+        for club in &catalog.teams {
+            anyhow::ensure!(
+                standings.contains(&club.name) == (club.league == entry.id),
+                "wrong league for {}",
+                club.name
+            );
+        }
+    }
     h.save(output,"standings")?;
     h.click("nav-3").await?;
     anyhow::ensure!(h.html().contains("id=\"team-filter\"") && h.html().contains("id=\"table-search\""),"other statistics must retain their controls");
+    h.input("league-filter", "change", "0").await?;
+    h.input("team-filter", "change", &team.to_string()).await?;
     h.click("nav-5").await?;
     anyhow::ensure!(!h.html().contains("同じローカルDBから表示") && !h.html().contains("Using the same local database"),"teams screen must omit the local-database note");
     anyhow::ensure!(h.html().contains("schedule-season"), "team screen must open on the schedule");
@@ -329,7 +379,7 @@ pub async fn snapshot_database(output:&Path)->anyhow::Result<()> {
     anyhow::ensure!(!blank.contains("schedule-season") && !blank.contains("<table") && !blank.contains("table-search"), "head-to-head tab must be blank");
     for (tab, kind) in [("team-tab-batting", 2), ("team-tab-pitching", 3)] {
         h.click(tab).await?;
-        let expected = viewing::statistics_with_filter(kind, 0, team, &catalog, false, 0)?;
+        let expected = viewing::statistics_with_filter(kind, 0, team, &catalog, false, stats_season, None)?;
         let html = h.html();
         anyhow::ensure!(
             html.contains("table-search") && html.contains(&format!("<span>{} 件</span>", expected.rows.len())),

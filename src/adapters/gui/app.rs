@@ -7,7 +7,7 @@ use super::{
     teams::{TeamTab, Teams},
 };
 use crate::application::viewing::{self, Catalog};
-use crate::domain::shared::player::FieldingPosition;
+use crate::domain::shared::player::{FieldingPosition, Position};
 use crate::repositories::game_mode;
 use dioxus::prelude::*;
 use futures::StreamExt;
@@ -101,13 +101,13 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
     // The selected game lives here so its back button can render in the header
     // row and the Games filters can be hidden while the detail is open.
     let mut selected_game = use_signal(|| None::<u32>);
-    // Follow the latest processed season until the user selects a year or career totals (0).
-    let stats_default_season = catalog.seasons.last().copied().unwrap_or(0);
+    // Follow the latest processed season until the user picks a year.
     let standings_season = use_signal(|| None::<u16>);
     let batting_season = use_signal(|| None::<u16>);
     let pitching_season = use_signal(|| None::<u16>);
     let fielding_season = use_signal(|| None::<u16>);
-    let mut fielding_position = use_signal(|| None::<FieldingPosition>);
+    let batting_position = use_signal(|| None::<FieldingPosition>);
+    let fielding_position = use_signal(|| None::<FieldingPosition>);
     let team_tab = use_signal(|| TeamTab::Schedule);
     // League setup can reuse IDs for unrelated teams or remove them entirely.
     use_effect(use_reactive((&catalog.leagues, &catalog.teams), move |_| {
@@ -130,10 +130,23 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
     };
     let stats_season = season_filter
         .and_then(|(selected, _)| selected())
-        .filter(|year| *year == 0 || catalog.seasons.contains(year))
-        .unwrap_or(stats_default_season);
+        .filter(|year| catalog.seasons.contains(year))
+        .or_else(|| catalog.seasons.last().copied());
+    let filter_league = if view() == 1 && league() == 0 {
+        catalog.leagues.first().map_or(0, |entry| entry.id)
+    } else {
+        league()
+    };
+    let position_filter = match stats_view {
+        2 => Some((batting_position, "batting-position-filter")),
+        4 => Some((fielding_position, "fielding-position-filter")),
+        _ => None,
+    };
+    let position = position_filter.and_then(|(selected, _)| selected());
+    let designated_hitter = (stats_view == 2).then_some(FieldingPosition::Position(Position::DH));
     let qualified_batters = use_signal(|| false);
     let qualified_pitchers = use_signal(|| false);
+    let qualified_fielders = use_signal(|| false);
     let qualification_filter = match stats_view {
         2 => Some((
             qualified_batters,
@@ -144,6 +157,11 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
             qualified_pitchers,
             "qualified-pitching-filter",
             "規定投球回以上のみ",
+        )),
+        4 => Some((
+            qualified_fielders,
+            "qualified-fielding-filter",
+            "規定試合数",
         )),
         _ => None,
     };
@@ -188,10 +206,18 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
     });
     let statistics = rsx! {
         if matches!(stats_view, 1..=4) {
-            Statistics {
-                key: "stats-{stats_view}-{league()}-{stats_team}-{stats_season}-{qualified_only}-{locale:?}-{fielding_position():?}",
-                kind: stats_view, catalog: catalog.clone(), league: league(), team: stats_team,
-                season: stats_season, qualified_only, refresh, position: fielding_position()
+            if let Some(year) = stats_season {
+                if stats_view == 1 && filter_league == 0 {
+                    p { class: "empty", {tr("リーグなし")} }
+                } else {
+                    Statistics {
+                        key: "stats-{stats_view}-{filter_league}-{stats_team}-{year}-{qualified_only}-{locale:?}-{position:?}",
+                        kind: stats_view, catalog: catalog.clone(), league: filter_league, team: stats_team,
+                        season: year, qualified_only, refresh, position
+                    }
+                }
+            } else {
+                p { class: "empty", {tr("完了試合なし")} }
             }
         }
     };
@@ -230,33 +256,38 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
             if (view() != 0 || selected_game().is_none())
                 && !matches!(view(), MANAGEMENT_VIEW | TACTICS_VIEW | LABORATORY_VIEW | GAME_PROGRESS_VIEW | NOTICES_VIEW)
             {
-            div { class: if view() == 4 { "filters fielding-filters" } else { "filters" },
+            div { class: if position_filter.is_some() { "filters statistics-filters" } else { "filters" },
                 if view()==0 { label { {tr("シーズン")} select { id:format!("season-filter"), value:current_season.to_string(), onchange:move |e|{games_season.set(e.value().parse().unwrap_or(0));games_date.set(None);},
                     if catalog.seasons.is_empty() { option {value:"0",{tr("完了試合なし")}} }
                     for year in &catalog.seasons { option {value:year.to_string(),selected:current_season==*year,"{year}"} }
                 } } }
-                if let Some((mut selected, id)) = season_filter { label { {tr("シーズン")} select { id: id, value:stats_season.to_string(), onchange:move |e|selected.set(e.value().parse().ok()),
-                    option {value:"0",selected:stats_season==0,{tr("全シーズン")}}
-                    for year in &catalog.seasons { option {value:year.to_string(),selected:stats_season==*year,"{year}"} }
+                if let Some((mut selected, id)) = season_filter { label { {tr("シーズン")} select {
+                    id: id, value:stats_season.map_or_else(String::new, |year| year.to_string()), disabled:stats_season.is_none(),
+                    onchange:move |e|selected.set(e.value().parse().ok()),
+                    if stats_season.is_none() { option {value:"",{tr("完了試合なし")}} }
+                    for year in &catalog.seasons { option {value:year.to_string(),selected:stats_season==Some(*year),"{year}"} }
                 } } }
-                label { {tr("リーグ")} select { id:format!("league-filter"), value:league().to_string(), onchange:move |e|{league.set(e.value().parse().unwrap_or(0));team.set(0);games_date.set(None);},
-                    option { value:"0",{tr("全リーグ")} }
-                    for l in &catalog.leagues { option {value:l.id.to_string(),"{l.name}"} }
+                label { {tr("リーグ")} select { id:format!("league-filter"), value:filter_league.to_string(),
+                    disabled: view()==1 && catalog.leagues.is_empty(),
+                    onchange:move |e|{league.set(e.value().parse().unwrap_or(0));team.set(0);games_date.set(None);},
+                    if view()!=1 { option {value:"0",selected:filter_league==0,{tr("全リーグ")}} }
+                    else if catalog.leagues.is_empty() { option {value:"0",{tr("リーグなし")}} }
+                    for l in &catalog.leagues { option {value:l.id.to_string(),selected:filter_league==l.id,"{l.name}"} }
                 } }
                 if view()!=1 { label { {tr("チーム")} select { id:format!("team-filter"), value:team().to_string(), onchange:move |e|{team.set(e.value().parse().unwrap_or(0));games_date.set(None);},
                     option {value:"0",{tr("全チーム")}}
                     for t in catalog.teams.iter().filter(|t|league()==0 || t.league==league()) { option {value:t.id.to_string(),"{t.name}"} }
                 } }
                 }
-                if view()==4 {
+                if let Some((mut selected, id)) = position_filter {
                     label { {tr("守備位置")}
                         select {
-                            id: format!("fielding-position-filter"),
-                            value: fielding_position().map(|p| p.code().to_owned()).unwrap_or_default(),
-                            onchange: move |event| fielding_position.set(event.value().parse().ok()),
-                            option { value: "", selected: fielding_position().is_none(), {tr("全守備位置")} }
-                            for position in FieldingPosition::ALL {
-                                option { value: position.code(), selected: fielding_position() == Some(position), {position.label()} }
+                            id: id,
+                            value: position.map(|p| p.code().to_owned()).unwrap_or_default(),
+                            onchange: move |event| selected.set(event.value().parse().ok()),
+                            option { value: "", selected: position.is_none(), {tr("全守備位置")} }
+                            for choice in FieldingPosition::ALL.into_iter().chain(designated_hitter) {
+                                option { value: choice.code(), selected: position == Some(choice), {choice.label()} }
                             }
                         }
                     }
@@ -325,7 +356,7 @@ fn Statistics(
         |(kind, league, team, season, qualified_only, _refresh, catalog, position)| async move {
             blocking(move || match kind {
                 1 => viewing::season_standings(season, league, &catalog),
-                4 => viewing::fielding_statistics(season, league, team, position),
+                4 => viewing::fielding_statistics(season, league, team, position, qualified_only),
                 _ => viewing::statistics_with_filter(
                     kind,
                     league,
@@ -333,6 +364,7 @@ fn Statistics(
                     &catalog,
                     qualified_only,
                     season,
+                    position,
                 ),
             })
             .await

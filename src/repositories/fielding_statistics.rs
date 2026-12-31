@@ -1,3 +1,6 @@
+use super::statistics_repository::{
+    COMPLETED_REGULAR_GAME, QUALIFIED_PITCHING_RULE, TEAM_GAMES_CTE, historical_players,
+};
 use crate::domain::shared::player::{FieldingPosition, Position};
 use rusqlite::{Connection, named_params};
 
@@ -21,13 +24,17 @@ pub(super) fn load(
     league: u16,
     team: u16,
     position: Option<FieldingPosition>,
+    qualified_only: bool,
 ) -> rusqlite::Result<Vec<FieldingStats>> {
+    if qualified_only && season == 0 {
+        return Ok(Vec::new());
+    }
     // Career totals read the saved per-player cache; a season or position scope
     // sums the per-game cache instead of the fielding/running/entry logs.
     if season == 0 && position.is_none() {
         return load_totals(conn, league, team);
     }
-    load_per_game(conn, season, league, team, position)
+    load_per_game(conn, season, league, team, position, qualified_only)
 }
 
 fn map_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FieldingStats> {
@@ -55,7 +62,7 @@ fn map_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FieldingStats> {
 }
 
 fn load_totals(conn: &Connection, league: u16, team: u16) -> rusqlite::Result<Vec<FieldingStats>> {
-    let players = super::statistics_repository::historical_players(conn)?;
+    let players = historical_players(conn)?;
     conn.prepare(&format!(
         "SELECT s.player_id, pi.first_name, pi.last_name, t.name,
                 s.games, s.putouts, s.assists, s.errors, s.double_plays, s.passed_balls,
@@ -77,21 +84,61 @@ fn load_per_game(
     league: u16,
     team: u16,
     position: Option<FieldingPosition>,
+    qualified_only: bool,
 ) -> rusqlite::Result<Vec<FieldingStats>> {
     let (position, outfield) = match position {
         Some(FieldingPosition::Outfielder) => (None, true),
         Some(FieldingPosition::Position(position)) => (Some(position), false),
         None => (None, false),
     };
-    let players = super::statistics_repository::historical_players(conn)?;
+    let players = historical_players(conn)?;
+    let game_filter = if season == 0 {
+        "1"
+    } else {
+        "game_id IN (SELECT id FROM completed)"
+    };
+    let (regular_games, qualification_ctes, qualification_filter) = if qualified_only {
+        (
+            format!(" AND {COMPLETED_REGULAR_GAME}"),
+            // Each position qualifies on its own. Outfield appearances are grouped
+            // by game, even if a player switched outfield positions mid-game.
+            // The game thresholds use integer division rounded to the nearest game.
+            format!(
+                ", {TEAM_GAMES_CTE}, fielding_games AS (
+                    SELECT player_id,
+                           CASE WHEN position IN ('LF', 'CF', 'RF') THEN 'OF' ELSE position END AS position_group,
+                           COUNT(DISTINCT game_id) AS games
+                    FROM cache GROUP BY player_id, position_group
+                 ), pitching_outs AS (
+                    SELECT p.player_id, SUM(p.outs) AS outs FROM game_pitching_stat_cache p
+                    JOIN completed g ON g.id = p.game_id GROUP BY p.player_id
+                 ), qualified_players AS (
+                    SELECT f.player_id FROM fielding_games f
+                    JOIN {players} player ON player.id = f.player_id
+                    JOIN team_games t ON t.team_id = player.team_id
+                    LEFT JOIN pitching_outs s ON s.player_id = f.player_id
+                    WHERE CASE f.position_group
+                        WHEN 'P' THEN {QUALIFIED_PITCHING_RULE}
+                        WHEN 'C' THEN f.games >= (t.games + 1) / 2
+                        ELSE f.games >= (2 * t.games + 1) / 3
+                    END
+                 )"
+            ),
+            "AND pi.id IN (SELECT player_id FROM qualified_players)",
+        )
+    } else {
+        (String::new(), String::new(), "")
+    };
     conn.prepare(&format!(
-        "WITH cache AS MATERIALIZED (
+        "WITH completed AS (
+            SELECT id, away_team_id, home_team_id FROM game WHERE season = :season{regular_games}
+         ), cache AS MATERIALIZED (
             SELECT game_id, player_id, position, putouts, assists, errors, double_plays, passed_balls
             FROM game_fielding_stat_cache
-            WHERE (:season = 0 OR game_id IN (SELECT id FROM game WHERE season = :season))
+            WHERE {game_filter}
               AND (:outfield = 0 OR position IN ('LF', 'CF', 'RF'))
               AND (:position IS NULL OR position = :position)
-         )
+         ){qualification_ctes}
          SELECT pi.id, pi.first_name, pi.last_name, t.name,
                 COUNT(DISTINCT c.game_id) AS games,
                 COALESCE(SUM(c.putouts), 0), COALESCE(SUM(c.assists), 0),
@@ -103,6 +150,7 @@ fn load_per_game(
          JOIN team t ON t.id = pi.team_id
          WHERE (:league = 0 OR t.league_id = :league)
            AND (:team = 0 OR pi.team_id = :team)
+           {qualification_filter}
          GROUP BY pi.id
          ORDER BY pi.id",
     ))?
@@ -122,6 +170,93 @@ fn load_per_game(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qualifications_use_regular_season_games_per_team_and_position() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE team (id INTEGER PRIMARY KEY, league_id INTEGER, name TEXT);
+             CREATE TABLE player_info (id INTEGER PRIMARY KEY, team_id INTEGER, first_name TEXT, last_name TEXT);
+             CREATE TABLE season_turnover (outgoing INTEGER PRIMARY KEY, team_id INTEGER);
+             CREATE TABLE game (id INTEGER PRIMARY KEY, season INTEGER, away_team_id INTEGER,
+                                home_team_id INTEGER, game_type TEXT, actual_date TEXT);
+             INSERT INTO team VALUES (1,1,'Aces'),(2,2,'Bees'),(3,1,'Cats');
+             INSERT INTO player_info VALUES
+                 (1,1,'Qualified catcher',''),(2,1,'Two-game catcher',''),
+                 (3,1,'Qualified shortstop',''),(4,1,'Utility infielder',''),
+                 (5,NULL,'Qualified outfielder',''),(6,1,'Two-game outfielder',''),
+                 (7,1,'Qualified pitcher',''),(8,1,'Short of innings',''),
+                 (9,2,'Four-game team catcher','');
+             INSERT INTO season_turnover VALUES (5,1);
+             INSERT INTO game VALUES
+                 (1,2026,1,2,'Regular','2026-04-01'),(2,2026,2,1,'Regular','2026-04-02'),
+                 (3,2026,1,2,'Regular','2026-04-03'),(4,2026,1,2,'Regular','2026-04-04'),
+                 (5,2026,3,1,'Regular','2026-04-05'),
+                 (6,2026,1,2,'Exhibition','2026-03-01'),(7,2026,1,2,'Regular',NULL),
+                 (8,2026,1,2,'Regular','1900-01-01'),(9,2027,1,2,'Regular','2027-04-01');
+             CREATE TABLE game_pitching_stat_cache (game_id INTEGER, player_id INTEGER, outs INTEGER);
+             INSERT INTO game_pitching_stat_cache VALUES (1,7,9),(2,7,6),(1,8,14),(6,8,3),(9,8,3);",
+        )
+        .unwrap();
+        conn.execute_batch(
+            "CREATE TABLE game_fielding_stat_cache (
+                game_id INTEGER, player_id INTEGER, position TEXT,
+                putouts INTEGER DEFAULT 0, assists INTEGER DEFAULT 0, errors INTEGER DEFAULT 0,
+                double_plays INTEGER DEFAULT 0, passed_balls INTEGER DEFAULT 0
+             );
+             INSERT INTO game_fielding_stat_cache (game_id,player_id,position) VALUES
+                 (1,1,'C'),(2,1,'C'),(3,1,'C'),
+                 (1,2,'C'),(2,2,'C'),(6,2,'C'),(7,2,'C'),(8,2,'C'),(9,2,'C'),
+                 (1,3,'SS'),(2,3,'SS'),(3,3,'SS'),
+                 (1,4,'SS'),(2,4,'SS'),(3,4,'SB'),
+                 (1,5,'LF'),(1,5,'CF'),(2,5,'CF'),(3,5,'RF'),
+                 (1,6,'LF'),(1,6,'CF'),(2,6,'RF'),
+                 (1,7,'P'),(2,7,'P'),(1,8,'P'),
+                 (1,9,'C'),(2,9,'C');",
+        )
+        .unwrap();
+
+        let qualified = |league, team, position| {
+            load(&conn, 2026, league, team, position, true)
+                .unwrap()
+                .into_iter()
+                .map(|stats| (stats.first_name, stats.games))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            qualified(0, 1, None),
+            [
+                ("Qualified catcher".into(), 3),
+                ("Qualified shortstop".into(), 3),
+                ("Qualified outfielder".into(), 3),
+                ("Qualified pitcher".into(), 2),
+            ],
+        );
+        for (position, name, games) in [
+            (
+                FieldingPosition::Position(Position::C),
+                "Qualified catcher",
+                3,
+            ),
+            (
+                FieldingPosition::Position(Position::SS),
+                "Qualified shortstop",
+                3,
+            ),
+            (FieldingPosition::Outfielder, "Qualified outfielder", 3),
+            (
+                FieldingPosition::Position(Position::P),
+                "Qualified pitcher",
+                2,
+            ),
+        ] {
+            assert_eq!(qualified(1, 0, Some(position)), [(name.into(), games)]);
+        }
+        assert_eq!(
+            qualified(2, 0, None),
+            [("Four-game team catcher".into(), 2)]
+        );
+    }
 
     #[test]
     fn fielding_credits_follow_the_play_and_the_active_defense() {
@@ -188,7 +323,7 @@ mod tests {
         crate::repositories::fielding_stat_cache::rebuild(&conn).unwrap();
 
         let rows = |season, league, team, position| {
-            load(&conn, season, league, team, position)
+            load(&conn, season, league, team, position, false)
                 .unwrap()
                 .into_iter()
                 .map(|s| {
@@ -246,7 +381,7 @@ mod tests {
             ),
             (2026, Some(FieldingPosition::Outfielder), vec![Position::LF]),
         ] {
-            let shortstop = load(&conn, season, 2, 2, filter)
+            let shortstop = load(&conn, season, 2, 2, filter, false)
                 .unwrap()
                 .into_iter()
                 .find(|stats| stats.first_name == "Short")
