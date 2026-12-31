@@ -7,8 +7,6 @@ use std::collections::BTreeMap;
 pub(crate) const REST_DAYS: i64 = 4;
 pub(crate) const ROTATION_SIZE: usize = 6;
 pub(crate) const SETUP_SLOTS: usize = 2;
-#[cfg(feature = "gui")]
-pub(crate) const MIN_OTHER_SLOTS: usize = 6;
 pub(crate) const PINCH_HITTERS: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
