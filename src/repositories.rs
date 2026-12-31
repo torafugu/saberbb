@@ -31,6 +31,7 @@ pub mod position_player_workload;
 
 pub mod simulation_settings;
 pub(crate) mod game_mode;
+pub(crate) mod manager_office;
 pub(crate) mod pitcher_roles;
 pub(crate) mod bullpen;
 

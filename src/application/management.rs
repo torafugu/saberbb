@@ -16,6 +16,8 @@ pub use founding::founding_draft;
 pub(crate) mod pitching;
 #[cfg(feature = "gui")]
 pub(crate) mod live;
+#[cfg(feature = "gui")]
+pub(crate) mod manager_office;
 pub use leagues::{create_leagues, league_teams, team_limit};
 
 #[derive(Clone, Debug)]
@@ -123,6 +125,7 @@ fn clear_personnel(tx: &rusqlite::Connection) -> Result<()> {
     crate::repositories::development::clear(tx)?;
     if tx.table_exists(None, "bullpen_policy")? { tx.execute("DELETE FROM bullpen_policy", [])?; }
     if tx.table_exists(None, "pitcher_roles")? { tx.execute("DELETE FROM pitcher_roles", [])?; }
+    if tx.table_exists(None, "manager_office")? { tx.execute("DELETE FROM manager_office", [])?; }
     if tx.table_exists(None, "registration_history")? {
         tx.execute("DELETE FROM registration_history", [])?;
     }

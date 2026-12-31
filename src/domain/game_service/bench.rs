@@ -1,10 +1,13 @@
 //! Game-day eligibility, including the starters. First-team registration is unchanged.
 use super::*;
 pub(crate) use crate::domain::shared::coverage::missing;
-use crate::domain::shared::coverage::{Roles, cover};
+use crate::domain::shared::coverage::{self, Roles};
 use crate::domain::shared::{pitcher_fatigue::PitcherFatigue, player::Player, team::Team};
 use crate::domain::strategy::pitcher_evaluation::{PitcherAttributeRating, rotation_score};
-use crate::domain::strategy::pitching_usage::{PitcherRole, Plan};
+use crate::domain::strategy::{
+    manager_office::{BattingOrder, REST_DAYS},
+    pitching_usage::{PitcherRole, Plan, RELIEF_FATIGUE_THRESHOLD},
+};
 
 pub(crate) const LIMIT: usize = 26;
 const PITCHERS: usize = 10;
@@ -13,7 +16,7 @@ pub(crate) fn history(
     repo: &impl GameScheduleReader,
     game: &GameSchedule,
 ) -> Result<ReplayPregame> {
-    Ok(ReplayPregame {
+    let mut history = ReplayPregame {
         bullpen: crate::perf::measure("history.bullpen", || repo.bullpen_history(game))?,
         pitcher_roles: crate::perf::measure("history.pitcher_roles", || repo.pitcher_roles(game))?,
         pitcher_loads: crate::perf::measure("history.pitcher_loads", || repo.load_pitcher_workload(game))?,
@@ -21,7 +24,9 @@ pub(crate) fn history(
         position_fatigue: crate::perf::measure("history.position_fatigue", || repo.load_position_player_fatigue(game))?,
         batting_form: crate::perf::measure("history.batting_form", || repo.load_recent_batting_form(game))?,
         ..Default::default()
-    })
+    };
+    repo.load_manager_office(game, &mut history)?;
+    Ok(history)
 }
 
 pub(crate) fn fatigue(p: &Player, history: &ReplayPregame) -> f64 {
@@ -39,14 +44,38 @@ pub(crate) fn fatigue(p: &Player, history: &ReplayPregame) -> f64 {
 }
 
 pub(crate) fn plan(team: &Team, history: &ReplayPregame, speed: f64) -> Plan {
-    PitchingStaff::new(
+    let staff = PitchingStaff::new(
         team,
         &history.pitcher_loads,
         speed,
         PitcherAttributeWeights::default(),
         &history.pitching_stats,
-    )
-    .plan(team, &history.pitcher_roles, &history.bullpen)
+    );
+    let Some(office) = history.manager_office.as_ref().filter(|plan| plan.team == team.id) else {
+        return staff.plan(team, &history.pitcher_roles, &history.bullpen);
+    };
+    let mut roles = history.pitcher_roles.clone();
+    roles.extend(office.rotation.starters.iter().copied().map(|id| (id, PitcherRole::Starter)));
+    let preferred = starter(team, history);
+    if let Some(id) = preferred {
+        roles.insert(id, PitcherRole::Starter);
+    }
+    let mut plan = staff.plan(team, &roles, &history.bullpen);
+    plan.starter = preferred.or(plan.starter);
+    plan
+}
+
+pub(super) fn starter(team: &Team, history: &ReplayPregame) -> Option<i64> {
+    let office = history.manager_office.as_ref().filter(|plan| plan.team == team.id)?;
+    office.rotation.next(office.last_primary, |id| {
+        office.last_starts.get(&id).is_none_or(|&last| (history.bullpen.today - last).num_days() > REST_DAYS)
+            && team.players.iter().any(|p| p.info.id == id && p.can_play(Position::P)
+                && fatigue(p, history) < RELIEF_FATIGUE_THRESHOLD)
+    })
+}
+
+pub(super) fn batting_order<'a>(team: &Team, history: &'a ReplayPregame) -> Option<&'a BattingOrder> {
+    history.manager_office.as_ref().filter(|plan| plan.team == team.id)?.order.as_ref()
 }
 
 #[cfg(test)]
@@ -103,7 +132,15 @@ pub(crate) fn select(
     let mut ids = BTreeSet::new();
     // Cover the entire field with distinct players before filling spare slots.
     let roles: Vec<_> = bats.iter().map(|b| b.1).collect();
-    for index in cover(&roles).into_iter().flatten() {
+    let assigned = if let Some(order) = batting_order(team, history) {
+        let ids: Vec<_> = bats.iter().map(|b| b.0).collect();
+        let mut options = coverage::options(&roles);
+        // Pitchers are selected separately for the bench.
+        order.assign(&Position::ALL[1..], &mut options[1..], &ids)
+    } else {
+        coverage::cover(&roles)
+    };
+    for index in assigned.into_iter().flatten() {
         ids.insert(bats[index].0);
     }
     for b in bats.iter().filter(|b| b.1.allows(Position::C)).take(2) {
@@ -140,6 +177,11 @@ pub(crate) fn select(
         PITCHERS
     }
     .max(LIMIT.saturating_sub(bats.len()));
+    if let Some(id) = starter(team, history)
+        && let Some(index) = arms.iter().position(|a| a.0 == id)
+    {
+        arms[..=index].rotate_right(1);
+    }
     ids.extend(arms.iter().take(arm_count).map(|a| a.0));
     for (id, _, _) in bats {
         if ids.len() == LIMIT {
@@ -303,7 +345,7 @@ mod tests {
             batting_form: Some(&h.batting_form),
         };
         let mut rng = crate::domain::random_provider::FixedRng::new(0.);
-        let lineup = team.select_lineup(&mut rng, Some(1), Some(form)).unwrap();
+        let lineup = team.select_lineup(&mut rng, Some(1), Some(form), None).unwrap();
         assert!(lineup.players.iter().any(|p| p.id == 31));
     }
 
@@ -386,7 +428,7 @@ mod tests {
                 .count(),
             9
         );
-        staff.configure(Some(roles));
+        staff.configure(Some(roles), None);
         assert_eq!(staff.starter(), Some(id));
         let arm = |load, inning, lead, opening| {
             staff
@@ -420,7 +462,7 @@ mod tests {
             PitcherAttributeWeights::default(),
             &h.pitching_stats,
         );
-        staff.configure(Some(roles));
+        staff.configure(Some(roles), None);
         assert_eq!(staff.starter(), Some(21));
         assert!(
             staff

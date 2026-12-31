@@ -116,6 +116,10 @@ pub trait GameScheduleReader {
         Ok(BTreeMap::new())
     }
 
+    fn load_manager_office(&self, _game: &GameSchedule, _pregame: &mut ReplayPregame) -> Result<()> {
+        Ok(())
+    }
+
     fn load_pitcher_workload(&self, _game: &GameSchedule) -> Result<BTreeMap<i64, f64>, AppError> {
         Ok(Default::default())
     }
@@ -228,6 +232,7 @@ pub struct SqlGameRepository {
 
 #[derive(Clone, Default)]
 pub struct ReplayPregame {
+    pub(crate) manager_office: Option<crate::domain::strategy::manager_office::GamePlan>,
     pub bullpen: BullpenHistory,
     pub pitcher_roles: BTreeMap<i64, PitcherRole>,
     pub pitcher_loads: BTreeMap<i64, f64>,
@@ -456,6 +461,7 @@ impl SqlGameRepository {
                     pitching_stats: super::pitching_stat_cache::load_season_before_game(
                         conn, game,
                     )?,
+                    manager_office: None,
                 })
             })
             .collect()
@@ -882,6 +888,12 @@ impl GameScheduleReader for SqlGameRepository {
     fn pitcher_roles(&self, game: &GameSchedule) -> Result<BTreeMap<i64, PitcherRole>> {
         let conn = self.db_client.get_conn()?;
         super::pitcher_roles::read(&conn, game.away_team.id, game.home_team.id)
+    }
+
+    fn load_manager_office(&self, game: &GameSchedule, pregame: &mut ReplayPregame) -> Result<()> {
+        let conn = self.db_client.get_conn()?;
+        pregame.manager_office = super::manager_office::for_game(&conn, game)?;
+        Ok(())
     }
 
     fn load_pitcher_workload(&self, game: &GameSchedule) -> Result<BTreeMap<i64, f64>, AppError> {

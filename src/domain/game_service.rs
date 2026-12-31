@@ -432,6 +432,7 @@ impl ScheduledGameSimulation {
                 timing_reference,
                 settings.batter_pitch_adaptation,
                 self.bat_control_correction_retentions,
+                Some(pregame),
                 control,
             )
         };
@@ -702,6 +703,7 @@ pub fn simulate_game_with_pregame(
         settings.batter_pitch_adaptation,
         settings.bat_control_correction_retentions()?,
         None,
+        None,
     )
 }
 
@@ -728,6 +730,7 @@ fn simulate_staffed_game(
     batting_timing_or_reference: Option<(SeasonBattingReference, [bool; 2])>,
     batter_pitch_adaptation: PitchAdaptationMode,
     bat_control_correction_retentions: [f64; 2],
+    office_history: Option<&ReplayPregame>,
     control: Option<&mut dyn CountControl>,
 ) -> Result<GameResult> {
     let weights = PitcherAttributeWeights::default();
@@ -736,13 +739,16 @@ fn simulate_staffed_game(
     };
     let mut away = staff(&schedule.away_team);
     let mut home = staff(&schedule.home_team);
-    away.configure(away_plan);
-    home.configure(home_plan);
+    let preferred = |team| office_history.and_then(|history| bench::starter(team, history));
+    away.configure(away_plan, preferred(&schedule.away_team));
+    home.configure(home_plan, preferred(&schedule.home_team));
+    let order = |team| office_history.and_then(|history| bench::batting_order(team, history));
     let mut state = GameState::with_lineup_policy(
         rng,
         lineup_source.unwrap_or(&schedule),
         [away.starter(), home.starter()],
         pregame,
+        [order(&schedule.away_team), order(&schedule.home_team)],
     )?;
     state.game_result.bullpen.extend(away.usage().chain(home.usage()));
     for team in [&schedule.away_team, &schedule.home_team] {
@@ -1773,6 +1779,7 @@ mod tests {
                 fatigue: &tired_starters,
                 batting_form: None,
             }),
+            [None, None],
         )
         .unwrap();
         assert_eq!(rested.away_lineup.catcher().unwrap().id, 12);
@@ -1787,6 +1794,7 @@ mod tests {
                 fatigue: &loads,
                 batting_form: None,
             }),
+            [None, None],
         )
         .unwrap();
         let mut offense = PositionPlayers {
@@ -1973,6 +1981,50 @@ mod tests {
             assert_eq!(service.repo.save_calls, usize::from(indoor));
             assert_eq!(service.repo.update_calls, 1);
         }
+    }
+
+    #[test]
+    fn manager_office_applies_starting_order_rotation_and_spot_starter() -> Result<()> {
+        use crate::domain::{
+            strategy::manager_office::{BattingOrder, GamePlan, Rotation},
+            test_support::{game_schedule, player},
+        };
+        let mut game = game_schedule();
+        game.home_team.players.extend((201..=214).map(|id| player(id, Position::P, None)));
+        game.home_team.players.push(player(301, Position::C, None));
+        game.home_team.players.extend((401..=413).map(|id| player(id, Position::DH, None)));
+        let mut order = BattingOrder::default();
+        order.0[0].player = Some(301);
+        order.0.swap(0, 2);
+        let mut pregame = ReplayPregame {
+            manager_office: Some(GamePlan {
+                team: game.home_team.id,
+                rotation: Rotation { starters: vec![213, 212], reserves: vec![214] },
+                order: Some(order),
+                last_primary: Some(213),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        pregame.bullpen.today = game.planned_date;
+        for roles in [false, true] {
+            let settings = SimulationConfig { pitcher_roles: roles, player_form: false, ..Default::default() };
+            let simulation = ScheduledGameSimulation::new(settings)?;
+            for (in_recovery, expected) in [(false, 212), (true, 214)] {
+                let office = pregame.manager_office.as_mut().unwrap();
+                office.last_starts.clear();
+                if in_recovery {
+                    office.last_starts.insert(212, game.planned_date - chrono::Days::new(4));
+                }
+                let result = simulation.simulate_with_pregame(
+                    game.clone(), Box::new(RealRng::from_seed(17)), None, false, &pregame,
+                )?;
+                let entries = &result.player_entries;
+                assert!(entries.iter().any(|e| e.position == Position::P && e.player_id == expected && e.start_count_seq == 1));
+                assert!(entries.iter().any(|e| e.position == Position::C && e.player_id == 301 && e.batting_order == 3));
+            }
+        }
+        Ok(())
     }
 
     #[test]

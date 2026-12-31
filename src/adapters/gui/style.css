@@ -359,6 +359,11 @@ td .table-cell-action { border: 0; background: transparent; }
 .tabs.roster-tabs { column-gap:24px; }
 .roster-positions,.roster-tiers { display:flex; gap:7px; }
 .roster-positions { flex-wrap:wrap; }
+.manager-office-rotation { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(17rem,100%),1fr)); gap:1rem; }
+.manager-office-pick { display:grid; grid-template-columns:2rem minmax(0,1fr); align-items:center; margin-block:.4rem; }
+.manager-office-actions { display:flex; flex-wrap:wrap; gap:.5rem; }
+div.manager-office-actions { margin-top:1rem; }
+.manager-office-usage { border:0; padding:0; margin:0; min-width:0; }
 .game-bench { background:white; border:1px solid #d5dedc; border-radius:10px; padding:14px 16px; }
 .bench-heading { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
 .bench-heading h3 { margin:0; }

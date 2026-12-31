@@ -10,6 +10,7 @@ use crate::domain::shared::stadium::FieldingPositions;
 use crate::domain::strategy::position_player_usage::{
     ManagerLineupStrategy, PositionPlayerPregame,
 };
+use crate::domain::strategy::manager_office::BattingOrder;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use validator::Validate;
@@ -45,7 +46,7 @@ impl Team {
     }
 
     pub fn lineup(&mut self, rng: &mut dyn RandomProvider) -> Result<Lineup, GameError> {
-        self.select_lineup(rng, None, None)
+        self.select_lineup(rng, None, None, None)
     }
 
     pub(crate) fn select_lineup(
@@ -53,6 +54,7 @@ impl Team {
         rng: &mut dyn RandomProvider,
         starter: Option<i64>,
         pregame: Option<PositionPlayerPregame<'_>>,
+        order: Option<&BattingOrder>,
     ) -> Result<Lineup, GameError> {
         let mut players = Vec::new();
         let strategy = self
@@ -95,12 +97,22 @@ impl Team {
             }
             options.push(candidates);
         }
-        let assigned = coverage::assign(&options, self.players.len());
+        let assigned = if let Some(order) = order {
+            let ids: Vec<_> = self.players.iter().map(|p| p.info.id).collect();
+            order.assign(&Position::ALL, &mut options, &ids)
+        } else {
+            coverage::assign(&options, self.players.len())
+        };
         for (position, index) in Position::ALL.into_iter().zip(assigned) {
             let index = index.ok_or_else(|| GameError::NoPlayerFor(position.to_string()))?;
-            players.push(player_in_role(&self.players[index], position, None)?);
+            let batting_order = order.and_then(|order| order.0.iter().position(|slot| slot.position == position))
+                .map(|index| (index + 1) as u8);
+            players.push(player_in_role(&self.players[index], position, batting_order)?);
         }
 
+        if order.is_some() {
+            return Lineup::new(players);
+        }
         // Batting order continues to use swing speed.
         let mut batter_ids: Vec<(i64, f64)> = players
             .iter()
@@ -349,6 +361,7 @@ mod tests {
                     fatigue,
                     batting_form,
                 }),
+                None,
             )
             .unwrap()
             .players

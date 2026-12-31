@@ -236,15 +236,9 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
         (RosterTab::Staff, "staff", "監督・コーチ"),
     ];
     let mode = use_context::<super::app::GameMode>();
-    let controller = use_context::<super::management::Controller>();
     let observer = (mode.team)();
     let managed = observer == Some(team);
-    let mut saving = use_signal(|| false);
-    let mut error = use_signal(|| None::<String>);
-    let mut revision = use_signal(|| 0u32);
-    let disabled = saving() || (mode.saving)() || controller.state.read().busy;
-    let limit = crate::domain::registration::LIMIT;
-    let roster = use_resource(use_reactive((&team, &refresh, &revision(), &observer), |(team, _, _, _)| async move {
+    let roster = use_resource(use_reactive((&team, &refresh, &observer), |(team, _, _)| async move {
         blocking(move || {
             let players = viewing::players(team)?;
             let board = viewing::registration(team, &players)?;
@@ -252,17 +246,6 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
             Ok((players, viewing::manager_profile(team)?, status, board))
         }).await
     }));
-    let mut transfer = move |id: i64, promote: bool| {
-        if disabled || saving() { return; }
-        saving.set(true);
-        error.set(None);
-        spawn(async move {
-            let result = blocking(move || crate::application::management::change_registration(team, id, promote)).await;
-            error.set(result.err());
-            revision += 1;
-            saving.set(false);
-        });
-    };
     if let Some(id) = selected()
         && let Some(Ok((players, _, status, _))) = roster.read().as_ref()
         && status.staff.is_some() == observer.is_some()
@@ -325,10 +308,9 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
                             for position in &board.missing { "　" {position.long().to_string()} }
                         }
                     }
-                    if saving() || roster.pending() {
+                    if roster.pending() {
                         span {class:"loading", {tr("選手を読み込み中…")}}
                     }
-                    if let Some(message) = error() { ErrorPanel {message} }
                     section {class:"panel", div {class:"table-scroll",table {
                         {roster_header(false)}
                         tbody {for p in players.iter().filter(|p| {
@@ -346,24 +328,6 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
                                     }
                                 }
                                 td {
-                                    if managed {
-                                        {
-                                            let id = p.info.id;
-                                            let promote = !first_team();
-                                            let full = promote && board.active.len() >= limit;
-                                            let protected = !promote && board.protected.contains(&id);
-                                            rsx! {
-                                                button {
-                                                    id: format!("roster-move-{id}"),
-                                                    class: "roster-move",
-                                                    title: if protected { tr("交代要員なし") } else if full { tr("一軍の登録枠が満員です") } else { String::new() },
-                                                    disabled: disabled || protected || full || board.locked.contains_key(&id),
-                                                    onclick: move |_| transfer(id, promote),
-                                                    {tr(if promote { "一軍へ" } else { "二軍へ" })}
-                                                }
-                                            }
-                                        }
-                                    }
                                     if !first_team() && let Some(window) = status.training.get(&p.info.id) {
                                         div { class:"muted", {farm_summary(window.line(p, status.seed))} }
                                     }

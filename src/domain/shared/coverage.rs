@@ -70,7 +70,11 @@ pub(crate) fn assign(options: &[Vec<usize>], count: usize) -> Vec<Option<usize>>
 }
 
 pub(crate) fn cover(roles: &[Roles]) -> Vec<Option<usize>> {
-    let options = Position::ALL.map(|pos| {
+    assign(&options(roles), roles.len())
+}
+
+pub(crate) fn options(roles: &[Roles]) -> [Vec<usize>; Position::ALL.len()] {
+    Position::ALL.map(|pos| {
         let mut indices: Vec<_> = roles
             .iter()
             .enumerate()
@@ -79,8 +83,7 @@ pub(crate) fn cover(roles: &[Roles]) -> Vec<Option<usize>> {
             .collect();
         indices.sort_by_key(|&i| roles[i].primary != pos);
         indices
-    });
-    assign(&options, roles.len())
+    })
 }
 
 pub(crate) fn missing(roles: impl Iterator<Item = Roles>) -> Vec<Position> {
