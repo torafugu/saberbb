@@ -100,11 +100,27 @@ fn roster_header(staff: bool) -> Element {
             }
             if !staff {
                 th { style: "text-align:center", {tr("調子")} }
+                th { {tr("疲労")} }
                 th { {tr("怪我")} }
             }
             th { {tr("備考")} }
         } }
     }
+}
+
+fn fatigue_text(
+    fatigue: crate::repositories::season_workload::RosterFatigue,
+    administrator: bool,
+) -> String {
+    if administrator {
+        return format!("{:.5}", fatigue.ratio);
+    }
+    let percent = (fatigue.ratio * 10.0).round() * 10.0;
+    let days = fatigue.recovery_days;
+    bilingual(
+        format!("{percent:.0}%（全回復まで{days}日）"),
+        format!("{percent:.0}% ({days} d to recover)"),
+    )
 }
 
 pub(super) fn side_label(side: RL) -> String {
@@ -323,6 +339,7 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
                             tr {key:"{p.info.id}", td {button {id:format!("roster-{}",p.info.id),class:"roster-button",onclick:{let id=p.info.id;move |_|selected.set(Some(id))},"{p.info.full_name()}"}}
                                 {profile_cells(&p.info, status.date)}
                                 td { style: "text-align:center", {form_arrow(p, status)} }
+                                td { class:"roster-fatigue", {fatigue_text(status.fatigue.get(&p.info.id).copied().unwrap_or_default(), observer.is_none())} }
                                 td {
                                     for injury in status.injuries.iter().filter(|i| i.player_id == p.info.id) {
                                         div { {injury_text(injury.severity)} }
@@ -544,12 +561,18 @@ fn roster_renders_profiles_four_arrows_and_staff_columns() {
         let date = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
         let mut p = player(1, Position::P, None);
         p.info.throw_side = RL::Left;
+        let fatigue = crate::repositories::season_workload::RosterFatigue {
+            ratio: 0.74231,
+            recovery_days: 4,
+        };
         rsx! {
             table {
                 {roster_header(false)}
                 tbody { tr {
                     {profile_cells(&p.info, date)}
                     td { for cycle in [Hot, AfterHot, Cold, AfterCold] { {cycle_arrow(cycle)} } }
+                    td { {fatigue_text(fatigue, true)} }
+                    td { {fatigue_text(fatigue, false)} }
                     for severity in [InjurySeverity::Mild, InjurySeverity::Moderate, InjurySeverity::Severe] {
                         td { {injury_text(severity)} }
                     }
@@ -565,9 +588,11 @@ fn roster_renders_profiles_four_arrows_and_staff_columns() {
     assert!(players.contains("<td>左</td><td>右</td>"));
     assert!(players.contains("<td>軽症</td><td>中等症</td><td>重症</td>"));
     assert!(players.contains("text-align:center"));
-    for label in ["調子", "怪我"] {
+    for label in ["調子", "疲労", "怪我"] {
         assert!(players.contains(label) && !staff.contains(label));
     }
+    assert!(players.contains("調子</th><th>疲労</th><th>怪我"));
+    assert!(players.contains("<td>0.74231</td><td>70%（全回復まで4日）</td>"));
     assert!(players.contains("備考") && staff.contains("備考"));
     for (span, (size, arrow)) in players.split("<span").skip(1).zip([
         ("24px", "↑"),

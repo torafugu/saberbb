@@ -427,6 +427,7 @@ fn player_views_respect_mode() {
             form_enabled: true,
             injuries: vec![],
             training: Default::default(),
+            fatigue: Default::default(),
             grades: Default::default(),
             staff: Staff::load(&db, 1).unwrap(),
             growth: History::load(&db, 1, !staff_mode).unwrap(),

@@ -2,14 +2,14 @@
 //! advance through committed games, never through speculative simulation results.
 use super::pitcher_workload::pitch_equivalents;
 use crate::domain::{
-    shared::{game::GameSchedule, pitcher_fatigue::PitcherFatigue, team::Team},
+    shared::{game::GameSchedule, pitcher_fatigue::PitcherFatigue, player::Player, team::Team},
     strategy::{
         bullpen::extra_ratio,
         position_player_usage::{PositionPlayerRecovery, PositionPlayerWorkload},
     },
 };
-use chrono::NaiveDate;
-use rusqlite::{Connection, Result, params};
+use chrono::{Days, NaiveDate};
+use rusqlite::{Connection, OptionalExtension, Result, params};
 use std::{collections::BTreeMap, sync::Mutex};
 
 type Slot = (NaiveDate, u16, u32);
@@ -110,12 +110,12 @@ impl Cache {
 // After initialization the small date window is the cheaper starting point.
 fn workload_queries(initial: bool) -> &'static [String; 3] {
     use std::sync::LazyLock;
-    static INITIAL: LazyLock<[String; 3]> = LazyLock::new(|| build_queries(true));
-    static INCREMENTAL: LazyLock<[String; 3]> = LazyLock::new(|| build_queries(false));
+    static INITIAL: LazyLock<[String; 3]> = LazyLock::new(|| build_queries(true, true, true));
+    static INCREMENTAL: LazyLock<[String; 3]> = LazyLock::new(|| build_queries(false, true, true));
     if initial { &INITIAL } else { &INCREMENTAL }
 }
 
-fn build_queries(initial: bool) -> [String; 3] {
+fn build_queries(initial: bool, has_pitches: bool, has_pickoffs: bool) -> [String; 3] {
     let mode = if initial {
         "NOT MATERIALIZED"
     } else {
@@ -144,21 +144,30 @@ fn build_queries(initial: bool) -> [String; 3] {
             )
         }
     };
+    let (bullpen_join, actual_pitches) = if has_pitches {
+        (
+            "LEFT JOIN game_pitcher_workload w ON w.game_id=b.game_id AND w.player_id=b.player_id",
+            "COALESCE(w.pitches,0)",
+        )
+    } else {
+        ("", "0")
+    };
+    let pickoffs = if has_pickoffs { "w.pickoffs" } else { "0" };
     [
         format!("{games}
             SELECT w.player_id,g.actual_date,w.fielding,w.running,w.batting
             {} WHERE p.team_id=?1 ORDER BY g.actual_date,g.slot,g.id",
             source("game_position_player_workload", "w")),
         format!("{games}
-            SELECT w.player_id,g.actual_date,w.pitches,w.pickoffs,w.reference_pitches,COALESCE(s.stamina,0.)
+            SELECT w.player_id,g.actual_date,w.pitches,{pickoffs},w.reference_pitches,COALESCE(s.stamina,0.)
             {} LEFT JOIN pitcher_info s ON s.player_id=p.id
             WHERE p.team_id=?1 ORDER BY g.actual_date,g.slot,g.id",
             source("game_pitcher_workload", "w")),
         format!("{games}
-            SELECT b.player_id,g.actual_date,COALESCE(w.pitches,0),COALESCE(w.pickoffs,0),
+            SELECT b.player_id,g.actual_date,{actual_pitches},COALESCE({pickoffs},0),
                    b.reference_pitches,COALESCE(s.stamina,0.),b.warmup,b.slow_share,b.rowid
             {} LEFT JOIN pitcher_info s ON s.player_id=p.id
-            LEFT JOIN game_pitcher_workload w ON w.game_id=b.game_id AND w.player_id=b.player_id
+            {bullpen_join}
             WHERE p.team_id=?1 AND (b.warmup>0 OR b.slow_share>0)",
             source("game_bullpen", "b")),
     ]
@@ -192,47 +201,72 @@ impl History {
         } else {
             "workload.incremental"
         });
-        let from = self.until.unwrap_or((NaiveDate::MIN, 0, 0));
-        let args = params![team.id, from.0, from.1, from.2, until.0, until.1, until.2];
-        let [positions_sql, pitches_sql, bullpen_sql] = workload_queries(self.until.is_none());
-        let mut positions = conn.prepare_cached(positions_sql)?;
-        let mut rows = positions.query(args)?;
-        while let Some(row) = rows.next()? {
-            let id: i64 = row.get(0)?;
-            let Some(player) = team.players.iter().find(|p| p.info.id == id) else {
-                continue;
-            };
-            let day: NaiveDate = row.get(1)?;
-            let (last, state) = self
-                .fielders
-                .entry(id)
-                .or_insert_with(|| (day, Default::default()));
-            state.recover((day - *last).num_days(), day, &player.info);
-            state.add_workload(PositionPlayerWorkload {
-                fielding: row.get(2)?,
-                running: row.get(3)?,
-                batting: row.get(4)?,
-            });
-            *last = day;
-        }
-        let mut pitches = conn.prepare_cached(pitches_sql)?;
-        for row in pitches.query_map(args, Appearance::read)? {
-            self.pitches.push(row?);
-        }
-        let mut bullpen = conn.prepare_cached(bullpen_sql)?;
-        let mut rows = bullpen.query(args)?;
-        while let Some(row) = rows.next()? {
-            // Overlapping calendars can interleave old and new rows.
-            self.bullpen.insert(
-                row.get(8)?,
-                Preparation {
-                    load: Appearance::read(row)?,
-                    warmup: row.get(6)?,
-                    share: row.get(7)?,
-                },
-            );
-        }
+        self.read(
+            conn,
+            team.id,
+            &team.players,
+            until,
+            workload_queries(self.until.is_none())
+                .each_ref()
+                .map(|sql| Some(sql.as_str())),
+        )?;
         self.until = Some(until);
+        Ok(())
+    }
+
+    fn read(
+        &mut self,
+        conn: &Connection,
+        team: u16,
+        players: &[Player],
+        until: Slot,
+        [positions, pitches, bullpen]: [Option<&str>; 3],
+    ) -> Result<()> {
+        let from = self.until.unwrap_or((NaiveDate::MIN, 0, 0));
+        let args = params![team, from.0, from.1, from.2, until.0, until.1, until.2];
+        if let Some(sql) = positions {
+            let mut statement = conn.prepare_cached(sql)?;
+            let mut rows = statement.query(args)?;
+            while let Some(row) = rows.next()? {
+                let id: i64 = row.get(0)?;
+                let Some(player) = players.iter().find(|p| p.info.id == id) else {
+                    continue;
+                };
+                let day: NaiveDate = row.get(1)?;
+                let (last, state) = self
+                    .fielders
+                    .entry(id)
+                    .or_insert_with(|| (day, Default::default()));
+                state.recover((day - *last).num_days(), day, &player.info);
+                state.add_workload(PositionPlayerWorkload {
+                    fielding: row.get(2)?,
+                    running: row.get(3)?,
+                    batting: row.get(4)?,
+                });
+                *last = day;
+            }
+        }
+        if let Some(sql) = pitches {
+            let mut statement = conn.prepare_cached(sql)?;
+            for row in statement.query_map(args, Appearance::read)? {
+                self.pitches.push(row?);
+            }
+        }
+        if let Some(sql) = bullpen {
+            let mut statement = conn.prepare_cached(sql)?;
+            let mut rows = statement.query(args)?;
+            while let Some(row) = rows.next()? {
+                // Overlapping calendars can interleave old and new rows.
+                self.bullpen.insert(
+                    row.get(8)?,
+                    Preparation {
+                        load: Appearance::read(row)?,
+                        warmup: row.get(6)?,
+                        share: row.get(7)?,
+                    },
+                );
+            }
+        }
         Ok(())
     }
 
@@ -272,6 +306,112 @@ impl Appearance {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RosterFatigue {
+    pub ratio: f64,
+    pub recovery_days: u64,
+}
+
+// Recovery is exponential. Treat less than one percent of the reference load as rested.
+const RESTED_RATIO: f64 = 0.01;
+
+pub(crate) fn roster_fatigue(
+    conn: &Connection,
+    team: u16,
+    players: &[Player],
+) -> Result<BTreeMap<i64, RosterFatigue>> {
+    let today: Option<NaiveDate> = conn
+        .query_row(
+            "SELECT COALESCE(
+                (SELECT MAX(actual_date) FROM game WHERE season=s.current_season AND actual_date!='1900-01-01'),
+                (SELECT MIN(planned_date) FROM game WHERE season=s.current_season AND actual_date IS NULL)
+             ) FROM game_season s LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(today) = today else {
+        return Ok(BTreeMap::new());
+    };
+
+    let has_positions = conn.table_exists(None, "game_position_player_workload")?;
+    let has_pitches = conn.table_exists(None, "game_pitcher_workload")?;
+    let has_pickoffs = has_pitches
+        && super::fielding_scoring::has_column(conn, "game_pitcher_workload", "pickoffs")?;
+    let has_bullpen = conn.table_exists(None, "game_bullpen")?;
+    let [positions, pitches, bullpen] = build_queries(true, has_pitches, has_pickoffs);
+    let mut history = History::default();
+    // Include all committed workloads on the current date, including doubleheaders.
+    history.read(
+        conn,
+        team,
+        players,
+        (today, u16::MAX, u32::MAX),
+        [
+            has_positions.then_some(&positions),
+            has_pitches.then_some(&pitches),
+            has_bullpen.then_some(&bullpen),
+        ],
+    )?;
+
+    let mut loads = Loads::new();
+    history.pitching(today, &mut loads);
+    let mut recovering_pitchers = Vec::new();
+    let mut result = BTreeMap::new();
+    for player in players {
+        let id = player.info.id;
+        let fatigue = if let Some(pitcher) = &player.defense_skills.pitcher {
+            let reference = PitcherFatigue::reference_pitches(pitcher.stamina);
+            let ratio = loads.get(&id).copied().unwrap_or_default() / reference;
+            if ratio >= RESTED_RATIO {
+                recovering_pitchers.push((id, reference));
+            }
+            RosterFatigue {
+                ratio,
+                recovery_days: 0,
+            }
+        } else if let Some(&(last_game, state)) = history.fielders.get(&id) {
+            let estimate = |days| {
+                let date = today + Days::new(days);
+                let mut recovery = state;
+                recovery.recover((date - last_game).num_days(), date, &player.info);
+                recovery.fatigue()
+            };
+            let ratio = estimate(0);
+            let mut recovery_days = 0;
+            let mut remaining = ratio;
+            while remaining >= RESTED_RATIO {
+                recovery_days += 1;
+                remaining = estimate(recovery_days);
+            }
+            RosterFatigue {
+                ratio,
+                recovery_days,
+            }
+        } else {
+            RosterFatigue::default()
+        };
+        result.insert(id, fatigue);
+    }
+
+    for days in 1.. {
+        if recovering_pitchers.is_empty() {
+            break;
+        }
+        loads.clear();
+        history.pitching(today + Days::new(days), &mut loads);
+        recovering_pitchers.retain(|&(id, reference)| {
+            if loads[&id] / reference >= RESTED_RATIO {
+                return true;
+            }
+            result.get_mut(&id).unwrap().recovery_days = days;
+            false
+        });
+    }
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,6 +443,83 @@ mod tests {
             INSERT INTO game_position_player_workload VALUES(1,7,3,2,1),(2,7,4,2,2),(3,7,6,0,2);
             INSERT INTO game_bullpen VALUES(2,2,1,8,'Setup',10,0.2,95,0,0),(1,1,2,7,'Setup',6,0.3,100,0,0);")?;
         Ok(conn)
+    }
+
+    #[test]
+    fn roster_fatigue_includes_same_day_work_and_projects_rest() -> Result<()> {
+        use crate::domain::{shared::player::Position, test_support::player};
+
+        let conn = fixture()?;
+        conn.execute_batch(
+            "ALTER TABLE game ADD COLUMN season INTEGER DEFAULT 2026;
+             ALTER TABLE game ADD COLUMN planned_date TEXT DEFAULT '2026-04-01';
+             CREATE TABLE game_season(current_season INTEGER);
+             INSERT INTO game_season VALUES(2026);
+             INSERT INTO player_info VALUES(9,1),(10,1),(11,1);
+             INSERT INTO game(id,actual_date,seq) VALUES
+                (4,'2026-04-05',2),(5,NULL,1),(6,'1900-01-01',1);
+             INSERT INTO game_pitcher_workload VALUES(4,7,20,4,100),(5,7,400,0,100);
+             INSERT INTO game_position_player_workload VALUES(3,9,0.5,0.2,0.1),(5,9,9,0,0),(6,9,9,0,0);
+             INSERT INTO game_bullpen VALUES(4,1,1,10,'Setup',6,0.5,100,0,1);",
+        )?;
+        let mut pitcher = player(7, Position::P, None);
+        pitcher.defense_skills.pitcher.as_mut().unwrap().stamina = 0.7;
+        let mut fielder = player(9, Position::C, None);
+        fielder.info.base_recovery = 1.0;
+        let mut reliever = player(10, Position::P, None);
+        reliever.defense_skills.pitcher.as_mut().unwrap().stamina = 0.0;
+        let players = [pitcher, fielder, reliever, player(11, Position::SS, None)];
+        let report = roster_fatigue(&conn, 1, &players)?;
+        let ratio = 24.25 / 100.0 / 16.0
+            + extra_ratio(4, 100.0, 24.25, 6.0, 0.3)
+            + 76.5 / 105.0
+            + 21.0 / 100.0;
+        assert!((report[&7].ratio - ratio).abs() < 1e-12);
+        assert_eq!(report[&7].recovery_days, 8);
+        assert!((report[&9].ratio - 0.8).abs() < 1e-12);
+        assert_eq!(report[&9].recovery_days, 6);
+        assert!((report[&10].ratio - 0.06).abs() < 1e-12);
+        assert_eq!(report[&10].recovery_days, 5);
+        assert_eq!((report[&11].ratio, report[&11].recovery_days), (0.0, 0));
+
+        // A new active season with no completed games already reflects the offseason rest.
+        conn.execute_batch(
+            "UPDATE game_season SET current_season=2027;
+             INSERT INTO game VALUES(7,NULL,1,2027,'2027-04-01');",
+        )?;
+        let report = roster_fatigue(&conn, 1, &players)?;
+        assert!(
+            report
+                .values()
+                .all(|value| value.ratio < RESTED_RATIO && value.recovery_days == 0)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn roster_fatigue_reads_legacy_workloads_without_requiring_schema_changes() -> Result<()> {
+        use crate::domain::{shared::player::Position, test_support::player};
+
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE TABLE game_season(current_season INTEGER);
+             INSERT INTO game_season VALUES(2026);
+             CREATE TABLE game(id INTEGER PRIMARY KEY,actual_date TEXT,seq INTEGER,season INTEGER,planned_date TEXT);
+             INSERT INTO game VALUES(1,'2026-04-01',1,2026,'2026-04-01');
+             CREATE TABLE player_info(id INTEGER PRIMARY KEY,team_id INTEGER);
+             INSERT INTO player_info VALUES(7,1),(8,1);
+             CREATE TABLE pitcher_info(player_id INTEGER PRIMARY KEY,stamina REAL);
+             CREATE TABLE game_pitcher_workload(game_id,player_id,pitches,reference_pitches);
+             INSERT INTO game_pitcher_workload VALUES(1,7,50,100.0);",
+        )?;
+        let mut pitcher = player(7, Position::P, None);
+        pitcher.defense_skills.pitcher.as_mut().unwrap().stamina = 0.0;
+        let players = [pitcher, player(8, Position::C, None)];
+        let report = roster_fatigue(&conn, 1, &players)?;
+        assert_eq!(report[&7].ratio, 0.5);
+        assert_eq!(report[&7].recovery_days, 6);
+        assert_eq!(report[&8].ratio, 0.0);
+        Ok(())
     }
 
     #[test]
