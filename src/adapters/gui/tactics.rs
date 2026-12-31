@@ -11,7 +11,7 @@ use dioxus::prelude::*;
 use strum::IntoEnumIterator;
 
 mod defense;
-mod usage;
+pub(super) mod usage;
 mod roles;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -20,7 +20,6 @@ enum TacticsTab {
     Pitching,
     Defense,
     Baserunning,
-    PlayerUsage,
 }
 
 #[component]
@@ -32,7 +31,6 @@ pub(super) fn Tactics() -> Element {
         (Pitching, "tactics-pitching", "投球"),
         (Defense, "tactics-defense", "守備"),
         (Baserunning, "tactics-baserunning", "走塁"),
-        (PlayerUsage, "tactics-player-usage", "選手起用"),
     ];
     rsx! {
         div { class: "tabs", role: "group", aria_label: tr("戦術の種別"),
@@ -112,7 +110,6 @@ pub(super) fn Tactics() -> Element {
                     ].into_iter().map(|(label, description)| (label, tr(description))).collect::<Vec<_>>(),
                 }
             },
-            PlayerUsage => rsx! { usage::PlayerUsage {} },
         }
     }
 }

@@ -850,8 +850,8 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
     ]
     .map(|id| pitching.find(&format!("id=\"{id}\"")));
     anyhow::ensure!(
-        matches!(tab_positions, [Some(pitching), Some(defense), Some(running), Some(usage)]
-            if pitching < defense && defense < running && running < usage),
+        matches!(tab_positions, [Some(pitching), Some(defense), Some(running), None]
+            if pitching < defense && defense < running),
         "Defense must appear between Pitching and Baserunning"
     );
     h.click("tactics-defense").await?;
@@ -881,28 +881,6 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
             && h.html().matches("scope=\"row\"").count() == 16,
         "Baserunning must show steal and extra-base policies in English"
     );
-    // The legacy rotation criteria below are only displayed with roles disabled.
-    let mut usage_settings = original.clone();
-    usage_settings.pitcher_roles = false;
-    save_balance_settings(&usage_settings)?;
-    h.click("tactics-player-usage").await?;
-    let usage = h.html();
-    anyhow::ensure!(
-        usage.contains("Pitcher usage criteria")
-            && usage.contains("Batter and fielder usage criteria")
-            && usage.contains("Manager opening lineup strategies")
-            && usage.contains("Starting rotation")
-            && usage.contains("Relief pitching")
-            && usage.contains("Pinch hitting")
-            && usage.contains("once fatigue reaches 100%")
-            && usage.contains("from inning 7 with a score difference of at most 3 runs")
-            && usage.contains("<code>ConditionFirst</code>")
-            && usage.contains(">0.30</td>")
-            && usage.matches("scope=\"row\"").count() == 12
-            && !usage.contains("Player-level calling styles"),
-        "Player usage must show pitching and position-player rules and manager strategies"
-    );
-    h.save(output, "tactics-player-usage-english")?;
     h.language("ja-JP", "nav-7").await?;
     h.click("tactics-pitching").await?;
     anyhow::ensure!(
@@ -934,17 +912,6 @@ pub async fn snapshot_management(output: &Path) -> anyhow::Result<()> {
             && h.html().contains("一・三塁の重盗"),
         "Baserunning must show its Japanese label and policies after a language switch"
     );
-    h.click("tactics-player-usage").await?;
-    let usage = h.html();
-    anyhow::ensure!(
-        usage.contains("投手の起用基準")
-            && usage.contains("打者・野手の起用基準")
-            && usage.contains("監督の先発起用方針")
-            && usage.contains("選手起用"),
-        "Player usage must be available in Japanese after a language switch"
-    );
-    h.save(output, "tactics-player-usage-japanese")?;
-    save_balance_settings(&original)?;
     h.click("tactics-batting").await?;
     anyhow::ensure!(
         h.html().contains("選手レベルの打撃傾向")
@@ -1235,6 +1202,13 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
     h.click("nav-5").await?;
     h.input("team-filter", "change", &team.to_string()).await?;
     h.click("team-tab-roster").await?;
+    anyhow::ensure!(!h.html().contains("id=\"roster-move-") && h.html().contains("id=\"tier-tab-farm\""));
+    h.click("nav-7").await?;
+    let office = h.html();
+    anyhow::ensure!(office.contains("<h1>監督室</h1>") && !office.contains("tactics-batting")
+        && office.contains("打者・野手の起用基準") && office.contains("監督の先発起用方針"));
+    h.save(output, "office-usage")?;
+    h.click("office-registration").await?;
     let players = viewing::players(team)?;
     let board = viewing::registration(team, &players)?;
     let pitcher = |active: bool| players.iter().find(|p| p.defense_skills.position == Position::P
@@ -1245,40 +1219,54 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
                 .is_some_and(|(_, attrs)| attrs.split('>').next().unwrap().contains("disabled"))
         };
         let first = h.html();
-        anyhow::ensure!(first.contains(&format!("id=\"roster-move-{out}\"")) && !first.contains(&format!("id=\"roster-{incoming}\"")));
-        anyhow::ensure!(!first.contains("基準日") && !first.contains("登録日") && !first.contains("31 / 31"));
-        h.click("tier-tab-farm").await?;
-        h.click("position-tab-catchers").await?;
-        h.click("position-tab-staff").await?;
-        anyhow::ensure!(h.html().contains("class=\"manager\""));
-        h.click("position-tab-pitchers").await?;
+        anyhow::ensure!(first.contains(&format!("id=\"roster-move-{out}\"")) && !first.contains(&format!("id=\"office-player-{incoming}\"")));
+        h.click("office-farm").await?;
         anyhow::ensure!(disabled(&h.html(), incoming));
-        h.click("tier-tab-first").await?;
+        h.click("office-first").await?;
         h.click(&format!("roster-move-{out}")).await?;
-        anyhow::ensure!(!h.html().contains(&format!("id=\"roster-{out}\"")));
-        h.click("tier-tab-farm").await?;
+        anyhow::ensure!(!h.html().contains(&format!("id=\"office-player-{out}\"")));
+        h.click("office-farm").await?;
         h.save(output, "live-registration")?;
         anyhow::ensure!(disabled(&h.html(), out) && !disabled(&h.html(), incoming));
         let farm = h.html();
-        let row = farm.split_once(&format!("id=\"roster-move-{out}\"")).unwrap().1.split("</tr>").next().unwrap();
+        let row = farm.split_once(&format!("id=\"office-player-{out}\"")).unwrap().1.split("</tr>").next().unwrap();
         anyhow::ensure!(
-            row.contains("<small class=\"muted\">再登録可能日")
-                && row.contains(&(board.date + chrono::Days::new(10)).to_string())
-                && !row.contains("</td><td>"),
-            "the move button and eligibility date must share the notes column",
+            row.contains("再登録可能日") && row.contains(&(board.date + chrono::Days::new(10)).to_string()),
+            "the registration board must show the eligibility date",
         );
         h.click(&format!("roster-move-{incoming}")).await?;
-        anyhow::ensure!(!h.html().contains(&format!("id=\"roster-{incoming}\"")));
-        h.click("tier-tab-first").await?;
-        anyhow::ensure!(h.html().contains(&format!("id=\"roster-{incoming}\"")));
+        anyhow::ensure!(!h.html().contains(&format!("id=\"office-player-{incoming}\"")));
+        h.click("office-first").await?;
+        anyhow::ensure!(h.html().contains(&format!("id=\"office-player-{incoming}\"")));
         let updated = viewing::registration(team, &players)?;
         anyhow::ensure!(updated.active.contains(&incoming) && !updated.active.contains(&out));
     }
     let registered = viewing::registration(team, &players)?.active;
+    let starter = players.iter().rev().find(|p| registered.contains(&p.info.id) && p.can_play(Position::P)).unwrap();
+    let reserve = players.iter().find(|p| p.info.id != starter.info.id && registered.contains(&p.info.id) && p.can_play(Position::P)).unwrap();
+    h.click("office-rotation").await?;
+    h.input("office-pitcher-0", "change", &starter.info.id.to_string()).await?;
+    h.input("office-pitcher-6", "change", &reserve.info.id.to_string()).await?;
+    h.click("office-save-rotation").await?;
+    anyhow::ensure!(h.html().contains("設定を保存しました"));
+    h.save(output, "office-rotation")?;
+    h.click("office-batting-order").await?;
+    let catcher = players.iter().find(|p| registered.contains(&p.info.id) && p.can_play(Position::C)).unwrap();
+    h.input("office-hitter-0", "change", &catcher.info.id.to_string()).await?;
+    h.click("office-batting-down-0").await?;
+    h.click("office-save-order").await?;
+    anyhow::ensure!(h.html().contains("設定を保存しました"));
+    h.save(output, "office-batting-order")?;
+    let conn = db.get_conn()?;
+    let plan = crate::repositories::manager_office::load(&conn, team)?.unwrap();
+    drop(conn);
+    anyhow::ensure!(plan.rotation.starters == [starter.info.id] && plan.rotation.reserves == [reserve.info.id]);
+    anyhow::ensure!(plan.order.unwrap().0[1].player == Some(catcher.info.id));
     h.click("nav-9").await?;
     h.save(output,"live-schedule")?;
     anyhow::ensure!(h.html().contains("id=\"live-pause\"") && !h.html().contains("id=\"live-step\""));
     let preview = live::preview(team)?.unwrap();
+    anyhow::ensure!(preview.recommended.contains(&starter.info.id) && preview.recommended.contains(&catcher.info.id));
     let schedule = h.html();
     anyhow::ensure!(schedule.matches("id=\"bench-player-").count() == registered.len());
     for id in &registered {
@@ -1383,7 +1371,15 @@ pub async fn snapshot_live(output: &Path) -> anyhow::Result<()> {
     h.click("live-next").await?;
     h.click("live-play").await?;
     h.save(output,"live-first")?;
-    anyhow::ensure!(h.html().contains("data-count=\"1\"") && !h.html().contains("id=\"replay-next\""), "no first pitch");
+    let first_pitch = h.html();
+    anyhow::ensure!(first_pitch.contains("data-count=\"1\"") && !first_pitch.contains("id=\"replay-next\""), "no first pitch");
+    let lineup = first_pitch.split_once("class=\"replay-lineup lineup-home\"")
+        .and_then(|(_, table)| table.split_once("</table>")).map(|(table, _)| table)
+        .ok_or_else(|| anyhow::anyhow!("the managed team's opening lineup did not render"))?;
+    for (player, slot, position) in [(starter, "—", Position::P), (catcher, "2", Position::C)] {
+        anyhow::ensure!(lineup.contains(&format!("<td>{slot}</td><td>{position}</td><td><button id=\"live-player-{team}-{}\"", player.info.id)),
+            "automatic play did not use the office selection for {position}");
+    }
     tokio::time::sleep(Duration::from_millis(3100)).await;
     h.settle().await;
     h.click("live-pause").await?;

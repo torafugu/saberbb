@@ -205,6 +205,9 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
     ];
     let mode = use_context::<GameMode>();
     let manager = mode.team.read().is_some();
+    let heading = |destination| {
+        tr(if manager && destination == TACTICS_VIEW { "監督室" } else { headings[usize::from(destination)] })
+    };
     let navigation = [
         GAME_PROGRESS_VIEW,
         0,
@@ -257,7 +260,7 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
                             view.set(destination);
                             selected_game.set(None);
                         },
-                        strong { {tr(headings[usize::from(destination)])} }
+                        strong { {heading(destination)} }
                     }
                 }
             }
@@ -265,10 +268,10 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
         main {
             header { class:"topbar", div {
                     if !matches!(view(), TACTICS_VIEW | LABORATORY_VIEW | GAME_PROGRESS_VIEW) { p {class:"eyebrow","SEASON ARCHIVE / LIVE DATABASE"} }
-                    h1 { {tr(headings[usize::from(view())])} }
+                    h1 { {heading(view())} }
                 }
                 if view() == MANAGEMENT_VIEW { super::locale::LanguageSwitch {disabled:busy} }
-                if !matches!(view(), TACTICS_VIEW | GAME_PROGRESS_VIEW) {
+                if view() != GAME_PROGRESS_VIEW && (view() != TACTICS_VIEW || manager) {
                     button {id:format!("refresh"),class:"refresh",disabled:busy || (mode.saving)(),onclick:move |_|onrefresh.call(()),{tr("↻ 再読み込み")}}
                 }
             }
@@ -347,7 +350,9 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
                         super::game::LiveGame { team:id, active:live_active, dirty:live_dirty }
                     }
                 },
-                TACTICS_VIEW => rsx! { Tactics {} },
+                TACTICS_VIEW => if let Some(team) = (mode.team)() {
+                    rsx! { super::manager_office::ManagerOffice { key: "office-{team}-{refresh}", team } }
+                } else { rsx! { Tactics {} } },
                 LABORATORY_VIEW => rsx! { super::matchup_lab::MatchupLab {
                     key: "lab-{refresh}", leagues: catalog.leagues.clone(), teams: catalog.teams.clone(), busy
                 } },

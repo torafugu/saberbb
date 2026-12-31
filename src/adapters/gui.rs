@@ -9,6 +9,7 @@ mod tables;
 mod game;
 mod teams;
 mod tactics;
+mod manager_office;
 mod matchup_lab;
 
 pub const LIVE_HEAD: &str = concat!("<script>", include_str!("gui/game/presentation.js"), "</script>");

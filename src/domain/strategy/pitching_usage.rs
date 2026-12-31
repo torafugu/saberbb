@@ -63,6 +63,7 @@ pub(crate) struct PitchingStaff<'a> {
     candidates: Vec<Candidate<'a>>,
     rotation_size: usize,
     plan: Option<Plan>,
+    preferred_starter: Option<i64>,
 }
 
 impl<'a> PitchingStaff<'a> {
@@ -126,6 +127,7 @@ impl<'a> PitchingStaff<'a> {
             candidates,
             rotation_size,
             plan: None,
+            preferred_starter: None,
         }
     }
 
@@ -230,10 +232,17 @@ impl<'a> PitchingStaff<'a> {
         .map(|c| c.player.info.id)
     }
 
-    pub(crate) fn configure(&mut self, mut plan: Option<Plan>) {
+    pub(crate) fn configure(&mut self, mut plan: Option<Plan>, starter: Option<i64>) {
         if let Some(p) = &mut plan {
-            p.starter = self.choose(p);
+            p.starter = starter.or_else(|| self.choose(p));
+            if let Some(id) = starter {
+                p.roles.insert(id, PitcherRole::Starter);
+                if let Some(usage) = p.usage.get_mut(&id) {
+                    usage.role = PitcherRole::Starter;
+                }
+            }
         }
+        self.preferred_starter = starter;
         self.plan = plan;
     }
 
@@ -368,6 +377,9 @@ impl<'a> PitchingStaff<'a> {
     }
 
     pub(crate) fn starter(&self) -> Option<i64> {
+        if self.preferred_starter.is_some() {
+            return self.preferred_starter;
+        }
         if let Some(plan) = &self.plan {
             return plan.starter;
         }
