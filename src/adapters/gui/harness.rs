@@ -1374,6 +1374,14 @@ async fn snapshot_live_inner(output: &Path, office_only: bool) -> anyhow::Result
     anyhow::ensure!(h.html().contains("設定を保存しました"));
     h.save(output, "office-rotation")?;
     h.click("office-batting-order").await?;
+    let fielders = h.html();
+    let order_table = "id=\"office-order-table\"";
+    anyhow::ensure!(fielders.matches("id=\"office-fielder-").count() == 9);
+    anyhow::ensure!(!fielders.contains("id=\"office-fielder-P\"") && !fielders.contains("予想オーダー"));
+    let (before_table, table) = fielders.split_once(order_table).unwrap();
+    anyhow::ensure!(before_table.contains("id=\"office-fielder-C\""));
+    let table = table.split_once("</table>").unwrap().0;
+    anyhow::ensure!(!table.contains("<select") && table.matches("scope=\"row\"").count() == 9);
     h.click("office-auto-order").await?;
     h.click("office-save-order").await?;
     let conn = db.get_conn()?;
@@ -1383,9 +1391,22 @@ async fn snapshot_live_inner(output: &Path, office_only: bool) -> anyhow::Result
     h.click("office-reset-order").await?;
     let catcher = players.iter().find(|p| registered.contains(&p.info.id) && p.can_play(Position::C)).unwrap();
     let pinch = players.iter().rev().find(|p| p.info.id != catcher.info.id && registered.contains(&p.info.id) && p.can_play(Position::PH)).unwrap();
-    h.input("office-hitter-0", "change", &catcher.info.id.to_string()).await?;
+    h.input("office-fielder-C", "change", &catcher.info.id.to_string())
+        .await?;
     h.click("office-batting-down-0").await?;
-    anyhow::ensure!(h.html().matches("id=\"office-pinch-").count() == 3);
+    let reordered = h.html();
+    let (field, table) = reordered.split_once(order_table).unwrap();
+    let catcher_options = field
+        .split_once("id=\"office-fielder-C\"")
+        .unwrap()
+        .1
+        .split_once("</select>")
+        .unwrap()
+        .0;
+    anyhow::ensure!(catcher_options.contains(&format!("value=\"{}\" selected=true", catcher.info.id)));
+    let second = table.split_once("scope=\"row\">2</th>").unwrap().1.split_once("</tr>").unwrap().0;
+    anyhow::ensure!(second.contains(&format!("<td>{}</td>", catcher.info.full_name())));
+    anyhow::ensure!(reordered.matches("id=\"office-pinch-").count() == 3);
     h.input("office-pinch-0", "change", &pinch.info.id.to_string()).await?;
     h.click("office-save-order").await?;
     anyhow::ensure!(h.html().contains("設定を保存しました"));
