@@ -314,7 +314,10 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
                     ondate:move |next|games_date.set(Some(next)),
                 } },
                 1..=4 => statistics,
-                NOTICES_VIEW => rsx! { super::notices::Notices { key:"notices-{refresh}" } },
+                NOTICES_VIEW => rsx! { super::notices::Notices {
+                    key:"notices-{refresh}", leagues:catalog.leagues.clone(), teams:catalog.teams.clone(),
+                    processed_seasons:catalog.seasons.clone()
+                } },
                 5 => rsx! { Teams { key: "team-{team()}", team: team(), refresh, tab: team_tab, {statistics} } },
                 GAME_PROGRESS_VIEW => rsx! {
                     if let Some(id) = (mode.team)() {

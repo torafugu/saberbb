@@ -25,6 +25,7 @@ use crate::domain::shared::{
 };
 use crate::repositories::registration::notices::Notice;
 use chrono::{Datelike, NaiveDate};
+use std::collections::BTreeSet;
 
 fn heading(date: NaiveDate) -> String {
     let weekday =
@@ -141,9 +142,15 @@ fn day_table(rows: &[&Notice]) -> Element {
 }
 
 #[component]
-pub(super) fn Notices() -> Element {
+pub(super) fn Notices(
+    leagues: Vec<viewing::Choice>,
+    teams: Vec<viewing::Choice>,
+    processed_seasons: Vec<u16>,
+) -> Element {
     let notices = use_resource(|| async { blocking(viewing::notices).await });
-    let mut month = use_signal(String::new);
+    let mut season = use_signal(|| None::<i32>);
+    let mut league = use_signal(|| 0u16);
+    let mut team = use_signal(|| 0u16);
     let mut kind = use_signal(String::new);
     let data = notices.read();
     let rows = match data.as_ref() {
@@ -151,17 +158,25 @@ pub(super) fn Notices() -> Element {
         Some(Err(e)) => return rsx! { ErrorPanel {message:e.clone()} },
         Some(Ok(rows)) => rows,
     };
-    let mut months: Vec<_> = rows
-        .iter()
-        .map(|r| r.date.format("%Y-%m").to_string())
+    let seasons: BTreeSet<_> = processed_seasons
+        .into_iter()
+        .map(i32::from)
+        .chain(rows.iter().map(|row| row.season))
         .collect();
-    months.dedup();
-    let selected = month();
+    let year = season();
+    let selected_league = league();
+    let selected_team = team();
     let filter = kind();
+    let league_teams: Vec<_> = teams
+        .iter()
+        .filter(|club| selected_league == 0 || club.league == selected_league)
+        .collect();
     let visible: Vec<_> = rows
         .iter()
         .filter(|r| {
-            (selected.is_empty() || r.date.format("%Y-%m").to_string() == selected)
+            year.is_none_or(|value| r.season == value)
+                && (selected_league == 0 || league_teams.iter().any(|club| club.id == r.team_id))
+                && (selected_team == 0 || r.team_id == selected_team)
                 && (filter.is_empty()
                     || if offseason(r) {
                         filter == "offseason"
@@ -171,11 +186,35 @@ pub(super) fn Notices() -> Element {
         })
         .collect();
     rsx! {
-        div { class:"filters",
-            label { {tr("公示月")}
-                select {id:format!("notice-month"),value:month(),onchange:move |e|month.set(e.value()),
-                    option {value:"",{tr("全期間")}}
-                    for m in months { option {value:m.clone(),"{m}"} }
+        div { class:"filters notice-filters",
+            label { {tr("シーズン")}
+                select { id: format!("notice-season"), value: year.map_or_else(String::new, |year| year.to_string()),
+                    onchange: move |event| season.set(event.value().parse().ok()),
+                    option { value: "", selected: year.is_none(), {tr("全シーズン")} }
+                    for choice in seasons.iter().rev() {
+                        option { value: choice.to_string(), selected: year == Some(*choice), "{choice}" }
+                    }
+                }
+            }
+            label { {tr("リーグ")}
+                select { id: format!("notice-league"), value: selected_league.to_string(),
+                    onchange: move |event| {
+                        league.set(event.value().parse().unwrap_or(0));
+                        team.set(0);
+                    },
+                    option { value: "0", selected: selected_league == 0, {tr("全リーグ")} }
+                    for choice in &leagues {
+                        option { value: choice.id.to_string(), selected: selected_league == choice.id, "{choice.name}" }
+                    }
+                }
+            }
+            label { {tr("チーム")}
+                select { id: format!("notice-team"), value: selected_team.to_string(),
+                    onchange: move |event| team.set(event.value().parse().unwrap_or(0)),
+                    option { value: "0", selected: selected_team == 0, {tr("全チーム")} }
+                    for choice in league_teams {
+                        option { value: choice.id.to_string(), selected: selected_team == choice.id, "{choice.name}" }
+                    }
                 }
             }
             label { {tr("区分")}
