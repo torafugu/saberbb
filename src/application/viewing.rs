@@ -61,6 +61,7 @@ pub use grades::AbilityGrades;
 
 pub struct RosterStatus {
     pub(crate) training: std::collections::BTreeMap<i64, crate::domain::registration::farm::Window>,
+    pub(crate) fatigue: std::collections::BTreeMap<i64, crate::repositories::season_workload::RosterFatigue>,
     pub grades: AbilityGrades,
     pub(crate) growth: growth::History,
     pub(crate) staff: Option<scouting::Staff>,
@@ -91,6 +92,7 @@ pub fn roster_status(team: u16) -> Result<RosterStatus> {
     let settings = crate::repositories::simulation_settings::read_for_replay(&conn)?;
     Ok(RosterStatus {
         training: Default::default(),
+        fatigue: Default::default(),
         grades: AbilityGrades::load(&conn)?,
         growth: growth::History::load(&conn,team,staff.is_none())?,
         staff,
@@ -105,9 +107,12 @@ pub fn roster_status(team: u16) -> Result<RosterStatus> {
 pub(crate) fn team_status(team: u16, players: &[Player], active: &std::collections::HashSet<i64>) -> Result<RosterStatus> {
     let mut status = roster_status(team)?;
     let conn = SqlDb::new()?.get_conn()?;
+    let tx = conn.unchecked_transaction()?;
     status.training = crate::repositories::registration::farm::windows(
-        &conn, team, status.season, status.date, players, |id| active.contains(&id),
+        &tx, team, status.season, status.date, players, |id| active.contains(&id),
     )?;
+    status.fatigue = crate::repositories::season_workload::roster_fatigue(&tx, team, players)?;
+    tx.commit()?;
     Ok(status)
 }
 
