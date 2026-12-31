@@ -279,6 +279,7 @@ pub fn translate(source:&str,language:Language)->String {
         "球種を織り交ぜ、前の球に応じて高低・内外角・球速の変化を使い分けます。" => "Mixes pitch types and varies height, side, or speed based on the previous pitch.",
         "再読み込み"=>"Refresh", "↻ 再読み込み"=>"↻ Refresh", "リーグ"=>"League", "チーム"=>"Team", "全リーグ"=>"All leagues", "全チーム"=>"All teams",
         "規定打席以上のみ"=>"Qualified batters only", "規定投球回以上のみ"=>"Qualified pitchers only",
+        "規定試合数"=>"Qualified fielders only", "リーグなし"=>"No leagues",
         "規定に達した選手はいません。"=>"No players meet the qualification minimum.",
         "データベースを読み込み中…"=>"Loading database…", "成績を読み込み中…（初回のみ集計します）"=>"Loading statistics… (one-time backfill on first use)",
         "別の処理がDBを使用中です。集計・試合保存の完了を待ち、DB編集ツールのトランザクションを終了して再読み込みしてください。"=>"The database is in use. Wait for statistics or game saves to finish, end transactions in database editing tools, then refresh.",
@@ -287,7 +288,7 @@ pub fn translate(source:&str,language:Language)->String {
 
         "試合なし"=>"No game", "試合終了"=>"Final", "試合前"=>"Scheduled",
         "日程がありません。"=>"No games scheduled.",
-        "シーズン"=>"Season", "全シーズン"=>"All seasons", "完了試合なし"=>"No completed games", "日付・チームを検索…"=>"Search date or team…", "試合を検索"=>"Search games",
+        "シーズン"=>"Season", "完了試合なし"=>"No completed games", "日付・チームを検索…"=>"Search date or team…", "試合を検索"=>"Search games",
         "前の週"=>"Previous week",
         "次の週"=>"Next week",
         "晴れ"=>"Sunny",

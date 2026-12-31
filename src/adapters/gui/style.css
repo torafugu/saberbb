@@ -43,7 +43,7 @@ td .table-cell-action { border: 0; background: transparent; }
   white-space: nowrap;
 }
 
-.fielding-filters { flex-wrap: wrap; }
+.statistics-filters { flex-wrap: wrap; }
 
 .filters .qualification-filter{display:flex;align-items:center;white-space:nowrap;padding:9px 0;cursor:pointer}
 .qualification-filter input{margin:0;cursor:pointer}

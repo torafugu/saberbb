@@ -9,7 +9,16 @@ use rusqlite::params;
 pub(crate) mod career;
 pub(crate) mod player_season;
 
-const COMPLETED_REGULAR_GAME: &str = "game_type='Regular' AND actual_date!='1900-01-01'";
+pub(super) const COMPLETED_REGULAR_GAME: &str =
+    "game_type='Regular' AND actual_date!='1900-01-01'";
+pub(super) const TEAM_GAMES_CTE: &str = "team_games AS (
+    SELECT team_id, COUNT(*) AS games FROM (
+        SELECT away_team_id AS team_id FROM completed
+        UNION ALL SELECT home_team_id AS team_id FROM completed
+    ) GROUP BY team_id
+)";
+// Both qualification queries use s for player totals and t for team games.
+pub(super) const QUALIFIED_PITCHING_RULE: &str = "s.outs >= 3 * t.games";
 
 const BATTING_COLUMNS: &str =
     "s.*,pi.first_name AS batter_first_name,pi.last_name AS batter_last_name,
@@ -47,10 +56,18 @@ impl SqlStatRepository {
         league: u16,
         team: u16,
         position: Option<FieldingPosition>,
+        qualified_only: bool,
     ) -> Result<Vec<FieldingStats>, AppError> {
         crate::repositories::stat_cache::ensure_ready(&self.db_client).map_err(AppError::Internal)?;
         let conn = self.db_client.db.get_conn()?;
-        Ok(fielding_statistics::load(&conn, season, league, team, position)?)
+        Ok(fielding_statistics::load(
+            &conn,
+            season,
+            league,
+            team,
+            position,
+            qualified_only,
+        )?)
     }
 
     pub fn new() -> Result<Self> {
@@ -196,7 +213,7 @@ impl SqlStatRepository {
                 "game_pitching_stat_cache",
                 super::pitching_stat_cache::COUNTS,
                 PITCHING_COLUMNS,
-                SeasonScope::Qualified("s.outs >= 3 * t.games"),
+                SeasonScope::Qualified(QUALIFIED_PITCHING_RULE),
             ),
             params![season, team],
         )
@@ -235,13 +252,7 @@ fn season_stats_query(
         || (String::new(), String::new(), String::new()),
         |threshold| {
             (
-                ", team_games AS (
-                    SELECT team_id, COUNT(*) AS games FROM (
-                        SELECT away_team_id AS team_id FROM completed
-                        UNION ALL SELECT home_team_id AS team_id FROM completed
-                    ) GROUP BY team_id
-                )"
-                .to_string(),
+                format!(", {TEAM_GAMES_CTE}"),
                 " JOIN team_games t ON t.team_id=pi.team_id".to_string(),
                 format!(" AND {threshold}"),
             )

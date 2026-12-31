@@ -472,12 +472,11 @@ cargo run --release --features desktop -- --process 5 --gui
 The GUI reads the same configured SQLite database as the CLI. It includes league
 and team filters, processed-season game lists, scoreboards, game summaries,
 per-game batting/pitching tables, pitch-by-pitch navigation and pitch-zone/runner
-SVGs, cumulative standings and player statistics, team schedules, player abilities,
+SVGs, season standings and player statistics, team schedules, player abilities,
 pitch repertoires, and manager information. Tables support search, numeric sorting,
-and pagination. Games, Standings, Batting and Pitching each show a season selector
-built from the processed seasons. Each statistics screen keeps its own selection and
-opens on the latest processed season; choosing **全シーズン / All seasons** restores
-the cumulative aggregation over all saved games. Refresh reloads the
+and pagination. Games, Standings, Batting, Pitching and Fielding each show a season
+selector built from the processed seasons. Each statistics screen keeps its own
+selection and opens on the latest processed season. Refresh reloads the
 catalog and active data after management operations. Database work runs off the UI
 thread. Viewing screens do not read `player_game_contact_state`.
 
@@ -508,24 +507,25 @@ preference is saved in the existing configuration file, retaining the database p
 Startup language initialization now overrides any earlier lazy
 default initialization.
 
-Batting/pitching displays read `batting_stat_totals` and `pitching_stat_totals`.
-At game-result save time, the same database transaction updates per-game rows in
-`game_batting_stat_cache` / `game_pitching_stat_cache`, then refreshes totals for
-only the affected players. Display queries never aggregate pitch logs or per-game
-rows. The batting table shows the player's current team and either the totals of the
-selected season or, on **全シーズン / All seasons**, the career totals from all saved
-games; a selected season sums the same per-game rows as one year of that career.
+Batting and pitching displays aggregate the selected season from
+`game_batting_stat_cache` and `game_pitching_stat_cache`. The batting position filter
+uses the player's roster position and groups all three outfield positions together.
+At game-result save time, the same database transaction updates the per-game caches
+and refreshes career totals for the affected players.
 Batting rates use saved counts, with scoring tag-ups counted
 as sacrifice flies and excluded from at-bats. A rate with no qualifying
 opportunities displays an em dash. Sacrifice bunts display zero because the
 simulator has no bunt outcome. Fielding errors count the recorded fielding
 errors attributed to the defender at the interception position.
 
-The fielding display reads the same way: career totals come from
-`fielding_stat_totals`, and a season or position filter sums `game_fielding_stat_cache`,
-which is keyed by game, player, and position so a single position can be scoped. Games
-and the position list are re-derived per player from the distinct game/position rows.
-Display queries never aggregate the fielding, running, or entry logs.
+The fielding display sums the selected season and position from
+`game_fielding_stat_cache`, which is keyed by game, player and position.
+The **規定試合数 / Qualified fielders only** checkbox counts completed regular-season
+games. A fielder qualifies with two thirds of the team games at the selected
+position, and a catcher qualifies with half. Both are rounded to the nearest whole
+game. Pitchers use the same innings requirement as the pitching table. With all
+positions selected, qualification at any one position is sufficient. The outfield
+group counts each game once. Display queries use the saved caches.
 
 Existing databases are backfilled automatically on the first statistics request,
 which may take time once. The additive schema is also in
@@ -602,8 +602,9 @@ as a repair command on a database whose existing game data should be retained.
 ### Expanded standings
 
 The standings panel fills the pane width; only the table inside uses 90% of the panel width, centered with equal side margins.
-Every team is shown without a row count or pagination.
-A Season selector offers all seasons (the default) and each scheduled year, including seasons with no completed games.
+Every team in the selected league is shown without a row count or pagination.
+The league selector defaults to the first available league and the season selector
+defaults to the latest processed year.
 Selecting a year scopes results, batting/fielding totals, rate denominators, and remaining games to that year.
 Season views sum the small saved per-game team cache; they do not reaggregate pitch logs.
 

@@ -146,7 +146,7 @@ pub fn manager_profile(team: u16) -> Result<Option<(crate::domain::shared::batti
 
 /// Statistics default to the all-games aggregation; a season scopes them to one year.
 pub fn statistics(kind: u8, league: u16, team: u16, catalog: &Catalog) -> Result<TableData> {
-    statistics_with_filter(kind, league, team, catalog, false, 0)
+    statistics_with_filter(kind, league, team, catalog, false, 0, None)
 }
 
 pub(crate) fn statistics_with_filter(
@@ -156,6 +156,7 @@ pub(crate) fn statistics_with_filter(
     catalog: &Catalog,
     qualified_only: bool,
     season: u16,
+    batting_position: Option<FieldingPosition>,
 ) -> Result<TableData> {
     let repo = &app_context().statistics_repository;
     let team_filter = (team != 0).then_some(team);
@@ -182,8 +183,18 @@ pub(crate) fn statistics_with_filter(
             } else {
                 repo.load_batting_stats()?
             };
-            let rows = stats.into_iter()
-                .filter_map(|s| roster_entry(s.batter.info.id).map(|(team, position)| batting_row(&s, team, position)))
+            let rows = stats
+                .into_iter()
+                .filter_map(|s| {
+                    let (team, position) = roster_entry(s.batter.info.id)?;
+                    let matches = batting_position.is_none_or(|filter| match filter {
+                        FieldingPosition::Position(expected) => position == Some(expected),
+                        FieldingPosition::Outfielder => {
+                            position.is_some_and(Position::is_outfielder)
+                        }
+                    });
+                    matches.then(|| batting_row(&s, team, position))
+                })
                 .collect();
             Ok(TableData::new("打撃成績", BATTING_COLUMNS, rows))
         }
@@ -258,6 +269,7 @@ pub(crate) fn fielding_statistics(
     league: u16,
     team: u16,
     position: Option<FieldingPosition>,
+    qualified_only: bool,
 ) -> Result<TableData> {
     let show_passed_balls = position == Some(FieldingPosition::Position(Position::C));
     let mut columns = vec![
@@ -268,7 +280,7 @@ pub(crate) fn fielding_statistics(
     }
     let rows = app_context()
         .statistics_repository
-        .load_fielding_stats(season, league, team, position)?
+        .load_fielding_stats(season, league, team, position, qualified_only)?
         .into_iter()
         .map(|stats| {
             let clean_plays = stats.putouts + stats.assists;
