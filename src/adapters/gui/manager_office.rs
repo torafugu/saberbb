@@ -27,6 +27,7 @@ enum Tab {
     Registration,
 }
 
+mod fielders;
 mod pitching;
 
 #[component]
@@ -63,6 +64,10 @@ fn OfficeEditor(team: u16, tab: Tab) -> Element {
     let mut saving = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let mut saved = use_signal(|| None::<Tab>);
+    let edit_order = use_callback(move |order: BattingOrder| {
+        batting.set(Some(order));
+        saved.set(None);
+    });
     let disabled = controller.state.read().busy || (mode.saving)() || saving() || data.pending();
     let mut save = move |change: Change| {
         if disabled || saving() {
@@ -145,54 +150,8 @@ fn OfficeEditor(team: u16, tab: Tab) -> Element {
                     slots
                 });
                 rsx! {
-                    section { class: "panel",
-                        h2 { {tr("スタメン打順")} }
-                        p { {tr("選手を指定しない枠や指定選手が欠場する枠には、守備位置に合う選手を自動で起用します。")} }
-                        div { class: "table-scroll", table {
-                            thead { tr { for label in ["打順", "守備位置", "選手", "並べ替え"] { th { {tr(label)} } } } }
-                            tbody {
-                                for (index, slot) in order.0.into_iter().enumerate() {
-                                    {
-                                        let mut selection = order.clone();
-                                        let mut earlier = order.clone();
-                                        let mut later = order.clone();
-                                        rsx! {
-                                            tr { key: "{slot.position:?}",
-                                                th { scope: "row", "{index + 1}" }
-                                                td { {slot.position.long().to_string()} }
-                                                td { select { id: "office-hitter-{index}", disabled, value: selection_value(slot.player),
-                                                    aria_label: slot.position.long().to_string(),
-                                                    onchange: move |event| {
-                                                        selection.0[index].player = event.value().parse().ok();
-                                                        batting.set(Some(selection.clone()));
-                                                        saved.set(None);
-                                                    },
-                                                    option { value: "", {tr("自動")} }
-                                                    for (id, name) in candidates(office, slot.position, slot.player, order.0.iter().filter_map(|s| s.player)) {
-                                                        option { key: "{id}", value: "{id}", selected: slot.player == Some(id), "{name}" }
-                                                    }
-                                                } }
-                                                td { class: "manager-office-actions",
-                                                    button { id: "office-batting-up-{index}", disabled: disabled || index == 0,
-                                                        onclick: move |_| {
-                                                            earlier.0.swap(index, index - 1);
-                                                            batting.set(Some(earlier.clone()));
-                                                            saved.set(None);
-                                                        }, {tr("上へ")} }
-                                                    button { id: "office-batting-down-{index}", disabled: disabled || index == 8,
-                                                        onclick: move |_| {
-                                                            later.0.swap(index, index + 1);
-                                                            batting.set(Some(later.clone()));
-                                                            saved.set(None);
-                                                        }, {tr("下へ")} }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        } }
-                        div { class: "manager-office-actions",
+                    section { class: "panel manager-office-fielders",
+                        div { class: "toolbar",
                             button { id: format!("office-auto-order"), disabled,
                                 onclick: move |_| {
                                     saving.set(true);
@@ -211,6 +170,7 @@ fn OfficeEditor(team: u16, tab: Tab) -> Element {
                                 pinch_hitters: pinch_hitters.into_iter().flatten().collect(),
                             }), {tr("自動に戻す")} }
                         }
+                        {fielders::lineup(office, &order, disabled, edit_order)}
                         fieldset { class: "manager-office-pinch",
                             legend { {tr("代打の優先順位")} }
                             for index in 0..PINCH_HITTERS {

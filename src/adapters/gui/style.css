@@ -369,6 +369,65 @@ td .table-cell-action { border: 0; background: transparent; }
 .manager-office-actions { display:flex; flex-wrap:wrap; gap:.5rem; }
 div.manager-office-actions { margin-top:1rem; }
 .manager-office-pinch { margin-top:1rem; max-width:24rem; }
+.manager-office-fielders { padding: 18px 20px; container-type: inline-size; }
+.manager-office-lineup { display: grid; gap: 20px; align-items: start; }
+.manager-office-lineup > section { min-width: 0; }
+@container (min-width: 790px) {
+  .manager-office-lineup { grid-template-columns: minmax(0,1.4fr) minmax(0,1fr); }
+}
+.manager-office-diamond {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: repeat(6,minmax(0,1fr));
+  grid-template-rows: repeat(5,minmax(0,1fr));
+  grid-template-areas: ". . center center . ." "left left . . right right"
+    ". shortstop shortstop second second ." "third third . . first first"
+    "hitter hitter catcher catcher . .";
+  align-items: center;
+  gap: 6px;
+  aspect-ratio: 1.55;
+  min-height: 350px;
+  padding: 12px;
+  border: 1px solid #c5d9cc;
+  border-radius: 8px;
+  background: radial-gradient(ellipse 68% 82% at 50% 88%, #cfe7d1 98%, #bbd9c2 99%, #edf4ee 100%);
+}
+.manager-office-infield {
+  position: absolute;
+  inset: 36% 18% 12%;
+  z-index: -1;
+  background: #dcb592;
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+}
+.manager-office-infield::before, .manager-office-infield::after {
+  content: "";
+  position: absolute;
+  clip-path: inherit;
+}
+.manager-office-infield::before { inset: 7%; background: #f9f5e9; }
+.manager-office-infield::after { inset: 9%; background: #cfe7d1; }
+.manager-office-fielder { display: grid; min-width: 0; gap: 3px; }
+.manager-office-fielder span {
+  justify-self: start;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: #18443d;
+  color: white;
+  font-size: .85rem;
+  font-weight: 600;
+}
+.manager-office-fielder select { width: 100%; min-width: 0; padding: 6px; text-overflow: ellipsis; }
+.manager-office-lineup table { white-space: normal; }
+.manager-office-lineup th, .manager-office-lineup td { padding: 6px 8px; text-align: left; }
+.manager-office-lineup :is(th,td):is(:first-child,:nth-child(2),:last-child) { white-space: nowrap; }
+.manager-office-lineup td:nth-child(3) { overflow-wrap: anywhere; }
+.manager-office-reorder button { padding: 5px 7px; font-size: .85rem; }
+.manager-office-reorder button + button { margin-inline-start: 4px; }
 .bullpen-settings fieldset { margin-top:1rem; border:1px solid #d5dedc; border-radius:6px; }
 .bullpen-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(16rem,100%),1fr)); gap:.6rem 1rem; }
 .bullpen-field { display:grid; grid-template-columns:minmax(0,1fr) 6rem; align-items:center; gap:.4rem; }
