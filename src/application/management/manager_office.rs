@@ -14,11 +14,12 @@ use crate::{
             team::Team,
         },
         strategy::{
+            bullpen::Settings,
             manager_office::{
-                BattingOrder, GamePlan, LineupSlot, ROTATION_SIZE, Rotation, SPOT_STARTERS,
+                BattingOrder, GamePlan, LineupSlot, ROTATION_SIZE, Rotation, SETUP_SLOTS,
             },
             pitcher_evaluation::PitcherAttributeWeights,
-            pitching_usage::PitchingStaff,
+            pitching_usage::{PitcherRole, PitchingStaff},
             position_player_usage::PositionPlayerPregame,
         },
     },
@@ -34,6 +35,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use chrono::NaiveDate;
+use rusqlite::OptionalExtension;
 use std::collections::BTreeMap;
 
 pub(crate) use manager_office::Change;
@@ -42,6 +44,7 @@ pub(crate) struct Office {
     pub players: Vec<Player>,
     pub board: Board,
     pub plan: GamePlan,
+    pub bullpen: Settings,
     pub records: Option<Records>,
 }
 
@@ -61,7 +64,45 @@ pub(crate) fn load(team: u16, include_records: bool) -> Result<Office> {
         "The managed team changed. Reload the office."
     );
     let board = moves::board(&tx, team, &players)?;
-    let plan = manager_office::load(&tx, team)?.unwrap_or_default();
+    let mut plan = manager_office::load(&tx, team)?.unwrap_or_default();
+    if !plan.rotation.complete() {
+        let legacy = crate::repositories::pitcher_roles::read(&tx, team, team)?;
+        let mut selected: std::collections::HashSet<_> = plan.rotation.required().collect();
+        for (id, role) in legacy {
+            if !board.active.contains(&id) || selected.contains(&id) {
+                continue;
+            }
+            match role {
+                PitcherRole::Starter if plan.rotation.starters.len() < ROTATION_SIZE => {
+                    plan.rotation.starters.push(id);
+                    selected.insert(id);
+                }
+                PitcherRole::Setup if plan.rotation.setups.len() < SETUP_SLOTS => {
+                    plan.rotation.setups.push(id);
+                    selected.insert(id);
+                }
+                PitcherRole::Closer if plan.rotation.closer.is_none() => {
+                    plan.rotation.closer = Some(id);
+                    selected.insert(id);
+                }
+                PitcherRole::Long | PitcherRole::MopUp => {
+                    plan.rotation.others.entry(id).or_insert(role);
+                }
+                _ => {}
+            }
+        }
+    }
+    let manager = tx
+        .query_row(
+            "SELECT manager_id FROM team_manager WHERE team_id=?1",
+            [team],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let bullpen = match manager {
+        Some(id) => crate::repositories::bullpen::settings(&tx, team, id)?,
+        None => Settings::default(),
+    };
     let farm_records = if include_records {
         let season = tx.query_row(
             "SELECT CASE WHEN EXISTS(SELECT 1 FROM game WHERE season=s.current_season) THEN s.current_season
@@ -126,6 +167,7 @@ pub(crate) fn load(team: u16, include_records: bool) -> Result<Office> {
         players,
         board,
         plan,
+        bullpen,
         records,
     })
 }
@@ -202,10 +244,22 @@ pub(crate) fn recommend_rotation(team: u16) -> Result<Rotation> {
         PitcherAttributeWeights::default(),
         &history.pitching_stats,
     );
-    let mut candidates = staff.ranked_starters();
+    let starters: Vec<_> = staff.ranked_starters().take(ROTATION_SIZE).collect();
+    let assignments = starters
+        .iter()
+        .map(|&id| (id, PitcherRole::Starter))
+        .collect();
+    let roles = staff.plan(&club, &assignments, &history.bullpen).roles;
     Ok(Rotation {
-        starters: candidates.by_ref().take(ROTATION_SIZE).collect(),
-        reserves: candidates.take(SPOT_STARTERS).collect(),
+        starters,
+        setups: roles
+            .iter()
+            .filter_map(|(&id, &role)| (role == PitcherRole::Setup).then_some(id))
+            .collect(),
+        closer: roles
+            .iter()
+            .find_map(|(&id, &role)| (role == PitcherRole::Closer).then_some(id)),
+        ..Default::default()
     })
 }
 

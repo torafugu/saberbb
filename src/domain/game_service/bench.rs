@@ -51,11 +51,31 @@ pub(crate) fn plan(team: &Team, history: &ReplayPregame, speed: f64) -> Plan {
         PitcherAttributeWeights::default(),
         &history.pitching_stats,
     );
-    let Some(office) = history.manager_office.as_ref().filter(|plan| plan.team == team.id) else {
+    let Some(office) = history
+        .manager_office
+        .as_ref()
+        .filter(|plan| plan.team == team.id)
+    else {
         return staff.plan(team, &history.pitcher_roles, &history.bullpen);
     };
-    let mut roles = history.pitcher_roles.clone();
-    roles.extend(office.rotation.starters.iter().copied().map(|id| (id, PitcherRole::Starter)));
+    let mut roles = if office.rotation.complete() {
+        team.players
+            .iter()
+            .filter(|p| p.can_play(Position::P))
+            .map(|p| (p.info.id, office.rotation.role(p.info.id)))
+            .collect()
+    } else {
+        let mut roles = history.pitcher_roles.clone();
+        roles.extend(
+            office
+                .rotation
+                .starters
+                .iter()
+                .copied()
+                .map(|id| (id, PitcherRole::Starter)),
+        );
+        roles
+    };
     let preferred = starter(team, history);
     if let Some(id) = preferred {
         roles.insert(id, PitcherRole::Starter);
@@ -164,10 +184,10 @@ pub(crate) fn select(
         arms.sort_by(|a, b| {
             let rank = |id, fatigue| {
                 let u = &plan.usage[&id];
-                let tier = plan.policy.tier(fatigue, u.streak, false);
+                let tier = plan.policy.params.tier(fatigue, u.streak, false, false);
                 (
                     Some(id) != plan.starter,
-                    tier >= 3,
+                    tier >= plan.policy.params.rest_tier,
                     !matches!(u.role, PitcherRole::Setup | PitcherRole::Closer),
                     tier,
                 )
@@ -406,6 +426,59 @@ mod tests {
         let mut roles = without(Position::DH);
         roles.push(Position::C);
         assert!(check(roles).is_empty());
+    }
+
+    #[test]
+    fn office_pitching_roles_and_custom_fatigue_limit_are_used_in_games() {
+        use crate::domain::strategy::{
+            bullpen::Policy,
+            manager_office::{GamePlan, Rotation},
+        };
+        use PitcherRole::*;
+        let team = roster();
+        let rotation = Rotation {
+            starters: vec![1, 11, 12, 13, 14, 15],
+            setups: vec![21, 22],
+            closer: Some(23),
+            others: [(19, Long), (20, MopUp)].into(),
+        };
+        let mut h = ReplayPregame {
+            manager_office: Some(GamePlan {
+                team: team.id,
+                rotation,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        h.pitcher_roles.insert(19, Closer);
+        let mut staff = PitchingStaff::new(
+            &team,
+            &h.pitcher_loads,
+            40.833,
+            PitcherAttributeWeights::default(),
+            &h.pitching_stats,
+        );
+        let default_plan = plan(&team, &h, 40.833);
+        assert_eq!(default_plan.roles[&23], Closer);
+        assert_eq!(default_plan.roles[&21], Setup);
+        assert_eq!(default_plan.roles[&22], Setup);
+        assert_eq!(default_plan.roles[&19], Long);
+        assert_eq!(default_plan.roles[&20], MopUp);
+        assert_eq!(default_plan.roles[&18], Middle);
+        staff.configure(Some(default_plan), Some(1));
+        let loads = BTreeMap::from([(1, 48.0)]);
+        assert!(staff.reliever_for(1, &loads, 5, 0, false).is_none());
+
+        let mut custom = Policy::Balanced.settings();
+        custom.params.fatigue_limit = 0.30;
+        h.bullpen.policies.insert(team.id, custom);
+        staff.configure(Some(plan(&team, &h, 40.833)), Some(1));
+        assert_eq!(
+            staff
+                .reliever_for(1, &loads, 5, 0, false)
+                .map(|p| p.info.id),
+            Some(19)
+        );
     }
 
     #[test]
