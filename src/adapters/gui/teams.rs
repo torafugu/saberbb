@@ -37,7 +37,7 @@ pub(super) fn Teams(team: u16, refresh: u32, mut tab: Signal<TeamTab>, children:
     let month = use_signal(|| None::<u32>);
     let mut game = use_signal(|| None::<u32>);
     if team == 0 {
-        return rsx! { p { class: "empty", {tr("上のフィルターからチームを選択してください。")} } };
+        return rsx! { p { class: "empty", {tr("チームなし")} } };
     }
     if let Some(id) = game() {
         return rsx! { GamePanel { key: "team-game-{id}-{refresh}", id, refresh, onclose: move |_| game.set(None) } };
@@ -101,8 +101,6 @@ fn roster_header(staff: bool) -> Element {
             if !staff {
                 th { style: "text-align:center", {tr("調子")} }
                 th { {tr("怪我")} }
-                th { {tr("守備位置")} }
-                th { {tr("登録")} }
             }
             th { {tr("備考")} }
         } }
@@ -330,7 +328,6 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
                                         div { {injury_text(injury.severity)} }
                                     }
                                 }
-                                td { {p.defense_skills.position.to_string()} }
                                 td {
                                     if managed {
                                         {
@@ -349,11 +346,7 @@ fn TeamRoster(team: u16, refresh: u32) -> Element {
                                                 }
                                             }
                                         }
-                                    } else {
-                                        {tr(if first_team() { "一軍" } else { "二軍" })}
                                     }
-                                }
-                                td {
                                     if !first_team() && let Some(window) = status.training.get(&p.info.id) {
                                         div { class:"muted", {farm_summary(window.line(p, status.seed))} }
                                     }
