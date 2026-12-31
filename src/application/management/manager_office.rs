@@ -21,7 +21,7 @@ use crate::{
             },
             pitcher_evaluation::PitcherAttributeWeights,
             pitching_usage::{PitcherRole, PitchingStaff},
-            position_player_usage::PositionPlayerPregame,
+            position_player_usage::{FielderPolicy, PositionPlayerPregame},
         },
     },
     repositories::{
@@ -36,7 +36,6 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use chrono::NaiveDate;
-use rusqlite::OptionalExtension;
 use std::collections::BTreeMap;
 
 pub(crate) use manager_office::Change;
@@ -46,6 +45,7 @@ pub(crate) struct Office {
     pub board: Board,
     pub plan: GamePlan,
     pub bullpen: Settings,
+    pub fielders: FielderPolicy,
     pub records: Option<Records>,
 }
 
@@ -97,17 +97,14 @@ pub(crate) fn load(team: u16, include_records: bool) -> Result<Office> {
             }
         }
     }
-    let manager = tx
-        .query_row(
-            "SELECT manager_id FROM team_manager WHERE team_id=?1",
-            [team],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let bullpen = match manager {
-        Some(id) => crate::repositories::bullpen::settings(&tx, team, id)?,
+    let manager = crate::repositories::batting_personnel_repository::load_team_manager(&tx, team)?;
+    let bullpen = match &manager {
+        Some(manager) => crate::repositories::bullpen::settings(&tx, team, manager.id)?,
         None => Settings::default(),
     };
+    let fielders = plan.fielder_policy.unwrap_or_else(|| {
+        manager.map(|manager| manager.lineup_strategy).unwrap_or_default().settings()
+    });
     let farm_records = if include_records {
         let season = tx.query_row(
             "SELECT CASE WHEN EXISTS(SELECT 1 FROM game WHERE season=s.current_season) THEN s.current_season
@@ -173,6 +170,7 @@ pub(crate) fn load(team: u16, include_records: bool) -> Result<Office> {
         board,
         plan,
         bullpen,
+        fielders,
         records,
     })
 }
@@ -285,14 +283,20 @@ pub(crate) fn recommend_rotation(team: u16) -> Result<Rotation> {
     })
 }
 
-pub(crate) fn recommend_order(team: u16) -> Result<BattingOrder> {
+pub(crate) fn recommend_order(team: u16, policy: FielderPolicy) -> Result<BattingOrder> {
+    ensure!(policy.valid(), "Invalid fielder policy parameters");
     let (club, _, history) = recommendation_input(team, load(team, false)?)?;
     let form = PositionPlayerPregame {
         opportunities: None,
         fatigue: &history.position_fatigue,
         batting_form: Some(&history.batting_form),
     };
-    let lineup = club.select_lineup(&mut RealRng::from_seed(0), None, Some(form), None)?;
+    let plan = GamePlan {
+        team,
+        fielder_policy: Some(policy),
+        ..Default::default()
+    };
+    let lineup = club.select_lineup(&mut RealRng::from_seed(0), None, Some(form), Some(&plan))?;
     let mut order = BattingOrder::default();
     for player in &lineup.players {
         if let Some(slot) = player.batting_order {

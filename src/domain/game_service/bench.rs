@@ -5,7 +5,7 @@ use crate::domain::shared::coverage::{self, Roles};
 use crate::domain::shared::{pitcher_fatigue::PitcherFatigue, player::Player, team::Team};
 use crate::domain::strategy::pitcher_evaluation::{PitcherAttributeRating, rotation_score};
 use crate::domain::strategy::{
-    manager_office::{BattingOrder, REST_DAYS},
+    manager_office::{GamePlan, REST_DAYS},
     pitching_usage::{PitcherRole, Plan, RELIEF_FATIGUE_THRESHOLD},
 };
 
@@ -105,13 +105,8 @@ pub(super) fn starter(team: &Team, history: &ReplayPregame) -> Option<i64> {
         })
 }
 
-pub(super) fn batting_order<'a>(team: &Team, history: &'a ReplayPregame) -> Option<&'a BattingOrder> {
-    history.manager_office.as_ref().filter(|plan| plan.team == team.id)?.order.as_ref()
-}
-
-pub(super) fn pinch_hitters<'a>(team: &Team, history: &'a ReplayPregame) -> &'a [i64] {
+pub(super) fn office<'a>(team: &Team, history: &'a ReplayPregame) -> Option<&'a GamePlan> {
     history.manager_office.as_ref().filter(|plan| plan.team == team.id)
-        .map_or(&[], |plan| plan.pinch_hitters.as_slice())
 }
 
 #[cfg(test)]
@@ -135,11 +130,8 @@ pub(crate) fn select(
         fatigue: &history.position_fatigue,
         batting_form: Some(&history.batting_form),
     };
-    let strategy = team
-        .manager
-        .as_ref()
-        .map(|m| m.lineup_strategy)
-        .unwrap_or_default();
+    let office = office(team, history);
+    let params = FielderPolicy::for_team(team, office.and_then(|plan| plan.fielder_policy)).lineup;
     for p in &team.players {
         let pos = p.defense_skills.position;
         let id = p.info.id;
@@ -156,7 +148,7 @@ pub(crate) fn select(
                 rotation_score(ability, id, &history.pitching_stats),
             ));
         } else {
-            bats.push((id, Roles::new(p), form.score(strategy, p, pos)));
+            bats.push((id, Roles::new(p), form.score(params, p, pos)));
         }
     }
     arms.sort_by(|a, b| {
@@ -168,7 +160,7 @@ pub(crate) fn select(
     let mut ids = BTreeSet::new();
     // Cover the entire field with distinct players before filling spare slots.
     let roles: Vec<_> = bats.iter().map(|b| b.1).collect();
-    let assigned = if let Some(order) = batting_order(team, history) {
+    let assigned = if let Some(order) = office.and_then(|plan| plan.order.as_ref()) {
         let ids: Vec<_> = bats.iter().map(|b| b.0).collect();
         let mut options = coverage::options(&roles);
         // Pitchers are selected separately for the bench.
@@ -219,7 +211,7 @@ pub(crate) fn select(
         arms[..=index].rotate_right(1);
     }
     ids.extend(arms.iter().take(arm_count).map(|a| a.0));
-    for &id in pinch_hitters(team, history) {
+    for &id in office.into_iter().flat_map(|plan| &plan.pinch_hitters) {
         if ids.len() < LIMIT && bats.iter().any(|b| b.0 == id) {
             ids.insert(id);
         }

@@ -1,4 +1,5 @@
 use super::pitching_usage::PitcherRole;
+use super::position_player_usage::FielderPolicy;
 use crate::domain::shared::{coverage, player::Position};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -188,6 +189,7 @@ pub(crate) struct GamePlan {
     pub rotation: Rotation,
     pub order: Option<BattingOrder>,
     pub pinch_hitters: Vec<i64>,
+    pub fielder_policy: Option<FielderPolicy>,
     pub last_primary: Option<i64>,
     pub spot_starts: usize,
     pub last_starts: BTreeMap<i64, NaiveDate>,

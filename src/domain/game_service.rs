@@ -31,8 +31,7 @@ use crate::domain::strategy::pitcher_evaluation::PitcherAttributeWeights;
 use crate::domain::strategy::pitching_strategy::PitchAroundZeroTwoEdgeScale;
 use crate::domain::strategy::pitching_usage::{PitchingStaff, Plan};
 use crate::domain::strategy::position_player_usage::{
-    DEFENSIVE_CHANGE_FIRST_INNING, PINCH_HIT_FIRST_INNING, PINCH_HIT_MAX_RUN_DIFFERENCE,
-    PositionPlayerPregame, PositionPlayers,
+    FielderPolicy, PositionPlayerPregame, PositionPlayers,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use crate::domain::strategy::batting_strategy::BattingStrategySettings;
@@ -742,13 +741,13 @@ fn simulate_staffed_game(
     let preferred = |team| office_history.and_then(|history| bench::starter(team, history));
     away.configure(away_plan, preferred(&schedule.away_team));
     home.configure(home_plan, preferred(&schedule.home_team));
-    let order = |team| office_history.and_then(|history| bench::batting_order(team, history));
+    let office = |team| office_history.and_then(|history| bench::office(team, history));
     let mut state = GameState::with_lineup_policy(
         rng,
         lineup_source.unwrap_or(&schedule),
         [away.starter(), home.starter()],
         pregame,
-        [order(&schedule.away_team), order(&schedule.home_team)],
+        [office(&schedule.away_team), office(&schedule.home_team)],
     )?;
     state.game_result.bullpen.extend(away.usage().chain(home.usage()));
     for team in [&schedule.away_team, &schedule.home_team] {
@@ -806,12 +805,16 @@ fn simulate_staffed_game(
                 record_contact_states,
                 Some([away, home]),
                 pregame.map(|history| {
-                    [&schedule.away_team, &schedule.home_team].map(|team| PositionPlayers {
-                        team,
-                        entering: history.fatigue,
-                        opportunities: history.opportunities,
-                        pinch_hitters: office_history.map_or(&[], |office| bench::pinch_hitters(team, office)),
-                        pending: None,
+                    [&schedule.away_team, &schedule.home_team].map(|team| {
+                        let plan = office(team);
+                        PositionPlayers {
+                            team,
+                            entering: history.fatigue,
+                            opportunities: history.opportunities,
+                            pinch_hitters: plan.map_or(&[], |plan| plan.pinch_hitters.as_slice()),
+                            policy: FielderPolicy::for_team(team, plan.and_then(|plan| plan.fielder_policy)),
+                            pending: None,
+                        }
                     })
                 }),
                 execution_fatigue,
@@ -865,7 +868,7 @@ fn play_game(
                     pinch_hit.position,
                 )?;
             }
-            if state.inning_seq >= DEFENSIVE_CHANGE_FIRST_INNING {
+            if state.inning_seq >= defense.policy.defense.first_inning {
                 let lineup = if home_defending {
                     &state.home_lineup
                 } else {
@@ -983,7 +986,8 @@ fn manage_pinch_hit(
     offense: &mut PositionPlayers<'_>,
     home: bool,
 ) -> Result<()> {
-    if state.inning_seq < PINCH_HIT_FIRST_INNING {
+    let params = offense.policy.pinch_hit;
+    if state.inning_seq < params.first_inning {
         return Ok(());
     }
     let lineup = if home {
@@ -1003,9 +1007,9 @@ fn manage_pinch_hit(
         }
     } else {
         let margin = state.home_total_point.abs_diff(state.away_total_point);
-        let change = if margin <= PINCH_HIT_MAX_RUN_DIFFERENCE {
+        let change = if margin <= params.max_margin {
             offense.pinch_hit(&state.game_result, active)
-        } else if margin >= 5 {
+        } else if margin >= params.development_margin {
             offense.development_hit(&state.game_result, active)
         } else {
             None
@@ -1784,6 +1788,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rested.away_lineup.catcher().unwrap().id, 12);
+        let mut custom = FielderPolicy::default();
+        custom.lineup.fatigue_scale = 0.0;
+        let plan = crate::domain::strategy::manager_office::GamePlan {
+            team: schedule.away_team.id,
+            fielder_policy: Some(custom),
+            ..Default::default()
+        };
+        let rested = GameState::with_lineup_policy(
+            Box::new(RealRng::from_seed(9)),
+            &schedule,
+            [Some(1), Some(101)],
+            Some(PositionPlayerPregame {
+                opportunities: None,
+                fatigue: &tired_starters,
+                batting_form: None,
+            }),
+            [Some(&plan), None],
+        )
+        .unwrap();
+        assert_eq!(rested.away_lineup.catcher().unwrap().id, 2);
 
         let loads = BTreeMap::from([(30, 0.8)]);
         let mut state = GameState::with_lineup_policy(
@@ -1803,6 +1827,7 @@ mod tests {
             entering: &loads,
             opportunities: None,
             pinch_hitters: &[],
+            policy: FielderPolicy::default(),
             pending: None,
         };
         state
@@ -1811,6 +1836,9 @@ mod tests {
             .entry(2)
             .or_default()
             .fielding = 0.9;
+        offense.policy.defense.min_fatigue = 1.0;
+        assert!(offense.defensive_change(&state.game_result, &state.away_lineup).is_none());
+        offense.policy = FielderPolicy::default();
         let (outgoing, defender, role) = offense
             .defensive_change(&state.game_result, &state.away_lineup)
             .unwrap();
@@ -1827,6 +1855,10 @@ mod tests {
             .unwrap();
         let slot = catcher.batting_order.unwrap();
         state.away_lineup.current_index = usize::from(slot - 1);
+        offense.policy.pinch_hit.first_inning = 8;
+        manage_pinch_hit(&mut state, &mut offense, false).unwrap();
+        assert!(offense.pending.is_none());
+        offense.policy = FielderPolicy::default();
         manage_pinch_hit(&mut state, &mut offense, false).unwrap();
         let pinch_hit = offense.pending.take().unwrap();
         assert_eq!(

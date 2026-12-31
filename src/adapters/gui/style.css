@@ -428,10 +428,11 @@ div.manager-office-actions { margin-top:1rem; }
 .manager-office-lineup td:nth-child(3) { overflow-wrap: anywhere; }
 .manager-office-reorder button { padding: 5px 7px; font-size: .85rem; }
 .manager-office-reorder button + button { margin-inline-start: 4px; }
-.bullpen-settings fieldset { margin-top:1rem; border:1px solid #d5dedc; border-radius:6px; }
-.bullpen-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(16rem,100%),1fr)); gap:.6rem 1rem; }
-.bullpen-field { display:grid; grid-template-columns:minmax(0,1fr) 6rem; align-items:center; gap:.4rem; }
-.bullpen-field input[aria-invalid=true] { border-color:#ad381c; }
+:is(.bullpen-settings,.fielder-settings) fieldset { margin-top:1rem; border:1px solid #d5dedc; border-radius:6px; }
+:is(.bullpen-fields,.fielder-fields) { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(16rem,100%),1fr)); gap:.6rem 1rem; }
+.fielder-settings { padding:18px 20px; }
+.policy-field { display:grid; grid-template-columns:minmax(0,1fr) 6rem; align-items:center; gap:.4rem; }
+.policy-field input[aria-invalid=true] { border-color:#ad381c; }
 .game-bench { background:white; border:1px solid #d5dedc; border-radius:10px; padding:14px 16px; }
 .bench-heading { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
 .bench-heading h3 { margin:0; }

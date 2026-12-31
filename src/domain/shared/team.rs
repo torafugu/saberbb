@@ -8,9 +8,9 @@ use crate::domain::shared::game_state::{
 use crate::domain::shared::player::Player;
 use crate::domain::shared::stadium::FieldingPositions;
 use crate::domain::strategy::position_player_usage::{
-    ManagerLineupStrategy, PositionPlayerPregame,
+    FielderPolicy, PositionPlayerPregame,
 };
-use crate::domain::strategy::manager_office::BattingOrder;
+use crate::domain::strategy::manager_office::GamePlan;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use validator::Validate;
@@ -54,15 +54,12 @@ impl Team {
         rng: &mut dyn RandomProvider,
         starter: Option<i64>,
         pregame: Option<PositionPlayerPregame<'_>>,
-        order: Option<&BattingOrder>,
+        plan: Option<&GamePlan>,
     ) -> Result<Lineup, GameError> {
         let mut players = Vec::new();
-        let strategy = self
-            .manager
-            .as_ref()
-            .map_or(ManagerLineupStrategy::default(), |manager| {
-                manager.lineup_strategy
-            });
+        let plan = plan.filter(|plan| plan.team == self.id);
+        let order = plan.and_then(|plan| plan.order.as_ref());
+        let params = FielderPolicy::for_team(self, plan.and_then(|plan| plan.fielder_policy)).lineup;
 
         let mut options = Vec::new();
         for pos in Position::ALL {
@@ -80,7 +77,7 @@ impl Team {
                 ));
             }
             if let Some(history) = pregame.filter(|_| pos != Position::P) {
-                let rank = |i: usize| history.score(strategy, &self.players[i], pos);
+                let rank = |i: usize| history.score(params, &self.players[i], pos);
                 candidates.sort_by(|&a, &b| {
                     rank(b)
                         .total_cmp(&rank(a))
@@ -329,7 +326,7 @@ mod tests {
 
     #[test]
     fn opening_lineup_uses_the_manager_and_position_to_rank_candidates() {
-        use ManagerLineupStrategy::*;
+        use crate::domain::strategy::position_player_usage::ManagerLineupStrategy::*;
         let mut team = team_with_positions(Position::ALL.to_vec());
         for (id, position) in [(20, Position::TB), (21, Position::SS)] {
             let mut hitter = player(id, position, None);

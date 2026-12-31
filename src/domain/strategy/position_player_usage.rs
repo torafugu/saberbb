@@ -42,19 +42,156 @@ impl ManagerLineupStrategy {
     }
 
     pub(crate) fn defensive_weight(self, position: Position) -> f64 {
-        let baseline = match position {
-            Position::FB | Position::TB | Position::LF | Position::RF => 0.30,
-            Position::C => 0.55,
-            Position::DH => return 0.0,
-            _ => 0.40,
-        };
-        baseline
-            + match self {
-                Self::BattingFirst => -0.15,
-                Self::DefenseFirst => 0.15,
-                Self::Balanced | Self::ConditionFirst => 0.0,
-            }
+        self.settings().lineup.defensive_weight(position)
     }
+
+    pub(crate) fn settings(self) -> FielderPolicy {
+        let (corner_defense, middle_defense, catcher_defense) = match self {
+            Self::BattingFirst => (0.15, 0.25, 0.40),
+            Self::DefenseFirst => (0.45, 0.55, 0.70),
+            Self::Balanced | Self::ConditionFirst => (0.30, 0.40, 0.55),
+        };
+        let (fatigue_scale, form_weight) = if self == Self::ConditionFirst {
+            (1.6, 0.25)
+        } else {
+            (1.0, 0.05)
+        };
+        FielderPolicy {
+            preset: self,
+            lineup: LineupParams {
+                corner_defense,
+                middle_defense,
+                catcher_defense,
+                fatigue_scale,
+                form_weight,
+                call_up_bonus: 0.08,
+            },
+            defense: DefenseParams {
+                first_inning: DEFENSIVE_CHANGE_FIRST_INNING,
+                min_fatigue: DEFENSIVE_CHANGE_MIN_FATIGUE,
+                min_fatigue_drop: DEFENSIVE_CHANGE_MIN_FATIGUE_DROP,
+                min_gain: DEFENSIVE_CHANGE_MIN_GAIN,
+                replacement_max_fatigue: REPLACEMENT_MAX_FATIGUE,
+            },
+            pinch_hit: PinchHitParams {
+                first_inning: PINCH_HIT_FIRST_INNING,
+                max_margin: PINCH_HIT_MAX_RUN_DIFFERENCE,
+                max_fatigue: PINCH_HIT_MAX_FATIGUE,
+                min_gain: PINCH_HIT_MIN_GAIN,
+                fatigue_penalty: 0.12,
+                call_up_bonus: 0.06,
+                development_margin: 5,
+                development_age: 25,
+                development_max_fatigue: 0.35,
+                development_limit: 2,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct FielderPolicy {
+    pub preset: ManagerLineupStrategy,
+    pub lineup: LineupParams,
+    pub defense: DefenseParams,
+    pub pinch_hit: PinchHitParams,
+}
+
+impl Default for FielderPolicy {
+    fn default() -> Self {
+        ManagerLineupStrategy::default().settings()
+    }
+}
+
+impl FielderPolicy {
+    pub(crate) fn for_team(team: &Team, saved: Option<Self>) -> Self {
+        saved.unwrap_or_else(|| {
+            team.manager
+                .as_ref()
+                .map(|manager| manager.lineup_strategy)
+                .unwrap_or_default()
+                .settings()
+        })
+    }
+
+    pub(crate) fn valid(self) -> bool {
+        let Self {
+            lineup,
+            defense,
+            pinch_hit,
+            ..
+        } = self;
+        [
+            lineup.corner_defense,
+            lineup.middle_defense,
+            lineup.catcher_defense,
+        ]
+        .into_iter()
+        .all(|weight| (0.0..=1.0).contains(&weight))
+            && [
+                lineup.fatigue_scale,
+                lineup.form_weight,
+                lineup.call_up_bonus,
+                defense.min_fatigue,
+                defense.min_fatigue_drop,
+                defense.min_gain,
+                defense.replacement_max_fatigue,
+                pinch_hit.max_fatigue,
+                pinch_hit.min_gain,
+                pinch_hit.fatigue_penalty,
+                pinch_hit.call_up_bonus,
+                pinch_hit.development_max_fatigue,
+            ]
+            .into_iter()
+            .all(|value| value.is_finite() && value >= 0.0)
+            && defense.first_inning > 0
+            && pinch_hit.first_inning > 0
+            && pinch_hit.development_margin > pinch_hit.max_margin
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct LineupParams {
+    pub corner_defense: f64,
+    pub middle_defense: f64,
+    pub catcher_defense: f64,
+    pub fatigue_scale: f64,
+    pub form_weight: f64,
+    pub call_up_bonus: f64,
+}
+
+impl LineupParams {
+    fn defensive_weight(self, position: Position) -> f64 {
+        match position {
+            Position::FB | Position::TB | Position::LF | Position::RF => self.corner_defense,
+            Position::C => self.catcher_defense,
+            Position::DH => 0.0,
+            _ => self.middle_defense,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct DefenseParams {
+    pub first_inning: u8,
+    pub min_fatigue: f64,
+    pub min_fatigue_drop: f64,
+    pub min_gain: f64,
+    pub replacement_max_fatigue: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct PinchHitParams {
+    pub first_inning: u8,
+    pub max_margin: u8,
+    pub max_fatigue: f64,
+    pub min_gain: f64,
+    pub fatigue_penalty: f64,
+    pub call_up_bonus: f64,
+    pub development_margin: u8,
+    pub development_age: u8,
+    pub development_max_fatigue: f64,
+    pub development_limit: u8,
 }
 
 thread_local! {
@@ -83,12 +220,7 @@ pub struct PositionPlayerPregame<'a> {
 }
 
 impl PositionPlayerPregame<'_> {
-    pub(crate) fn score(
-        self,
-        strategy: ManagerLineupStrategy,
-        player: &Player,
-        position: Position,
-    ) -> f64 {
+    pub(crate) fn score(self, params: LineupParams, player: &Player, position: Position) -> f64 {
         let fatigue = self
             .fatigue
             .get(&player.info.id)
@@ -99,10 +231,6 @@ impl PositionPlayerPregame<'_> {
             .and_then(|form| form.get(&player.info.id))
             .copied()
             .unwrap_or_default();
-        let (fatigue_scale, form_weight) = match strategy {
-            ManagerLineupStrategy::ConditionFirst => (1.6, 0.25),
-            _ => (1.0, 0.05),
-        };
         let catcher_scale = if position == Position::C {
             CATCHER_LINEUP_FATIGUE_SCALE.get()
         } else {
@@ -111,14 +239,14 @@ impl PositionPlayerPregame<'_> {
         score(
             player,
             position,
-            strategy.defensive_weight(position),
-            fatigue * fatigue_scale * catcher_scale,
-        ) + form_weight * form
+            params.defensive_weight(position),
+            fatigue * params.fatigue_scale * catcher_scale,
+        ) + params.form_weight * form
             + if self
                 .opportunities
                 .is_some_and(|ids| ids.contains(&player.info.id))
             {
-                0.08
+                params.call_up_bonus
             } else {
                 0.0
             }
@@ -236,12 +364,16 @@ pub(crate) struct PositionPlayers<'a> {
     pub entering: &'a BTreeMap<i64, f64>,
     pub opportunities: Option<&'a std::collections::BTreeSet<i64>>,
     pub pinch_hitters: &'a [i64],
+    pub policy: FielderPolicy,
     pub pending: Option<PinchHit<'a>>,
 }
 
 impl<'a> PositionPlayers<'a> {
     fn pinch_priority(&self, id: i64) -> usize {
-        self.pinch_hitters.iter().position(|&player| player == id).unwrap_or(usize::MAX)
+        self.pinch_hitters
+            .iter()
+            .position(|&player| player == id)
+            .unwrap_or(usize::MAX)
     }
 
     fn fatigue(&self, id: i64, game: &GameResult) -> f64 {
@@ -268,7 +400,7 @@ impl<'a> PositionPlayers<'a> {
         self.bench(game)
             .filter(|p| p.info.id != exclude)
             .filter(|p| p.can_play(position))
-            .filter(|p| self.fatigue(p.info.id, game) < REPLACEMENT_MAX_FATIGUE)
+            .filter(|p| self.fatigue(p.info.id, game) < self.policy.defense.replacement_max_fatigue)
             .max_by(|a, b| {
                 replacement_score(a, position, self.fatigue(a.info.id, game))
                     .total_cmp(&replacement_score(
@@ -285,13 +417,14 @@ impl<'a> PositionPlayers<'a> {
         game: &GameResult,
         lineup: &Lineup,
     ) -> Option<(i64, &'a Player, Position)> {
+        let params = self.policy.defense;
         lineup
             .players
             .iter()
             .filter_map(|active| {
                 let position = active.fielding_position?;
                 let fatigue = self.fatigue(active.id, game);
-                if position == Position::P || fatigue < DEFENSIVE_CHANGE_MIN_FATIGUE {
+                if position == Position::P || fatigue < params.min_fatigue {
                     return None;
                 }
                 let outgoing = self.team.players.iter().find(|p| p.info.id == active.id)?;
@@ -299,8 +432,7 @@ impl<'a> PositionPlayers<'a> {
                 let incoming_fatigue = self.fatigue(replacement.info.id, game);
                 let gain = replacement_score(replacement, position, incoming_fatigue)
                     - replacement_score(outgoing, position, fatigue);
-                (incoming_fatigue + DEFENSIVE_CHANGE_MIN_FATIGUE_DROP < fatigue
-                    && gain > DEFENSIVE_CHANGE_MIN_GAIN)
+                (incoming_fatigue + params.min_fatigue_drop < fatigue && gain > params.min_gain)
                     .then_some((active.id, replacement, position, gain))
             })
             .max_by(|a, b| a.3.total_cmp(&b.3))
@@ -313,12 +445,14 @@ impl<'a> PositionPlayers<'a> {
         game: &GameResult,
         active: &ActivePlayer,
     ) -> Option<PinchHit<'a>> {
+        let params = self.policy.pinch_hit;
+        let max_age = u32::from(params.development_age);
         let pos = active.fielding_position.unwrap_or(Position::DH);
         let outgoing = self.team.players.iter().find(|p| p.info.id == active.id)?;
-        if pos == Position::P || outgoing.info.age_on(game.actual_date)? <= 25 {
+        if pos == Position::P || outgoing.info.age_on(game.actual_date)? <= max_age {
             return None;
         }
-        // Keep late bench cover if a five-run game becomes close again.
+        // Keep late bench cover if the game becomes close again.
         if game
             .player_entries
             .iter()
@@ -327,16 +461,18 @@ impl<'a> PositionPlayers<'a> {
                     && self.team.players.iter().any(|p| p.info.id == e.player_id)
             })
             .count()
-            >= 2
+            >= usize::from(params.development_limit)
         {
             return None;
         }
         let hitter = self
             .bench(game)
             .filter(|p| {
-                p.info.age_on(game.actual_date).is_some_and(|a| a <= 25)
+                p.info
+                    .age_on(game.actual_date)
+                    .is_some_and(|a| a <= max_age)
                     && (pos == Position::DH || p.can_play(pos))
-                    && self.fatigue(p.info.id, game) < 0.35
+                    && self.fatigue(p.info.id, game) < params.development_max_fatigue
             })
             .max_by(|a, b| {
                 self.pinch_priority(b.info.id)
@@ -351,9 +487,11 @@ impl<'a> PositionPlayers<'a> {
     }
 
     pub fn pinch_hit(&self, game: &GameResult, active: &ActivePlayer) -> Option<PinchHit<'a>> {
+        let params = self.policy.pinch_hit;
         let outgoing = self.team.players.iter().find(|p| p.info.id == active.id)?;
         let position = active.fielding_position.unwrap_or(Position::DH);
-        let score = |p: &Player| batting_score(p) - 0.12 * self.fatigue(p.info.id, game);
+        let score =
+            |p: &Player| batting_score(p) - params.fatigue_penalty * self.fatigue(p.info.id, game);
         // Only boost incoming candidates, keeping defensive cover and the normal game situation.
         let rank = |p: &Player| {
             score(p)
@@ -361,15 +499,15 @@ impl<'a> PositionPlayers<'a> {
                     .opportunities
                     .is_some_and(|ids| ids.contains(&p.info.id))
                 {
-                    0.06
+                    params.call_up_bonus
                 } else {
                     0.0
                 }
         };
         let hitter = self
             .bench(game)
-            .filter(|p| self.fatigue(p.info.id, game) < PINCH_HIT_MAX_FATIGUE)
-            .filter(|p| rank(p) > score(outgoing) + PINCH_HIT_MIN_GAIN)
+            .filter(|p| self.fatigue(p.info.id, game) < params.max_fatigue)
+            .filter(|p| rank(p) > score(outgoing) + params.min_gain)
             .filter_map(|hitter| {
                 let defender = if hitter.can_play(position) {
                     hitter
@@ -412,6 +550,7 @@ mod tests {
         club.players.push(player(12, Position::C, None));
         let mut policy = PositionPlayers {
             pinch_hitters: &[],
+            policy: FielderPolicy::default(),
             team: &club,
             entering: &BTreeMap::new(),
             opportunities: None,
@@ -453,6 +592,7 @@ mod tests {
         }
         let policy = PositionPlayers {
             pinch_hitters: &[],
+            policy: FielderPolicy::default(),
             team: &club,
             entering: &BTreeMap::new(),
             opportunities: None,
@@ -510,23 +650,24 @@ mod tests {
             batting_form: None,
         };
         for strategy in ManagerLineupStrategy::ALL {
-            let baseline = history.score(strategy, &catcher, Position::C);
-            let dh = history.score(strategy, &catcher, Position::DH);
+            let params = strategy.settings().lineup;
+            let baseline = history.score(params, &catcher, Position::C);
+            let dh = history.score(params, &catcher, Position::DH);
             let replacement = replacement_score(&catcher, Position::C, 0.50);
             let rested = PositionPlayerPregame {
                 opportunities: None,
                 fatigue: &BTreeMap::new(),
                 batting_form: None,
             }
-            .score(strategy, &catcher, Position::C);
+            .score(params, &catcher, Position::C);
             for scale in [0.50, 0.25] {
                 with_catcher_lineup_fatigue_scale(scale, || {
-                    let adjusted = history.score(strategy, &catcher, Position::C);
+                    let adjusted = history.score(params, &catcher, Position::C);
                     assert!((rested - adjusted - scale * (rested - baseline)).abs() < 1e-12);
-                    assert_eq!(history.score(strategy, &catcher, Position::DH), dh);
+                    assert_eq!(history.score(params, &catcher, Position::DH), dh);
                     assert_eq!(replacement_score(&catcher, Position::C, 0.50), replacement);
                 });
-                assert_eq!(history.score(strategy, &catcher, Position::C), baseline);
+                assert_eq!(history.score(params, &catcher, Position::C), baseline);
             }
         }
     }
