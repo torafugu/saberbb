@@ -5,6 +5,7 @@ use crate::domain::{
     strategy::manager_office::{
         GamePlan, PINCH_HITTERS, REST_DAYS, ROTATION_SIZE, Rotation, SETUP_SLOTS,
     },
+    strategy::position_player_usage::FielderPolicy,
 };
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
@@ -19,10 +20,16 @@ pub(crate) fn load(conn: &Connection, team: u16) -> Result<Option<GamePlan>> {
         } else {
             "NULL"
         };
+    let fielder_policy =
+        if super::fielding_scoring::has_column(conn, "manager_office", "fielder_policy")? {
+            "fielder_policy"
+        } else {
+            "NULL"
+        };
     let row = conn
         .query_row(
             &format!(
-                "SELECT rotation,batting_order,{pinch_hitters} FROM manager_office WHERE team_id=?1"
+                "SELECT rotation,batting_order,{pinch_hitters},{fielder_policy} FROM manager_office WHERE team_id=?1"
             ),
             [team],
             |row| {
@@ -30,11 +37,12 @@ pub(crate) fn load(conn: &Connection, team: u16) -> Result<Option<GamePlan>> {
                     row.get::<_, Option<String>>(0)?,
                     row.get::<_, Option<String>>(1)?,
                     row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
                 ))
             },
         )
         .optional()?;
-    let Some((rotation, order, pinch_hitters)) = row else {
+    let Some((rotation, order, pinch_hitters, fielder_policy)) = row else {
         return Ok(None);
     };
     let mut rotation: Rotation = rotation
@@ -50,11 +58,20 @@ pub(crate) fn load(conn: &Connection, team: u16) -> Result<Option<GamePlan>> {
         .transpose()?
         .unwrap_or_default();
     pinch_hitters.truncate(PINCH_HITTERS);
+    let fielder_policy: Option<FielderPolicy> = fielder_policy
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?;
+    anyhow::ensure!(
+        fielder_policy.is_none_or(FielderPolicy::valid),
+        "Invalid fielder policy parameters"
+    );
     Ok(Some(GamePlan {
         team,
         rotation,
         order: order.as_deref().map(serde_json::from_str).transpose()?,
         pinch_hitters,
+        fielder_policy,
         ..Default::default()
     }))
 }
@@ -146,6 +163,7 @@ pub(crate) enum Change {
     Fielders {
         order: Option<BattingOrder>,
         pinch_hitters: Vec<i64>,
+        policy: Option<FielderPolicy>,
     },
 }
 
@@ -207,7 +225,12 @@ pub(crate) fn save(
         Change::Fielders {
             order,
             pinch_hitters,
+            policy,
         } => {
+            ensure!(
+                policy.is_none_or(FielderPolicy::valid),
+                "Invalid fielder policy parameters"
+            );
             if let Some(order) = order {
                 let mut positions = HashSet::new();
                 for slot in &order.0 {
@@ -247,6 +270,15 @@ pub(crate) fn save(
                  ON CONFLICT(team_id) DO UPDATE SET batting_order=excluded.batting_order,pinch_hitters=excluded.pinch_hitters",
                 (team, order.as_ref().map(serde_json::to_string).transpose()?, serde_json::to_string(pinch_hitters)?),
             )?;
+            if let Some(policy) = policy {
+                if !super::fielding_scoring::has_column(&tx, "manager_office", "fielder_policy")? {
+                    tx.execute("ALTER TABLE manager_office ADD COLUMN fielder_policy TEXT", [])?;
+                }
+                tx.execute(
+                    "UPDATE manager_office SET fielder_policy=?2 WHERE team_id=?1",
+                    (team, serde_json::to_string(policy)?),
+                )?;
+            }
         }
     }
     tx.commit()?;
@@ -301,6 +333,7 @@ mod tests {
         assert_eq!(loaded.rotation.role(22), PitcherRole::Long);
         assert_eq!(loaded.rotation.role(19), PitcherRole::MopUp);
         assert!(loaded.pinch_hitters.is_empty());
+        assert!(loaded.fielder_policy.is_none());
         assert_eq!(
             super::super::bullpen::settings(&conn, 1, 10)?,
             Policy::Protect.settings()
@@ -368,6 +401,8 @@ mod tests {
         assert_eq!(super::super::bullpen::settings(&conn, 1, 10)?, policy);
         let mut order = BattingOrder::default();
         order.0[0].player = Some(14);
+        let mut fielders = crate::domain::strategy::position_player_usage::ManagerLineupStrategy::DefenseFirst.settings();
+        fielders.defense.min_fatigue = 0.71;
         assert!(
             save(
                 &mut conn,
@@ -375,7 +410,8 @@ mod tests {
                 &roster,
                 &Change::Fielders {
                     order: Some(order.clone()),
-                    pinch_hitters: vec![14]
+                    pinch_hitters: vec![14],
+                    policy: Some(fielders),
                 }
             )
             .is_ok()
@@ -388,7 +424,8 @@ mod tests {
                 &roster,
                 &Change::Fielders {
                     order: Some(order),
-                    pinch_hitters: vec![]
+                    pinch_hitters: vec![],
+                    policy: None,
                 }
             )
             .is_err()
@@ -400,7 +437,8 @@ mod tests {
                 &roster,
                 &Change::Fielders {
                     order: None,
-                    pinch_hitters: vec![11]
+                    pinch_hitters: vec![11],
+                    policy: None,
                 }
             )
             .is_err()
@@ -412,10 +450,20 @@ mod tests {
                 &roster,
                 &Change::Fielders {
                     order: None,
-                    pinch_hitters: vec![14, 14]
+                    pinch_hitters: vec![14, 14],
+                    policy: None,
                 }
             )
             .is_err()
+        );
+        let mut invalid = fielders;
+        invalid.pinch_hit.max_margin = invalid.pinch_hit.development_margin;
+        assert!(
+            save(&mut conn, 1, &roster, &Change::Fielders {
+                order: None,
+                pinch_hitters: vec![],
+                policy: Some(invalid),
+            }).is_err()
         );
 
         let mut game = game_schedule();
@@ -425,6 +473,7 @@ mod tests {
         let pregame = for_game(&conn, &game)?.unwrap();
         assert_eq!(pregame.rotation, rotation);
         assert_eq!(pregame.pinch_hitters, [14]);
+        assert_eq!(pregame.fielder_policy, Some(fielders));
         assert_eq!(pregame.order.unwrap().0[0].player, Some(14));
         assert_eq!(pregame.last_primary, Some(11));
         assert_eq!(pregame.spot_starts, 1);
@@ -442,10 +491,13 @@ mod tests {
             &Change::Fielders {
                 order: None,
                 pinch_hitters: vec![],
+                policy: None,
             },
         )?;
-        assert!(load(&conn, 1)?.unwrap().order.is_none());
-        assert_eq!(load(&conn, 1)?.unwrap().rotation, rotation);
+        let reset = load(&conn, 1)?.unwrap();
+        assert!(reset.order.is_none());
+        assert_eq!(reset.rotation, rotation);
+        assert_eq!(reset.fielder_policy, Some(fielders));
         conn.execute("DELETE FROM user_game_mode", [])?;
         assert!(for_game(&conn, &game)?.is_none());
         Ok(())

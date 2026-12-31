@@ -733,16 +733,16 @@ impl GameState {
         game_schedule: &GameSchedule,
         starters: [Option<i64>; 2],
         pregame: Option<crate::domain::strategy::position_player_usage::PositionPlayerPregame<'_>>,
-        orders: [Option<&crate::domain::strategy::manager_office::BattingOrder>; 2],
+        plans: [Option<&crate::domain::strategy::manager_office::GamePlan>; 2],
     ) -> Result<Self, GameError> {
         let away_lineup =
             game_schedule
                 .away_team
-                .select_lineup(rng.as_mut(), starters[0], pregame, orders[0])?;
+                .select_lineup(rng.as_mut(), starters[0], pregame, plans[0])?;
         let home_lineup =
             game_schedule
                 .home_team
-                .select_lineup(rng.as_mut(), starters[1], pregame, orders[1])?;
+                .select_lineup(rng.as_mut(), starters[1], pregame, plans[1])?;
 
         let outfield = OUTFIELD_SETUP.get();
         Ok(GameState {

@@ -1315,13 +1315,16 @@ async fn snapshot_live_inner(output: &Path, office_only: bool) -> anyhow::Result
             && auto_button < pitching.find("id=\"office-pitcher-0\"").unwrap(),
         "the auto-fill button must appear between the instructions and the pitching slots"
     );
-    let disabled_save = |html: &str| {
-        html.split_once("id=\"office-save-rotation\"")
+    let button_disabled = |html: &str, id: &str| {
+        html.split_once(&format!("id=\"{id}\""))
             .is_some_and(|(_, attrs)| attrs.split('>').next().unwrap().contains("disabled"))
     };
-    anyhow::ensure!(disabled_save(&h.html()), "an incomplete pitching staff must not be saved");
+    anyhow::ensure!(
+        button_disabled(&h.html(), "office-save-rotation"),
+        "an incomplete pitching staff must not be saved"
+    );
     h.click("office-auto-rotation").await?;
-    anyhow::ensure!(!disabled_save(&h.html()));
+    anyhow::ensure!(!button_disabled(&h.html(), "office-save-rotation"));
     let filled_pitching = h.html();
     anyhow::ensure!(filled_pitching.matches(other_select).count() == other_slots);
     for slot in filled_pitching.split(other_select).skip(1) {
@@ -1382,6 +1385,19 @@ async fn snapshot_live_inner(output: &Path, office_only: bool) -> anyhow::Result
     anyhow::ensure!(before_table.contains("id=\"office-fielder-C\""));
     let table = table.split_once("</table>").unwrap().0;
     anyhow::ensure!(!table.contains("<select") && table.matches("scope=\"row\"").count() == 9);
+    let catcher_weight = "fielder-policy-lineup-catcher_defense";
+    let input_has_value = |html: &str, id: &str, value: &str| {
+        html.split_once(&format!("id=\"{id}\"")).is_some_and(|(_, element)| {
+            element.split('>').next().unwrap().contains(&format!("value=\"{value}\""))
+        })
+    };
+    h.input(catcher_weight, "input", "101").await?;
+    anyhow::ensure!(button_disabled(&h.html(), "office-save-order"));
+    h.input("fielder-policy-preset", "change", "2").await?;
+    anyhow::ensure!(input_has_value(&h.html(), catcher_weight, "70"));
+    h.input(catcher_weight, "input", "67").await?;
+    h.input("fielder-policy-defense-first_inning", "input", "5").await?;
+    h.input("fielder-policy-pinch_hit-first_inning", "input", "8").await?;
     h.click("office-auto-order").await?;
     h.click("office-save-order").await?;
     let conn = db.get_conn()?;
@@ -1389,6 +1405,7 @@ async fn snapshot_live_inner(output: &Path, office_only: bool) -> anyhow::Result
     drop(conn);
     anyhow::ensure!(auto.0.iter().all(|slot| slot.player.is_some()));
     h.click("office-reset-order").await?;
+    anyhow::ensure!(input_has_value(&h.html(), catcher_weight, "67"));
     let catcher = players.iter().find(|p| registered.contains(&p.info.id) && p.can_play(Position::C)).unwrap();
     let pinch = players.iter().rev().find(|p| p.info.id != catcher.info.id && registered.contains(&p.info.id) && p.can_play(Position::PH)).unwrap();
     h.input("office-fielder-C", "change", &catcher.info.id.to_string())
@@ -1417,6 +1434,9 @@ async fn snapshot_live_inner(output: &Path, office_only: bool) -> anyhow::Result
     anyhow::ensure!(plan.rotation.complete() && plan.rotation.starters[0] == starter.info.id);
     anyhow::ensure!(plan.order.unwrap().0[1].player == Some(catcher.info.id));
     anyhow::ensure!(plan.pinch_hitters == [pinch.info.id]);
+    let fielders = plan.fielder_policy.unwrap();
+    anyhow::ensure!(fielders.lineup.catcher_defense == 0.67);
+    anyhow::ensure!(fielders.defense.first_inning == 5 && fielders.pinch_hit.first_inning == 8);
     let verify_opening = |html: &str| -> anyhow::Result<()> {
         anyhow::ensure!(html.contains("data-count=\"1\"") && !html.contains("id=\"replay-next\""), "no first pitch");
         let lineup = html.split_once("class=\"replay-lineup lineup-home\"")

@@ -28,6 +28,7 @@ enum Tab {
 }
 
 mod fielders;
+mod fielders_policy;
 mod pitching;
 
 #[component]
@@ -59,6 +60,7 @@ fn OfficeEditor(team: u16, tab: Tab) -> Element {
     let mut pitching = use_signal(|| None::<pitching::Draft>);
     let mut batting = use_signal(|| None::<BattingOrder>);
     let mut pinch_draft = use_signal(|| None::<[Option<i64>; PINCH_HITTERS]>);
+    let mut fielders_draft = use_signal(|| None::<fielders_policy::Draft>);
     let mut position_tab = use_signal(|| RosterTab::Pitchers);
     let mut first_team = use_signal(|| true);
     let mut saving = use_signal(|| false);
@@ -76,6 +78,7 @@ fn OfficeEditor(team: u16, tab: Tab) -> Element {
         saving.set(true);
         saved.set(None);
         error.set(None);
+        let save_policy = matches!(&change, Change::Fielders { policy: Some(_), .. });
         spawn(async move {
             match blocking(move || manager_office::save(team, change)).await {
                 Ok(()) => {
@@ -84,6 +87,9 @@ fn OfficeEditor(team: u16, tab: Tab) -> Element {
                         Tab::Order => {
                             batting.set(None);
                             pinch_draft.set(None);
+                            if save_policy {
+                                fielders_draft.set(None);
+                            }
                         }
                         Tab::Registration => {}
                     }
@@ -136,6 +142,16 @@ fn OfficeEditor(team: u16, tab: Tab) -> Element {
                 }
             },
             Tab::Order => {
+                let initial_policy = office.fielders;
+                let draft = fielders_draft().unwrap_or_else(|| fielders_policy::Draft::new(initial_policy));
+                let policy = draft.policy;
+                let valid_policy = draft.valid();
+                let edit_policy = Callback::new(move |change: fielders_policy::Change| {
+                    let mut next = fielders_draft.peek().clone().unwrap_or_else(|| fielders_policy::Draft::new(initial_policy));
+                    change(&mut next);
+                    fielders_draft.set(Some(next));
+                    saved.set(None);
+                });
                 let selected_order = batting().or_else(|| office.plan.order.clone());
                 let has_order = selected_order.is_some();
                 let mut order = selected_order.unwrap_or_default();
@@ -152,13 +168,13 @@ fn OfficeEditor(team: u16, tab: Tab) -> Element {
                 rsx! {
                     section { class: "panel manager-office-fielders",
                         div { class: "toolbar",
-                            button { id: format!("office-auto-order"), disabled,
+                            button { id: format!("office-auto-order"), disabled: disabled || !valid_policy,
                                 onclick: move |_| {
                                     saving.set(true);
                                     error.set(None);
                                     saved.set(None);
                                     spawn(async move {
-                                        match blocking(move || manager_office::recommend_order(team)).await {
+                                        match blocking(move || manager_office::recommend_order(team, policy)).await {
                                             Ok(order) => batting.set(Some(order)),
                                             Err(message) => error.set(Some(message)),
                                         }
@@ -168,6 +184,7 @@ fn OfficeEditor(team: u16, tab: Tab) -> Element {
                             button { id: format!("office-reset-order"), disabled, onclick: move |_| save(Change::Fielders {
                                 order: None,
                                 pinch_hitters: pinch_hitters.into_iter().flatten().collect(),
+                                policy: None,
                             }), {tr("自動に戻す")} }
                         }
                         {fielders::lineup(office, &order, disabled, edit_order)}
@@ -191,12 +208,15 @@ fn OfficeEditor(team: u16, tab: Tab) -> Element {
                                 }
                             }
                         }
-                        div { class: "manager-office-actions",
-                            button { id: format!("office-save-order"), disabled, onclick: move |_| save(Change::Fielders {
+                    }
+                    {fielders_policy::parameters(&draft, disabled, edit_policy)}
+                    div { class: "manager-office-actions",
+                        button { id: format!("office-save-order"), disabled: disabled || !valid_policy,
+                            onclick: move |_| save(Change::Fielders {
                                 order: has_order.then(|| order.clone()),
                                 pinch_hitters: pinch_hitters.into_iter().flatten().collect(),
+                                policy: fielders_draft.peek().as_ref().map(|draft| draft.policy),
                             }), {tr("保存")} }
-                        }
                     }
                 }
             }
@@ -281,6 +301,25 @@ fn OfficeEditor(team: u16, tab: Tab) -> Element {
 
 fn selection_value(id: Option<i64>) -> String {
     id.map(|id| id.to_string()).unwrap_or_default()
+}
+
+fn policy_field(
+    id: String,
+    label: String,
+    value: String,
+    step: &'static str,
+    disabled: bool,
+    invalid: bool,
+    mut changed: impl FnMut(String) + 'static,
+) -> Element {
+    rsx! {
+        label { class: "policy-field",
+            "{label}"
+            input { id, r#type: "number", value, step, disabled, aria_invalid: invalid,
+                oninput: move |event| changed(event.value()),
+            }
+        }
+    }
 }
 
 fn official_summary(records: Option<&Records>, id: i64, position: Position) -> String {

@@ -1,4 +1,4 @@
-use super::{Change, blocking, manager_office, selection_value, tr};
+use super::{Change, blocking, manager_office, policy_field, selection_value, tr};
 use crate::adapters::gui::locale::bilingual;
 use crate::domain::strategy::{
     bullpen::{Policy, Settings},
@@ -203,25 +203,6 @@ pub(super) fn Editor(
     }
 }
 
-fn field(
-    id: String,
-    label: String,
-    value: String,
-    step: &'static str,
-    disabled: bool,
-    invalid: bool,
-    mut changed: impl FnMut(String) + 'static,
-) -> Element {
-    rsx! {
-        label { class:"bullpen-field",
-            "{label}"
-            input { id, r#type:"number", value, step, disabled, aria_invalid:invalid,
-                oninput: move |event| changed(event.value()),
-            }
-        }
-    }
-}
-
 fn parameters(current: &Draft, disabled: bool, edit: Edit) -> Element {
     let settings = current.settings;
     let selected = current.invalid.is_empty() && settings == settings.preset.settings();
@@ -236,7 +217,7 @@ fn parameters(current: &Draft, disabled: bool, edit: Edit) -> Element {
             let id = format!("policy-{}", stringify!($key $(_ $idx)?)).replace(' ', "");
             let invalid = current.invalid.contains(&id);
             let value = (f64::from(params.$key $([$idx])?) * $scale * 10_000.).round() / 10_000.;
-            field(id.clone(), bilingual($ja.into(), $en.into()), value.to_string(), $step, disabled, invalid,
+            policy_field(id.clone(), bilingual($ja.into(), $en.into()), value.to_string(), $step, disabled, invalid,
                 move |text| {
                     let id = id.clone();
                     edit.call(Box::new(move |next| {
