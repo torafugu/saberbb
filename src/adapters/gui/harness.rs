@@ -1299,6 +1299,7 @@ async fn snapshot_live_inner(output: &Path, office_only: bool) -> anyhow::Result
     let registered = viewing::registration(team, &players)?.active;
     h.click("office-rotation").await?;
     anyhow::ensure!(h.html().matches("id=\"office-pitcher-").count() == 9);
+    anyhow::ensure!(h.html().matches("id=\"office-other-").count() >= 6);
     let disabled_save = |html: &str| {
         html.split_once("id=\"office-save-rotation\"")
             .is_some_and(|(_, attrs)| attrs.split('>').next().unwrap().contains("disabled"))
@@ -1324,12 +1325,15 @@ async fn snapshot_live_inner(output: &Path, office_only: bool) -> anyhow::Result
         && !auto.required().any(|id| id == p.info.id))
     {
         let id = other.info.id;
-        h.input(&format!("office-long-{id}"), "change", "true").await?;
-        h.input(&format!("office-mop-up-{id}"), "change", "true").await?;
+        h.input("office-other-1", "change", &id.to_string()).await?;
+        h.input("office-long-1", "change", "true").await?;
+        h.input("office-mop-up-1", "change", "true").await?;
         h.click("office-save-rotation").await?;
         let conn = db.get_conn()?;
         let plan = crate::repositories::manager_office::load(&conn, team)?.unwrap();
-        anyhow::ensure!(plan.rotation.role(id) == crate::domain::strategy::pitching_usage::PitcherRole::MopUp);
+        anyhow::ensure!(plan.rotation.others[0].is_none());
+        anyhow::ensure!(plan.rotation.others[1].is_some_and(|p| p.id == id && p.long && p.mop_up));
+        anyhow::ensure!(plan.rotation.role(id) == crate::domain::strategy::pitching_usage::PitcherRole::LongMopUp);
     }
     anyhow::ensure!(h.html().contains("設定を保存しました"));
     h.save(output, "office-rotation")?;

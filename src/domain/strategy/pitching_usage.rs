@@ -31,6 +31,13 @@ pub enum PitcherRole {
     Setup,
     Closer,
     MopUp,
+    LongMopUp,
+}
+
+impl PitcherRole {
+    fn covers(self, role: Self) -> bool {
+        self == role || (self == Self::LongMopUp && matches!(role, Self::Long | Self::MopUp))
+    }
 }
 
 #[derive(Default)]
@@ -171,7 +178,8 @@ impl<'a> PitchingStaff<'a> {
             (Long, 1),
             (MopUp, 1),
         ] {
-            let slots = count.saturating_sub(plan.roles.values().filter(|&&r| r == role).count());
+            let slots =
+                count.saturating_sub(plan.roles.values().filter(|&&r| r.covers(role)).count());
             let score = |c: &&Candidate| {
                 let base = match role {
                     Starter => c.rotation_score,
@@ -181,11 +189,11 @@ impl<'a> PitchingStaff<'a> {
                 };
                 let bonus = match history.previous.get(&c.player.info.id) {
                     Some((date, old))
-                        if *old == role && date.iso_week() == history.today.iso_week() =>
+                        if old.covers(role) && date.iso_week() == history.today.iso_week() =>
                     {
                         10.
                     }
-                    Some((_, old)) if *old == role => 0.10,
+                    Some((_, old)) if old.covers(role) => 0.10,
                     _ => 0.,
                 };
                 let audition = plan.development
@@ -296,7 +304,7 @@ impl<'a> PitchingStaff<'a> {
             settings.fatigue_limit
         };
         let fatigue = current.fatigue(load + if starting { 0. } else { 10. });
-        let long = matches!(role(active), Long | MopUp);
+        let long = matches!(role(active), Long | MopUp | LongMopUp);
         let spent = fatigue >= limit
             || (!starting
                 && load
@@ -331,10 +339,10 @@ impl<'a> PitchingStaff<'a> {
                     && (settings.streak_min_lead..=settings.streak_max_lead).contains(&lead),
             );
             let fit = match role(id) {
-                r if r == wanted => 0,
+                r if r.covers(wanted) => 0,
                 Middle => 1,
                 Setup if close => 1,
-                Long => 2,
+                Long | LongMopUp => 2,
                 Starter => 5,
                 Closer if !close => 4,
                 _ => 3,
@@ -343,7 +351,7 @@ impl<'a> PitchingStaff<'a> {
                 && (lead.unsigned_abs() >= settings.development_margin
                     || (plan.development && !close))
                 && tier <= settings.development_tier
-                && matches!(role(id), Middle | Long | MopUp)
+                && matches!(role(id), Middle | Long | MopUp | LongMopUp)
                 && c.player
                     .info
                     .age_on(plan.today)
