@@ -177,8 +177,7 @@ pub(crate) fn load(team: u16, include_records: bool) -> Result<Office> {
     })
 }
 
-fn recommendation_input(team: u16) -> Result<(Team, f64, ReplayPregame)> {
-    let office = load(team, false)?;
+fn recommendation_input(team: u16, office: Office) -> Result<(Team, f64, ReplayPregame)> {
     let repo = &app_context().game_repository;
     if let Some(fixture) = super::live::next_game(team)? {
         let mut schedule = repo
@@ -241,7 +240,14 @@ fn recommendation_input(team: u16) -> Result<(Team, f64, ReplayPregame)> {
 }
 
 pub(crate) fn recommend_rotation(team: u16) -> Result<Rotation> {
-    let (club, speed, history) = recommendation_input(team)?;
+    let office = load(team, false)?;
+    let first_team_pitchers: Vec<_> = office
+        .players
+        .iter()
+        .filter(|p| p.can_play(Position::P) && office.board.active.contains(&p.info.id))
+        .map(|p| p.info.id)
+        .collect();
+    let (club, speed, history) = recommendation_input(team, office)?;
     let staff = PitchingStaff::new(
         &club,
         &history.pitcher_loads,
@@ -255,6 +261,17 @@ pub(crate) fn recommend_rotation(team: u16) -> Result<Rotation> {
         .map(|&id| (id, PitcherRole::Starter))
         .collect();
     let roles = staff.plan(&club, &assignments, &history.bullpen).roles;
+    let others = first_team_pitchers
+        .into_iter()
+        .filter_map(|id| {
+            let role = roles.get(&id).copied().unwrap_or(PitcherRole::Middle);
+            (!matches!(
+                role,
+                PitcherRole::Starter | PitcherRole::Setup | PitcherRole::Closer
+            ))
+            .then(|| Some(OtherPitcher::from_role(id, role)))
+        })
+        .collect();
     Ok(Rotation {
         starters,
         setups: roles
@@ -264,12 +281,12 @@ pub(crate) fn recommend_rotation(team: u16) -> Result<Rotation> {
         closer: roles
             .iter()
             .find_map(|(&id, &role)| (role == PitcherRole::Closer).then_some(id)),
-        ..Default::default()
+        others,
     })
 }
 
 pub(crate) fn recommend_order(team: u16) -> Result<BattingOrder> {
-    let (club, _, history) = recommendation_input(team)?;
+    let (club, _, history) = recommendation_input(team, load(team, false)?)?;
     let form = PositionPlayerPregame {
         opportunities: None,
         fatigue: &history.position_fatigue,

@@ -1297,9 +1297,24 @@ async fn snapshot_live_inner(output: &Path, office_only: bool) -> anyhow::Result
         anyhow::ensure!(updated.active.contains(&incoming) && !updated.active.contains(&out));
     }
     let registered = viewing::registration(team, &players)?.active;
+    let registered_pitchers: std::collections::HashSet<_> = players
+        .iter()
+        .filter(|p| p.can_play(Position::P) && registered.contains(&p.info.id))
+        .map(|p| p.info.id)
+        .collect();
     h.click("office-rotation").await?;
-    anyhow::ensure!(h.html().matches("id=\"office-pitcher-").count() == 9);
-    anyhow::ensure!(h.html().matches("id=\"office-other-").count() >= 6);
+    let other_select = "id=\"office-other-";
+    let pitching = h.html();
+    let fixed_slots = pitching.matches("id=\"office-pitcher-").count();
+    anyhow::ensure!(fixed_slots == 9);
+    let other_slots = registered_pitchers.len().saturating_sub(fixed_slots);
+    anyhow::ensure!(pitching.matches(other_select).count() == other_slots);
+    let auto_button = pitching.find("id=\"office-auto-rotation\"").unwrap();
+    anyhow::ensure!(
+        pitching.find("先発6人、").unwrap() < auto_button
+            && auto_button < pitching.find("id=\"office-pitcher-0\"").unwrap(),
+        "the auto-fill button must appear between the instructions and the pitching slots"
+    );
     let disabled_save = |html: &str| {
         html.split_once("id=\"office-save-rotation\"")
             .is_some_and(|(_, attrs)| attrs.split('>').next().unwrap().contains("disabled"))
@@ -1307,6 +1322,15 @@ async fn snapshot_live_inner(output: &Path, office_only: bool) -> anyhow::Result
     anyhow::ensure!(disabled_save(&h.html()), "an incomplete pitching staff must not be saved");
     h.click("office-auto-rotation").await?;
     anyhow::ensure!(!disabled_save(&h.html()));
+    let filled_pitching = h.html();
+    anyhow::ensure!(filled_pitching.matches(other_select).count() == other_slots);
+    for slot in filled_pitching.split(other_select).skip(1) {
+        let options = slot.split_once("</select>").unwrap().0;
+        anyhow::ensure!(
+            options.contains(" selected=true") && !options.contains("value=\"\" selected=true"),
+            "auto-fill must select a pitcher in every Other slot"
+        );
+    }
     h.input("policy-close_fatigue_limit", "input", "77").await?;
     h.input("bullpen-policy", "change", "WinNow").await?;
     let reset = h.html();
@@ -1319,21 +1343,33 @@ async fn snapshot_live_inner(output: &Path, office_only: bool) -> anyhow::Result
     let manager = conn.query_row("SELECT manager_id FROM team_manager WHERE team_id=?1", [team], |r| r.get(0))?;
     let policy = crate::repositories::bullpen::settings(&conn, team, manager)?;
     anyhow::ensure!(auto.complete() && policy.params.close_fatigue_limit == 0.81);
+    let assigned: std::collections::HashSet<_> = auto
+        .required()
+        .chain(auto.others.iter().flatten().map(|pitcher| pitcher.id))
+        .collect();
+    anyhow::ensure!(auto.others.len() == other_slots && assigned == registered_pitchers);
     let starter = players.iter().find(|p| p.info.id == auto.starters[0]).unwrap();
     drop(conn);
-    if let Some(other) = players.iter().find(|p| registered.contains(&p.info.id) && p.can_play(Position::P)
-        && !auto.required().any(|id| id == p.info.id))
-    {
-        let id = other.info.id;
-        h.input("office-other-1", "change", &id.to_string()).await?;
-        h.input("office-long-1", "change", "true").await?;
-        h.input("office-mop-up-1", "change", "true").await?;
+    if let Some(&Some(other)) = auto.others.last() {
+        let index = auto.others.len() - 1;
+        if index > 0 {
+            h.input("office-other-0", "change", "").await?;
+        }
+        h.input(&format!("office-long-{index}"), "change", "true")
+            .await?;
+        h.input(&format!("office-mop-up-{index}"), "change", "true")
+            .await?;
         h.click("office-save-rotation").await?;
         let conn = db.get_conn()?;
         let plan = crate::repositories::manager_office::load(&conn, team)?.unwrap();
-        anyhow::ensure!(plan.rotation.others[0].is_none());
-        anyhow::ensure!(plan.rotation.others[1].is_some_and(|p| p.id == id && p.long && p.mop_up));
-        anyhow::ensure!(plan.rotation.role(id) == crate::domain::strategy::pitching_usage::PitcherRole::LongMopUp);
+        anyhow::ensure!(index == 0 || plan.rotation.others[0].is_none());
+        anyhow::ensure!(
+            plan.rotation.others[index].is_some_and(|p| p.id == other.id && p.long && p.mop_up)
+        );
+        anyhow::ensure!(
+            plan.rotation.role(other.id)
+                == crate::domain::strategy::pitching_usage::PitcherRole::LongMopUp
+        );
     }
     anyhow::ensure!(h.html().contains("設定を保存しました"));
     h.save(output, "office-rotation")?;

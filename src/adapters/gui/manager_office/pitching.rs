@@ -2,7 +2,7 @@ use super::{Change, blocking, manager_office, selection_value, tr};
 use crate::adapters::gui::locale::bilingual;
 use crate::domain::strategy::{
     bullpen::{Policy, Settings},
-    manager_office::{MIN_OTHER_SLOTS, OtherPitcher, ROTATION_SIZE, Rotation, SETUP_SLOTS},
+    manager_office::{OtherPitcher, ROTATION_SIZE, Rotation, SETUP_SLOTS},
 };
 use dioxus::prelude::*;
 use std::collections::HashSet;
@@ -64,15 +64,17 @@ pub(super) fn Editor(
     let filled = used.len() == SLOTS;
     let valid_policy = current.invalid.is_empty() && current.settings.params.valid();
     let slots = current.slots;
-    let other_slots = MIN_OTHER_SLOTS
-        .max(roster.len().saturating_sub(SLOTS))
-        .max(current.others.len());
-    current.others.resize(other_slots, None);
     for slot in &mut current.others {
         *slot = slot.filter(|pitcher| {
             roster.iter().any(|(id, _)| *id == pitcher.id) && used.insert(pitcher.id)
         });
     }
+    let last_occupied = current.others.iter().rposition(Option::is_some);
+    let other_slots = roster
+        .len()
+        .saturating_sub(SLOTS)
+        .max(last_occupied.map_or(0, |index| index + 1));
+    current.others.resize(other_slots, None);
     let edit = use_callback(move |change: Box<dyn FnOnce(&mut Draft)>| {
         let mut next = draft.peek().clone().unwrap_or_else(|| initial.clone());
         change(&mut next);
@@ -83,6 +85,25 @@ pub(super) fn Editor(
     rsx! {
         section { class:"panel",
             p { {bilingual("先発6人、セットアッパー2人、抑え1人を指定してください。先発予定の投手が登板できないときは、登板可能なロングリリーフを上の枠から優先します。".into(), "Select six starters, two setup pitchers, and one closer. If the scheduled starter is unavailable, eligible long relievers are considered in slot order.".into())} }
+            div { class:"manager-office-actions",
+                button { id:format!("office-auto-rotation"), disabled, onclick:move |_| {
+                    filling.set(true);
+                    error.set(None);
+                    spawn(async move {
+                        match blocking(move || manager_office::recommend_rotation(team)).await {
+                            Ok(rotation) => edit.call(Box::new(move |next| {
+                                let recommended = Draft::new(rotation, next.settings);
+                                next.slots = recommended.slots;
+                                next.others = recommended.others;
+                            })),
+                            Err(message) => error.set(Some(message)),
+                        }
+                        filling.set(false);
+                    });
+                }, {tr("自動設定")} }
+            }
+            if filling() { p { class:"loading", {tr("選手を読み込み中…")} } }
+            if let Some(message) = error() { p { role:"alert", "{message}" } }
             div { class:"manager-office-rotation",
                 for (title, range) in [("先発ローテーション", 0..ROTATION_SIZE), ("セットアッパー", ROTATION_SIZE..SETUP_END), ("抑え", SETUP_END..SLOTS)] {
                     fieldset {
@@ -112,22 +133,7 @@ pub(super) fn Editor(
                     }
                 }
             }
-            div { class:"manager-office-actions",
-                button { id:format!("office-auto-rotation"), disabled, onclick:move |_| {
-                    filling.set(true);
-                    error.set(None);
-                    spawn(async move {
-                        match blocking(move || manager_office::recommend_rotation(team)).await {
-                            Ok(rotation) => edit.call(Box::new(move |next| next.slots = Draft::new(rotation, next.settings).slots)),
-                            Err(message) => error.set(Some(message)),
-                        }
-                        filling.set(false);
-                    });
-                }, {tr("自動設定")} }
-            }
-            if filling() { p { class:"loading", {tr("選手を読み込み中…")} } }
-            if let Some(message) = error() { p { role:"alert", "{message}" } }
-            fieldset { class:"manager-office-other",
+            if !others.is_empty() { fieldset { class:"manager-office-other",
                 legend { {tr("その他")} }
                 for (index, slot) in others.iter().copied().enumerate() {
                     {
@@ -176,7 +182,7 @@ pub(super) fn Editor(
                         }
                     }
                 }
-            }
+            } }
         }
         {parameters(&current, disabled, edit)}
         div { class:"manager-office-actions",
