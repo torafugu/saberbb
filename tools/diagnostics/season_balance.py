@@ -254,7 +254,7 @@ def season(db, year, games, pending):
                 team_targets=team_target_report(db, year, records, game_sides))
 
 
-def audit(db, limit=10, start=None, end=None, include_partial=False):
+def select_seasons(db, limit, start, end, include_partial):
     schedules = db.execute("""
         SELECT season, SUM(CASE WHEN actual_date>'1900-01-01' THEN 1 ELSE 0 END),
             SUM(CASE WHEN (actual_date IS NULL OR actual_date<='1900-01-01')
@@ -271,9 +271,14 @@ def audit(db, limit=10, start=None, end=None, include_partial=False):
             skipped.append(dict(year=year, games=games, pending=pending))
     if not eligible:
         raise ValueError("対象の公式戦がありません。進行中の年も含めるには --include-partial を指定してください。")
+    return eligible[-limit:] if limit else eligible, skipped
+
+
+def audit(db, limit=10, start=None, end=None, include_partial=False):
+    eligible, skipped = select_seasons(db, limit, start, end, include_partial)
     if not db.execute("SELECT 1 FROM stat_cache_state WHERE id=1 AND ready=1").fetchone():
         raise ValueError("成績キャッシュが未作成です。SaberBBで成績画面を開いてください。")
-    rows = [season(db, *args) for args in (eligible[-limit:] if limit else eligible)]
+    rows = [season(db, *args) for args in eligible]
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='season_turnover_review'").fetchone():
         reviewed = {y for y, in db.execute("SELECT season FROM season_turnover_review")}
         for row in rows:
