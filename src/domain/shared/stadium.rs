@@ -180,6 +180,22 @@ impl Stadium {
         serde_json::to_string(&self.fence_line)
     }
 
+    /// Use the reference's horizontal boundary for a controlled comparison.
+    /// The venue identity and roof-dependent wind remain those of this park.
+    pub fn with_fence_from(&self, reference: &Self, match_height: bool) -> Self {
+        Self {
+            foul_pole_distance: reference.foul_pole_distance,
+            center_fence_distance: reference.center_fence_distance,
+            fence_line: reference.fence_line.clone(),
+            fence_height: if match_height {
+                reference.fence_height
+            } else {
+                self.fence_height
+            },
+            ..self.clone()
+        }
+    }
+
     pub fn build_fence_line_json(
         foul_pole_distance: f64,
         center_fence_distance: f64,
@@ -896,6 +912,28 @@ mod tests {
                 park.center_fence_distance,
             );
         }
+    }
+
+    #[test]
+    fn fence_comparison_copies_the_exact_boundary_without_moving_or_reclassifying_the_venue() {
+        let mut original = Stadium::home_park("Outdoor", 1);
+        original.id = 1;
+        let mut reference = Stadium::home_park("Dome", 0);
+        reference.id = 2;
+        let shape_only = original.with_fence_from(&reference, false);
+        let full_fence = original.with_fence_from(&reference, true);
+        for adjusted in [&shape_only, &full_fence] {
+            assert_eq!(adjusted.id, original.id);
+            assert_eq!(adjusted.name, original.name);
+            assert_eq!(adjusted.is_dome, original.is_dome);
+            assert_eq!(adjusted.default_wind().speed_m_per_s, 2.0);
+            assert_eq!(adjusted.foul_pole_distance, reference.foul_pole_distance);
+            assert_eq!(adjusted.center_fence_distance, reference.center_fence_distance);
+            assert_eq!(adjusted.fence_line, reference.fence_line);
+        }
+        assert_ne!(original.fence_line, reference.fence_line);
+        assert_eq!(shape_only.fence_height, original.fence_height);
+        assert_eq!(full_fence.fence_height, reference.fence_height);
     }
 
     #[test]
