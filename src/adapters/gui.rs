@@ -12,7 +12,13 @@ mod tactics;
 mod manager_office;
 mod matchup_lab;
 
-pub const LIVE_HEAD: &str = concat!("<script>", include_str!("gui/game/presentation.js"), "</script>");
+pub const LIVE_HEAD: &str = concat!(
+    "<script>",
+    include_str!("gui/game/presentation.js"),
+    "</script><script>",
+    include_str!("gui/manager_office/player_picker.js"),
+    "</script>",
+);
 
 #[cfg(feature = "desktop")]
 pub fn launch() {

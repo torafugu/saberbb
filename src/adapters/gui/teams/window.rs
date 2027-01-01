@@ -1,6 +1,7 @@
 use super::super::locale::{Language, bilingual, language};
 use super::{DetailTab, ErrorPanel, blocking, player_view, tr, viewing};
 use dioxus::prelude::*;
+use std::{cell::RefCell, rc::Rc};
 use tokio::sync::watch;
 
 #[derive(Clone)]
@@ -11,10 +12,14 @@ struct Selection {
     lang: Language,
 }
 
-type PlayerWindow = Signal<Option<watch::Sender<Selection>>>;
+#[derive(Clone, Default)]
+struct PlayerWindow(Rc<RefCell<Option<watch::Sender<Selection>>>>);
 
 pub(in crate::adapters::gui) fn provide_player_window() {
-    use_context_provider(|| PlayerWindow::new(None));
+    let slot = use_context_provider(PlayerWindow::default);
+    use_drop(move || {
+        slot.0.borrow_mut().take();
+    });
 }
 
 // Notify the child even when the selected player did not change.
@@ -22,7 +27,7 @@ pub(in crate::adapters::gui) fn refresh_on_change(team: Signal<Option<u16>>, ref
     let slot = consume_context::<PlayerWindow>();
     use_effect(move || {
         let _ = (team(), refresh());
-        if let Some(tx) = slot.peek().as_ref() {
+        if let Some(tx) = slot.0.borrow().as_ref() {
             tx.send_modify(|_| {});
         }
     });
@@ -31,9 +36,7 @@ pub(in crate::adapters::gui) fn refresh_on_change(team: Signal<Option<u16>>, ref
 // The headless harness hosts the same independent VirtualDom as the desktop window.
 #[cfg(feature = "gui-tests")]
 #[derive(Clone, Default)]
-pub(in crate::adapters::gui) struct WindowCapture(
-    pub std::rc::Rc<std::cell::RefCell<Option<VirtualDom>>>,
-);
+pub(in crate::adapters::gui) struct WindowCapture(pub Rc<RefCell<Option<VirtualDom>>>);
 
 pub(in crate::adapters::gui) fn available() -> bool {
     #[cfg(feature = "gui-tests")]
@@ -44,7 +47,7 @@ pub(in crate::adapters::gui) fn available() -> bool {
 }
 
 pub(in crate::adapters::gui) fn open(team: u16, id: i64, name: &str) {
-    let mut slot = consume_context::<PlayerWindow>();
+    let slot = consume_context::<PlayerWindow>();
     let selection = Selection {
         team,
         id,
@@ -54,14 +57,15 @@ pub(in crate::adapters::gui) fn open(team: u16, id: i64, name: &str) {
     // The child DOM owns all receivers, including while the WebView is opening.
     // A failed send means the previous window has closed.
     if slot
-        .peek()
+        .0
+        .borrow()
         .as_ref()
         .is_some_and(|tx| tx.send(selection.clone()).is_ok())
     {
         return;
     }
     let (tx, rx) = watch::channel(selection);
-    slot.set(Some(tx));
+    slot.0.replace(Some(tx));
     let dom = VirtualDom::new_with_props(player_window, rx);
     #[cfg(feature = "gui-tests")]
     if let Some(capture) = try_consume_context::<WindowCapture>() {
@@ -111,6 +115,11 @@ fn player_window(rx: watch::Receiver<Selection>) -> Element {
                     selected.set(next);
                 }
             }
+            // The main window owns the sender. Its teardown closes this child as well.
+            #[cfg(feature = "desktop")]
+            if let Some(window) = try_consume_context::<dioxus::desktop::DesktopContext>() {
+                window.close();
+            }
         }
     });
     let player = use_resource(move || {
@@ -144,5 +153,35 @@ fn player_window(rx: watch::Receiver<Selection>) -> Element {
                 Some(Ok((Some(p), status))) => player_view(p, status, revision(), detail, None),
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "gui-tests"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn player_details_lose_their_selection_sender_when_the_main_window_closes() {
+        type OwnerCapture = Rc<RefCell<Option<PlayerWindow>>>;
+
+        fn main_window() -> Element {
+            provide_player_window();
+            use_context_provider(|| Signal::new(Language::English));
+            open(1, 2, "Player");
+            consume_context::<OwnerCapture>().replace(Some(consume_context::<PlayerWindow>()));
+            rsx! {}
+        }
+
+        let owner = OwnerCapture::default();
+        let mut main = VirtualDom::new(main_window)
+            .with_root_context(WindowCapture::default())
+            .with_root_context(owner.clone());
+        main.rebuild_to_vec();
+        let slot = owner.borrow_mut().take().unwrap();
+        let receiver = slot.0.borrow().as_ref().unwrap().subscribe();
+        assert!(receiver.has_changed().is_ok());
+
+        drop(main);
+        assert!(receiver.has_changed().is_err());
     }
 }

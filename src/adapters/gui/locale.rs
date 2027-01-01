@@ -126,7 +126,7 @@ pub fn translate(source:&str,language:Language)->String {
         "下へ" => "Move down",
         "保存" => "Save",
         "設定を保存しました" => "Settings saved",
-        "自動に戻す" => "Restore automatic selection",
+        "デフォルトに戻す" => "Restore defaults",
         "先発は登録順に回します。順番の投手が出場できないか、前回先発から中4日未満の場合は補欠を上から確認します。" => "The rotation follows the listed order. If the next starter is unavailable or has had fewer than four full days off since starting, spot starters are considered in order.",
         "選手を指定しない枠や指定選手が欠場する枠には、守備位置に合う選手を自動で起用します。" => "Eligible players are picked automatically for unassigned positions and unavailable starters.",
         "候補リストで選手名を右クリックすると、選手の詳細情報が別ウィンドウに表示されます。" => "Right-click a player in the list to open their details in a separate window.",
