@@ -1044,10 +1044,15 @@ impl GameDetailReader for SqlGameRepository {
             inning.counts = self.load_counts(game.id, inning.seq, inning.tb)?;
         }
 
-        game.away_team.players = self.load_team_players(game.away_team.id)?;
-        game.home_team.players = self.load_team_players(game.home_team.id)?;
-
         game.player_entries = self.load_player_game_entry_views(game.id)?;
+        let has_roster_table = self
+            .db_client
+            .get_conn()?
+            .table_exists(None, "game_roster")?;
+        game.away_team.players =
+            self.load_game_team_players(&game, game.away_team.id, has_roster_table)?;
+        game.home_team.players =
+            self.load_game_team_players(&game, game.home_team.id, has_roster_table)?;
         game.player_pitchings = self.load_player_game_pitching_views(game.id)?;
         game.player_pitching_decisions = self.load_player_game_pitching_decision_views(game.id)?;
         game.player_home_runs = self.load_player_game_home_run_views(game.id)?;
@@ -1156,17 +1161,44 @@ fn restore_legacy_fielders(conn: &Connection, game: &mut GameDetail) -> Result<(
     Ok(())
 }
 
-impl GamePlayerReader for SqlGameRepository {
-    #[tracing::instrument(skip(self), fields(team_id = %team_id), err)]
-    fn load_team_players(&self, team_id: u16) -> Result<Vec<Player>, AppError> {
-        info!("load_team_players() started");
+impl SqlGameRepository {
+    fn load_game_team_players(
+        &self,
+        game: &GameDetail,
+        team: u16,
+        has_roster_table: bool,
+    ) -> Result<Vec<Player>, AppError> {
+        let mut player_infos = Vec::new();
+        if has_roster_table {
+            player_infos = self.db_client.query_rows::<PlayerInfo>(
+                "SELECT p.* FROM game_roster r JOIN player_info p ON p.id=r.player_id
+                 WHERE r.game_id=?1 AND r.team_id=?2",
+                params![game.id, team],
+            )?;
+        }
+        if player_infos.is_empty() {
+            player_infos = self.db_client.query_rows::<PlayerInfo>(
+                "SELECT * FROM player_info WHERE team_id=?1",
+                params![team],
+            )?;
+        }
+        let mut players: BTreeMap<_, _> = player_infos
+            .into_iter()
+            .map(|player| (player.id, player))
+            .collect();
+        for entry in &game.player_entries {
+            if entry.team_id == team {
+                players
+                    .entry(entry.player.id)
+                    .or_insert_with(|| entry.player.clone());
+            } else {
+                players.remove(&entry.player.id);
+            }
+        }
+        self.load_players(players.into_values().collect())
+    }
 
-        let query = "SELECT * FROM player_info WHERE team_id = ?1";
-
-        let player_infos = self
-            .db_client
-            .query_rows::<PlayerInfo>(query, params![team_id])?;
-
+    fn load_players(&self, player_infos: Vec<PlayerInfo>) -> Result<Vec<Player>, AppError> {
         let mut players = Vec::new();
 
         let personnel_conn = self
@@ -1212,6 +1244,18 @@ impl GamePlayerReader for SqlGameRepository {
             players.push(player);
         }
         Ok(players)
+    }
+}
+
+impl GamePlayerReader for SqlGameRepository {
+    #[tracing::instrument(skip(self), fields(team_id = %team_id), err)]
+    fn load_team_players(&self, team_id: u16) -> Result<Vec<Player>, AppError> {
+        info!("load_team_players() started");
+        let player_infos = self.db_client.query_rows::<PlayerInfo>(
+            "SELECT * FROM player_info WHERE team_id=?1",
+            params![team_id],
+        )?;
+        self.load_players(player_infos)
     }
 
     #[tracing::instrument(skip(self), fields(player_id = %player_id), err)]
@@ -1318,11 +1362,25 @@ impl GamePlayByPlayReader for SqlGameRepository {
         &self,
         game_id: u32,
     ) -> Result<Vec<PlayerGameEntryView>, AppError> {
-        info!("load_batting_order_histories() started");
-        let query = "SELECT 
+        let conn = self.db_client.get_conn()?;
+        let (roster_join, game_team) = if conn.table_exists(None, "game_roster")? {
+            (
+                "LEFT JOIN game_roster r ON r.game_id=pge.game_id AND r.player_id=pge.player_id",
+                "r.team_id",
+            )
+        } else {
+            ("", "NULL")
+        };
+        let historical_players = super::statistics_repository::historical_players(&conn)?;
+        drop(conn);
+        // Older games can lack a roster. Leave the entry unassigned if neither
+        // the game roster nor the player's club history identifies a side.
+        let query = format!(
+            "SELECT
                 pge.start_count_seq,
                 pge.end_count_seq,
-                pi.team_id AS team_id,
+                COALESCE({game_team}, CASE WHEN h.team_id IN (g.away_team_id,g.home_team_id)
+                    THEN h.team_id END, 0) AS team_id,
                 pge.position,
                 pge.batting_order,
                 pge.player_id,
@@ -1331,12 +1389,15 @@ impl GamePlayByPlayReader for SqlGameRepository {
                 pi.birth_date AS birth_date, pi.height_cm AS height_cm, pi.weight_kg AS weight_kg, pi.birthplace AS birthplace,
                 pi.throw_side AS throw_side, pi.batting_side AS batting_side,
                 pi.uniform_number AS uniform_number
-            FROM player_game_entry pge 
-            LEFT JOIN 
-                player_info pi ON pge.player_id = pi.id
-            WHERE pge.game_id = ?1";
+            FROM player_game_entry pge
+            JOIN game g ON g.id=pge.game_id
+            JOIN player_info pi ON pi.id=pge.player_id
+            LEFT JOIN {historical_players} h ON h.id=pge.player_id
+            {roster_join}
+            WHERE pge.game_id=?1"
+        );
         self.db_client
-            .query_rows::<PlayerGameEntryView>(query, params![game_id])
+            .query_rows::<PlayerGameEntryView>(&query, params![game_id])
     }
 
     #[tracing::instrument(skip(self), fields(game_id = %game_id), err)]
@@ -1597,7 +1658,7 @@ mod tests {
 
             CREATE TABLE player_info (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                team_id INTEGER NOT NULL,
+                team_id INTEGER,
                 first_name TEXT NOT NULL,
                 last_name TEXT NOT NULL,
                 age INTEGER NOT NULL,
@@ -2708,6 +2769,68 @@ mod tests {
         assert_eq!(game.player_entries[0].team_id, 1);
         assert!(matches!(game.player_entries[0].position, Position::P));
         assert_eq!(game.player_entries[0].player.id, 1);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn load_game_detail_uses_the_saved_roster_after_a_departure_or_transfer() {
+        let (repo, path) = setup_repo();
+        seed_teams(&repo);
+        seed_players(&repo);
+        seed_player_skills(&repo);
+        seed_game(&repo, 1, 2026, 1, 1, Some("2026-04-01"));
+        seed_player_game_entry(&repo, 1, Position::P, 1);
+        seed_player_game_entry(&repo, 1, Position::C, 2);
+        let conn = conn(&repo);
+        conn.execute_batch(include_str!("../../migrations/ddl/game_roster_table.sql"))
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO stadium (id, name, foul_pole_distance, center_fence_distance, fence_height)
+             VALUES (1, 'Replay Park', 104.0, 126.0, 3.0);
+             INSERT INTO game_roster VALUES (1,1,1,'P'),(1,1,2,'C'),(1,1,3,'FB'),(1,2,10,'P');
+             UPDATE player_info SET team_id=NULL WHERE id IN (1,3);
+             UPDATE player_info SET team_id=2 WHERE id=2;",
+        )
+        .unwrap();
+        drop(conn);
+
+        let game = repo.load_game_detail(1).unwrap();
+        assert_eq!(game.player_entries.len(), 2);
+        assert!(game.player_entries.iter().all(|entry| entry.team_id == 1));
+        let ids = |team: &crate::domain::shared::team::Team| {
+            team.players.iter().map(|p| p.info.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&game.away_team), [1, 2, 3]);
+        assert_eq!(ids(&game.home_team), [10]);
+        let current = repo.load_team_players(1).unwrap();
+        assert!(current.iter().all(|p| p.info.id > 3));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn load_legacy_game_entries_recovers_the_former_club_when_it_played() {
+        let (repo, path) = setup_repo();
+        seed_teams(&repo);
+        seed_players(&repo);
+        seed_game(&repo, 1, 2026, 1, 1, Some("2026-04-01"));
+        seed_player_game_entry(&repo, 1, Position::P, 1);
+        seed_player_game_entry(&repo, 1, Position::C, 2);
+        seed_player_game_entry(&repo, 1, Position::P, 10);
+        conn(&repo)
+            .execute_batch(
+                "CREATE TABLE season_turnover (outgoing INTEGER PRIMARY KEY, team_id INTEGER);
+                 INSERT INTO season_turnover VALUES (1,1),(2,3);
+                 UPDATE player_info SET team_id=NULL WHERE id IN (1,2);",
+            )
+            .unwrap();
+
+        let teams: BTreeMap<_, _> = repo
+            .load_player_game_entry_views(1)
+            .unwrap()
+            .into_iter()
+            .map(|entry| (entry.player.id, entry.team_id))
+            .collect();
+        assert_eq!(teams, BTreeMap::from([(1, 1), (2, 0), (10, 2)]));
         std::fs::remove_file(path).ok();
     }
 
