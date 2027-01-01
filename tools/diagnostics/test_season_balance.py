@@ -109,6 +109,84 @@ class SeasonBalance(unittest.TestCase):
         self.assertEqual(row["age_stats"]["pitching"]["～22"]["k9"], 27/24)
         self.assertEqual(row["core"]["starters"]["entry_year_counts"], {"initial_or_unknown": 1})
 
+    def test_team_targets_use_historical_rosters_and_each_clubs_played_games(self):
+        self.db.executescript((DDL / "game_roster_table.sql").read_text(encoding="utf-8"))
+        self.db.executescript((DDL.parent / "upgrades" / "add_player_history.sql").read_text(encoding="utf-8"))
+        self.db.executescript("""
+            INSERT INTO team(id,league_id,name) VALUES(3,1,'C');
+            INSERT INTO season_team_names VALUES(2026,1,'A <旧>');
+            UPDATE player_info SET team_id=2 WHERE id=1;
+            INSERT INTO player_info(id,first_name,last_name,birth_date,height_cm,weight_kg,birthplace,uniform_number,team_id)
+            VALUES(3,'c','c','2005-04-01',180,80,'C',3,3);
+            INSERT INTO game_roster VALUES(2026,1,1,'P'),(2026,2,2,'P'),(3000,1,1,'P');
+            UPDATE game SET home_points=3 WHERE id=2026;
+            INSERT INTO game(id,season,planned_date,actual_date,away_team_id,home_team_id,game_type,away_points,home_points)
+            VALUES(3000,2026,'2026-04-11','2026-04-11',1,3,'Regular',5,6),
+                  (3001,2026,'2026-04-12','2026-04-12',1,3,'Exhibition',3,0),
+                  (3002,2026,'2026-04-13',NULL,1,3,'Regular',NULL,NULL);
+            UPDATE game SET weather='Rain' WHERE id=3002;
+            UPDATE game_batting_stat_cache SET ab=4,pa=4,single=0 WHERE game_id=2026 AND player_id=1;
+            UPDATE game_batting_stat_cache SET ab=10,pa=10,single=2 WHERE game_id=2026 AND player_id=2;
+            INSERT INTO game_batting_stat_cache(game_id,player_id,ab,pa,single,double,triple,homerun,rbi)
+            VALUES(3000,1,16,16,3,0,0,2,2),(3000,3,10,10,3,0,0,1,1),
+                  (3001,1,6,6,0,0,0,3,3),(3002,1,6,6,0,0,0,3,3);
+            UPDATE game_pitching_stat_cache SET runs=3,earned_runs=3 WHERE game_id=2026 AND player_id=1;
+            UPDATE game_pitching_stat_cache SET outs=27,runs=1,earned_runs=1 WHERE game_id=2026 AND player_id=2;
+            INSERT INTO game_pitching_stat_cache
+            VALUES(3000,1,1,30,6,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,6,0,10,10,0,0),
+                  (3000,3,1,27,5,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,5,0,16,16,0,0);
+        """)
+        result = audit.audit(self.db, start=2026, end=2026)
+        targets = result["seasons"][0]["team_targets"]
+        self.assertEqual(targets["out_of_range_teams"], 3)
+        a, b, c = targets["teams"]
+        self.assertEqual((a["name"], a["games"], b["games"], c["games"]), ("A <旧>", 2, 1, 1))
+        self.assertEqual(a["metrics"]["avg"], audit.target_result(.300, .210, .300))
+        self.assertEqual(a["metrics"]["era"]["status"], "within")
+        self.assertEqual(a["metrics"]["era"]["value"], 4.5)
+        self.assertEqual(a["metrics"]["hr"], dict(value=3, lower=1, upper=2, status="above", deviation=1))
+        self.assertEqual(b["metrics"]["hr"]["deviation"], -1)
+        self.assertEqual(b["metrics"]["era"]["status"], "below")
+        self.assertEqual(c["metrics"]["hr"]["status"], "within")
+        self.assertEqual(c["metrics"]["era"]["deviation"], .5)
+        self.assertEqual(targets["summary"]["hr"],
+                         dict(below=1, within=1, above=1, unavailable=0, max_shortfall=1, max_excess=1))
+        self.assertAlmostEqual(targets["summary"]["avg"]["max_shortfall"], .01)
+        self.assertAlmostEqual(targets["summary"]["avg"]["max_excess"], .10)
+        html = audit.html(result)
+        self.assertIn("A &lt;旧&gt;", html)
+        self.assertIn("目標 1〜2本", html)
+        self.assertIn("最大下振れ -1本 / 最大上振れ +1本", html)
+
+    def test_team_targets_keep_missing_and_unclassified_data_out_of_exceedance_counts(self):
+        self.db.executescript("""
+            UPDATE player_info SET team_id=id;
+            UPDATE game_pitching_stat_cache SET runs=2,unclassified_runs=1 WHERE game_id=2026 AND player_id=1;
+            UPDATE game_pitching_stat_cache SET runs=1,earned_runs=1 WHERE game_id=2026 AND player_id=2;
+            DELETE FROM game_batting_stat_cache WHERE game_id=2026 AND player_id=2;
+            UPDATE game_pitching_stat_cache SET runs=0 WHERE game_id=2027 AND player_id=1;
+            UPDATE player_info SET team_id=NULL WHERE id=2;
+            DELETE FROM game_batting_stat_cache WHERE game_id=2027 AND player_id=2;
+        """)
+        targets = audit.audit(self.db, start=2026, end=2027)["seasons"]
+        a, b = targets[0]["team_targets"]["teams"]
+        self.assertEqual(a["metrics"]["era"]["reason"], "unattributed")
+        self.assertEqual(b["metrics"]["avg"]["reason"], "missing_stats")
+        self.assertEqual(b["metrics"]["hr"]["deviation"], None)
+        self.assertEqual(targets[0]["team_targets"]["out_of_range_teams"], 1)
+        self.db.execute("UPDATE player_info SET team_id=2 WHERE id=2")
+        targets = audit.audit(self.db, start=2026, end=2027)["seasons"]
+        self.assertEqual(targets[0]["team_targets"]["teams"][0]["metrics"]["era"]["reason"], "unclassified_runs")
+        self.assertEqual(targets[1]["team_targets"]["teams"][0]["metrics"]["era"]["reason"], "runs_mismatch")
+        self.assertEqual(targets[0]["team_targets"]["summary"]["era"]["unavailable"], 1)
+
+    def test_team_target_rate_boundaries_are_inclusive_before_rounding(self):
+        for value, low, high, status in ((.210, .210, .300, "within"), (.300, .210, .300, "within"),
+                                         (.20999, .210, .300, "below"), (.30001, .210, .300, "above"),
+                                         (2.0, 2.0, 4.5, "within"), (4.5, 2.0, 4.5, "within")):
+            with self.subTest(value=value):
+                self.assertEqual(audit.target_result(value, low, high)["status"], status)
+
     def test_checks(self):
         trend = audit.audit(self.db)["trend"]
         checks = audit.check_changes(trend, ["rpg=3.5", "batters=1", "ops=0"])
@@ -137,6 +215,9 @@ class SeasonBalance(unittest.TestCase):
             subprocess.run(cmd, check=True, cwd=tmp, env=env)
             data = json.loads((path.parent / "test.json").read_text(encoding="utf-8"))
             self.assertEqual(len(data["seasons"]), 6)
-            self.assertIn("投打バランス", (path.parent / "test.html").read_text(encoding="utf-8"))
+            self.assertEqual(data["seasons"][0]["team_targets"]["summary"]["hr"]["unavailable"], 2)
+            html = (path.parent / "test.html").read_text(encoding="utf-8")
+            self.assertIn("投打バランス", html)
+            self.assertIn("球団別の目標判定", html)
             self.assertEqual(path.read_bytes(), original)
             self.assertNotEqual(subprocess.run(cmd, cwd=tmp, env=env, capture_output=True).returncode, 0)
