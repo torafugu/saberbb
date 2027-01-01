@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 #[derive(Parser)]
-#[command(about = "Compare three fence conditions on the same completed regular-season matchups")]
+#[command(about = "Compare fence conditions on the same completed regular-season matchups")]
 struct Args {
     #[arg(long)]
     season: u16,
@@ -40,9 +40,12 @@ struct Args {
     /// Use only completed games hosted by the selected club at this stadium ID.
     #[arg(long, requires = "home_team")]
     home_stadium: Option<u16>,
-    /// Copy this saved stadium's fence shape, and its height in the third condition.
+    /// Use this saved stadium as the source of the comparison fence dimensions.
     #[arg(long)]
     reference_stadium: u16,
+    /// Add a condition with the original horizontal fence and the reference height.
+    #[arg(long)]
+    include_height_only: bool,
     #[arg(long, value_delimiter = ',', default_value = "7,42,20261108")]
     seeds: Vec<u64>,
 }
@@ -72,6 +75,7 @@ enum Condition {
     Current,
     CommonShape,
     CommonShapeAndHeight,
+    HeightOnly,
 }
 
 impl Condition {
@@ -80,11 +84,12 @@ impl Condition {
             Self::Current => original.clone(),
             Self::CommonShape => original.with_fence_from(reference, false),
             Self::CommonShapeAndHeight => original.with_fence_from(reference, true),
+            Self::HeightOnly => original.with_fence_height_from(reference),
         }
     }
 }
 
-const CONDITIONS: [Condition; 3] = [
+const STANDARD_CONDITIONS: [Condition; 3] = [
     Condition::Current,
     Condition::CommonShape,
     Condition::CommonShapeAndHeight,
@@ -262,35 +267,39 @@ impl HomeTotals {
     }
 }
 
-fn home_conditions(totals: [HomeTotals; 3]) -> [Value; 3] {
-    std::array::from_fn(|index| {
-        let line = totals[index];
-        json!({
-            "condition": CONDITIONS[index],
-            "games": line.games,
-            "own": line.own.report(line.games),
-            "allowed": line.allowed.report(line.games),
+fn home_conditions(conditions: &[Condition], totals: &[HomeTotals]) -> Vec<Value> {
+    conditions
+        .iter()
+        .zip(totals)
+        .map(|(condition, line)| {
+            json!({
+                "condition": condition,
+                "games": line.games,
+                "own": line.own.report(line.games),
+                "allowed": line.allowed.report(line.games),
+            })
         })
-    })
+        .collect()
 }
 
 fn home_summary(
     team: u16,
     stadium: u16,
     club_names: &BTreeMap<u16, &str>,
-    opponents: BTreeMap<u16, [HomeTotals; 3]>,
+    conditions: &[Condition],
+    opponents: BTreeMap<u16, Vec<HomeTotals>>,
 ) -> Value {
-    let mut all = [HomeTotals::default(); 3];
+    let mut all = vec![HomeTotals::default(); conditions.len()];
     let by_opponent: Vec<_> = opponents
         .into_iter()
         .map(|(id, totals)| {
-            for (total, opponent) in all.iter_mut().zip(totals) {
-                total.add(opponent);
+            for (total, opponent) in all.iter_mut().zip(&totals) {
+                total.add(*opponent);
             }
             json!({
                 "opponent_id": id,
                 "opponent_name": club_names[&id],
-                "conditions": home_conditions(totals),
+                "conditions": home_conditions(conditions, &totals),
             })
         })
         .collect();
@@ -298,13 +307,17 @@ fn home_summary(
         "team_id": team,
         "team_name": club_names[&team],
         "stadium_id": stadium,
-        "total": home_conditions(all),
+        "total": home_conditions(conditions, &all),
         "by_opponent": by_opponent,
     })
 }
 
 fn run(args: Args) -> Result<Value> {
     let scope = Scope::from_args(&args)?;
+    let mut conditions = STANDARD_CONDITIONS.to_vec();
+    if args.include_height_only {
+        conditions.push(Condition::HeightOnly);
+    }
     ensure!(
         !args.seeds.is_empty()
             && args.seeds.iter().copied().collect::<BTreeSet<_>>().len() == args.seeds.len(),
@@ -334,20 +347,24 @@ fn run(args: Args) -> Result<Value> {
     let settings = repo.replay_simulation_settings()?;
     conn.execute_batch("COMMIT;")?;
 
-    let trials = CONDITIONS.map(|condition| {
-        parks
-            .iter()
-            .map(|(&id, original)| (id, condition.stadium(original, &reference)))
-            .collect::<BTreeMap<_, _>>()
-    });
-    let mut pooled: [BTreeMap<u16, VenueTotals>; 3] = Default::default();
-    let mut seed_results: [Vec<Value>; 3] = Default::default();
-    let mut home_opponents = BTreeMap::<u16, [HomeTotals; 3]>::new();
+    let trials: Vec<_> = conditions
+        .iter()
+        .map(|condition| {
+            parks
+                .iter()
+                .map(|(&id, original)| (id, condition.stadium(original, &reference)))
+                .collect::<BTreeMap<_, _>>()
+        })
+        .collect();
+    let mut pooled: Vec<BTreeMap<u16, VenueTotals>> =
+        (0..conditions.len()).map(|_| BTreeMap::new()).collect();
+    let mut seed_results = vec![Vec::new(); conditions.len()];
+    let mut home_opponents = BTreeMap::<u16, Vec<HomeTotals>>::new();
     for seed in args.seeds {
         let mut seeded_settings = settings.clone();
         seeded_settings.scheduled_game_seed = Some(seed);
         let simulation = ScheduledGameSimulation::new(seeded_settings)?;
-        for (i, condition) in CONDITIONS.into_iter().enumerate() {
+        for (i, condition) in conditions.iter().enumerate() {
             let mut by_venue = BTreeMap::<u16, VenueTotals>::new();
             for (game, history) in games.iter().zip(&pregame) {
                 let game_seed = derived_seed(seed, game.id);
@@ -374,7 +391,10 @@ fn run(args: Args) -> Result<Value> {
                     .or_default()
                     .add(game, lines);
                 if matches!(scope, Scope::HomePark { .. }) {
-                    home_opponents.entry(game.away_team.id).or_default()[i].record(lines);
+                    home_opponents
+                        .entry(game.away_team.id)
+                        .or_insert_with(|| vec![HomeTotals::default(); conditions.len()])[i]
+                        .record(lines);
                 }
             }
             let venues: Vec<_> = by_venue
@@ -385,8 +405,8 @@ fn run(args: Args) -> Result<Value> {
             eprintln!("{condition:?}, seed {seed}: {} games complete", games.len());
         }
     }
-    let conditions: Vec<_> = CONDITIONS
-        .into_iter()
+    let condition_reports: Vec<_> = conditions
+        .iter()
         .zip(seed_results)
         .enumerate()
         .map(|(i, (condition, seeds))| {
@@ -414,10 +434,11 @@ fn run(args: Args) -> Result<Value> {
         "reference_stadium": reference,
         "engine_source_sha256": ENGINE,
         "schedule_and_rosters_sha256": sha(&serde_json::to_vec(&games)?),
-        "conditions": conditions,
+        "conditions": condition_reports,
     });
     if let Scope::HomePark { team, stadium } = scope {
-        report["home_team_comparison"] = home_summary(team, stadium, &club_names, home_opponents);
+        report["home_team_comparison"] =
+            home_summary(team, stadium, &club_names, &conditions, home_opponents);
     }
     Ok(report)
 }
@@ -461,6 +482,16 @@ mod tests {
                 stadium: 2
             }
         ));
+        assert!(!home.include_height_only);
+        let height_only = parse(&[
+            "--home-team",
+            "1",
+            "--home-stadium",
+            "2",
+            "--include-height-only",
+        ])
+        .unwrap();
+        assert!(height_only.include_height_only);
         assert!(parse(&[]).is_err());
         assert!(parse(&["--home-team", "1"]).is_err());
         assert!(parse(&["--home-stadium", "2"]).is_err());
@@ -480,16 +511,24 @@ mod tests {
 
     #[test]
     fn home_comparison_preserves_batting_direction_and_pools_counts_by_condition() {
-        let mut opponents = BTreeMap::<u16, [HomeTotals; 3]>::new();
-        let first = opponents.entry(2).or_default();
+        let conditions = [
+            Condition::Current,
+            Condition::CommonShape,
+            Condition::CommonShapeAndHeight,
+            Condition::HeightOnly,
+        ];
+        let mut first = vec![HomeTotals::default(); conditions.len()];
         first[0].record([BattingLine { pa: 30, hr: 3 }, BattingLine { pa: 40, hr: 1 }]);
         first[1].record([BattingLine { pa: 32, hr: 2 }, BattingLine { pa: 42, hr: 3 }]);
-        let second = opponents.entry(3).or_default();
+        first[3].record([BattingLine { pa: 35, hr: 1 }, BattingLine { pa: 37, hr: 2 }]);
+        let mut second = vec![HomeTotals::default(); conditions.len()];
         second[0].record([BattingLine { pa: 50, hr: 4 }, BattingLine { pa: 30, hr: 2 }]);
         second[1].record([BattingLine { pa: 51, hr: 1 }, BattingLine { pa: 31, hr: 4 }]);
+        second[3].record([BattingLine { pa: 52, hr: 4 }, BattingLine { pa: 29, hr: 6 }]);
         let names = BTreeMap::from([(1, "Kawasaki"), (2, "Sendai"), (3, "Tokyo")]);
+        let opponents = BTreeMap::from([(2, first), (3, second)]);
 
-        let result = home_summary(1, 2, &names, opponents);
+        let result = home_summary(1, 2, &names, &conditions, opponents);
         let total = &result["total"];
         assert_eq!(total[0]["games"], 2);
         assert_eq!(total[0]["own"]["home_runs"], 3);
@@ -498,10 +537,16 @@ mod tests {
         assert_eq!(total[1]["condition"], "common_shape");
         assert_eq!(total[1]["own"]["home_runs"], 7);
         assert_eq!(total[1]["allowed"]["home_runs"], 3);
+        assert_eq!(total[3]["condition"], "height_only");
+        assert_eq!(total[3]["games"], 2);
+        assert_eq!(total[3]["own"]["home_runs"], 8);
+        assert_eq!(total[3]["allowed"]["home_runs"], 5);
         let sendai = &result["by_opponent"][0];
         assert_eq!(sendai["opponent_name"], "Sendai");
         assert_eq!(sendai["conditions"][0]["games"], 1);
         assert_eq!(sendai["conditions"][0]["own"]["home_runs"], 1);
         assert_eq!(sendai["conditions"][0]["allowed"]["home_runs"], 3);
+        assert_eq!(sendai["conditions"][3]["own"]["home_runs"], 2);
+        assert_eq!(sendai["conditions"][3]["allowed"]["home_runs"], 1);
     }
 }
