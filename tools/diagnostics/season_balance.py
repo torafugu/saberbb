@@ -21,6 +21,13 @@ ROLES = {"batters": "打者", "starters": "先発", "relievers": "救援"}
 FIELDS = {"batting": "pa ab single double triple homerun bb hbp sf so",
           "pitching": "games starts outs earned_runs unclassified_runs hits bb so"}
 PLAYED = "g.game_type='Regular' AND g.actual_date>'1900-01-01'"
+TEAM_TARGETS = {"avg": (.210, .300), "hr": (4, 11), "era": (2.0, 4.5)}
+TARGET_LABELS = {"avg": "打率", "hr": "本塁打", "era": "防御率"}
+TARGET_STAT_FIELDS = {"batting": "ab single double triple homerun",
+                      "pitching": "outs runs earned_runs unclassified_runs"}
+TARGET_REASONS = {"unattributed": "所属を特定できない成績あり", "missing_stats": "成績記録の欠落",
+                  "runs_mismatch": "投手の失点とスコアが不一致", "unclassified_runs": "自責点の未分類あり",
+                  "no_at_bats": "打数なし", "no_outs": "投球アウトなし"}
 
 
 def ratio(n, d):
@@ -71,11 +78,13 @@ def ages(players):
 
 def standings(db, year):
     records = defaultdict(Counter)
-    for away, home, a, h in db.execute(f"""
-            SELECT away_team_id,home_team_id,away_points,home_points
+    game_sides = {}
+    for game_id, away, home, a, h in db.execute(f"""
+            SELECT id,away_team_id,home_team_id,away_points,home_points
             FROM game g WHERE {PLAYED} AND season=?""", (year,)):
         if a is None or h is None:
             raise ValueError(f"{year} 年の試合に得点がありません")
+        game_sides[game_id] = {away: h, home: a}
         for team, scored, allowed in ((away, a, h), (home, h, a)):
             records[team].update(games=1, runs=scored, wins=int(scored > allowed),
                                  losses=int(scored < allowed))
@@ -85,7 +94,93 @@ def standings(db, year):
             rec = records[team]
             leagues[league].append(rec["wins"] - rec["losses"])
     gaps = {str(k): (max(v) - min(v)) / 2 for k, v in leagues.items()}
-    return records, gaps if sum(map(len, leagues.values())) == len(records) else {}
+    return records, gaps if sum(map(len, leagues.values())) == len(records) else {}, game_sides
+
+
+def team_stat_counts(db, year, kind, game_sides, has_roster):
+    fields = TARGET_STAT_FIELDS[kind].split()
+    sums = ",".join(f"SUM(c.{field})" for field in fields)
+    roster_join = ("LEFT JOIN game_roster r ON r.game_id=c.game_id AND r.player_id=c.player_id"
+                   if has_roster else "")
+    club = "COALESCE(r.team_id,p.team_id)" if has_roster else "p.team_id"
+    appeared = "c.pa>0" if kind == "batting" else "c.games>0"
+    totals, problems, seen = defaultdict(Counter), {}, set()
+    for game_id, team, *values in db.execute(f"""
+            SELECT g.id,{club},{sums}
+            FROM game g JOIN game_{kind}_stat_cache c ON c.game_id=g.id
+            LEFT JOIN player_info p ON p.id=c.player_id {roster_join}
+            WHERE {PLAYED} AND g.season=? AND {appeared} GROUP BY 1,2""", (year,)):
+        sides = game_sides[game_id]
+        if team not in sides:
+            for participant in sides:
+                problems[participant] = "unattributed"
+            continue
+        seen.add((game_id, team))
+        counts = dict(zip(fields, values))
+        totals[team].update(counts)
+        if kind == "pitching" and counts["runs"] != sides[team]:
+            problems.setdefault(team, "runs_mismatch")
+    for game_id, sides in game_sides.items():
+        for team in sides:
+            if (game_id, team) not in seen:
+                problems.setdefault(team, "missing_stats")
+    return totals, problems
+
+
+def target_result(value, lower, upper, reason=None):
+    if reason:
+        return dict(value=None, lower=lower, upper=upper, status="unavailable", deviation=None, reason=reason)
+    if value < lower:
+        status, deviation = "below", value - lower
+    elif value > upper:
+        status, deviation = "above", value - upper
+    else:
+        status, deviation = "within", 0
+    return dict(value=value, lower=lower, upper=upper, status=status, deviation=deviation)
+
+
+def team_target_report(db, year, records, game_sides):
+    tables = {name for name, in db.execute("""
+        SELECT name FROM sqlite_master WHERE type='table' AND name IN ('game_roster','season_team_names')""")}
+    names = dict(db.execute("SELECT id,name FROM team"))
+    if "season_team_names" in tables:
+        names.update(db.execute("SELECT team_id,name FROM season_team_names WHERE season=?", (year,)))
+    batting, batting_problems = team_stat_counts(db, year, "batting", game_sides, "game_roster" in tables)
+    pitching, pitching_problems = team_stat_counts(db, year, "pitching", game_sides, "game_roster" in tables)
+    clubs = []
+    for team, record in sorted(records.items()):
+        games = record["games"]
+        b, p = batting[team], pitching[team]
+        batting_problem = batting_problems.get(team)
+        era_problem = pitching_problems.get(team)
+        if not era_problem and p["unclassified_runs"]:
+            era_problem = "unclassified_runs"
+        if not era_problem and not p["outs"]:
+            era_problem = "no_outs"
+        hits = b["single"] + b["double"] + b["triple"] + b["homerun"]
+        hr_lower, hr_upper = TEAM_TARGETS["hr"]
+        # Use exact integer bounds for 0.4 and 1.1 home runs per game.
+        metrics = dict(
+            avg=target_result(ratio(hits, b["ab"]), *TEAM_TARGETS["avg"],
+                              batting_problem or ("no_at_bats" if not b["ab"] else None)),
+            hr=target_result(b["homerun"], (hr_lower * games + 9) // 10, hr_upper * games // 10,
+                             batting_problem),
+            era=target_result(ratio(27 * p["earned_runs"], p["outs"]), *TEAM_TARGETS["era"], era_problem),
+        )
+        clubs.append(dict(team_id=team, name=names.get(team, f"球団 {team}"), games=games, metrics=metrics))
+
+    summary = {}
+    for metric in TEAM_TARGETS:
+        results = [club["metrics"][metric] for club in clubs]
+        counts = Counter(item["status"] for item in results)
+        summary[metric] = {status: counts[status] for status in ("below", "within", "above", "unavailable")}
+        summary[metric]["max_shortfall"] = max(
+            (-item["deviation"] for item in results if item["status"] == "below"), default=0)
+        summary[metric]["max_excess"] = max(
+            (item["deviation"] for item in results if item["status"] == "above"), default=0)
+    outside = sum(any(item["status"] in ("below", "above") for item in club["metrics"].values())
+                  for club in clubs)
+    return dict(out_of_range_teams=outside, summary=summary, teams=clubs)
 
 
 def season(db, year, games, pending):
@@ -98,7 +193,7 @@ def season(db, year, games, pending):
         if covered != games:
             raise ValueError(f"{year} {kind} cache: {covered}/{games} games. "
                              "SaberBBで成績を再集計してください。")
-    records, gaps = standings(db, year)
+    records, gaps, game_sides = standings(db, year)
     team_games = 2 * games
     teams = len(records)
     # Use integer comparisons, even for uneven schedules.
@@ -155,7 +250,8 @@ def season(db, year, games, pending):
                 games_per_team=team_games / teams, games_behind_by_league=gaps,
                 under26_pa_share=ratio(young["pa"], b["pa"]),
                 under26_outs_share=ratio(young["outs"], p["outs"]),
-                batting=b, pitching=p, rates=rates, core=groups)
+                batting=b, pitching=p, rates=rates, core=groups,
+                team_targets=team_target_report(db, year, records, game_sides))
 
 
 def audit(db, limit=10, start=None, end=None, include_partial=False):
@@ -235,6 +331,52 @@ def table(headers, rows):
     return f"<div><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>"
 
 
+def target_amount(value, metric, signed=False):
+    if metric == "hr":
+        return fmt(value, "+d" if signed else "d") + "本"
+    return fmt(value, "+.6f" if signed else ".6f").rstrip("0").rstrip(".")
+
+
+def target_cell(metric, item):
+    status = item["status"]
+    if status == "unavailable":
+        return f"判定不可<small>{TARGET_REASONS[item['reason']]}</small>"
+    value = fmt(item["value"], {"avg": ".3f", "hr": "d", "era": ".2f"}[metric])
+    if metric == "hr":
+        value += f"本<small>目標 {item['lower']}〜{item['upper']}本</small>"
+    if status != "within":
+        label = "下限未満" if status == "below" else "上限超過"
+        delta = target_amount(item["deviation"], metric, signed=True)
+        value += f' <span class="outside">{label} {delta}</span>'
+    return value
+
+
+def team_targets_html(rows, years):
+    out = ["""<h2>球団別の目標判定</h2>
+<p>打率 .210〜.300、本塁打 1試合あたり0.4〜1.1本、防御率 2.00〜4.50。境界値を含みます。
+範囲外球団数は、いずれかの指標が範囲外だった球団数です。* の年度は実施済み試合での暫定値です。</p>"""]
+    summary = []
+    for row, year in zip(rows, years):
+        targets = row["team_targets"]
+        cells = []
+        for metric, stats in targets["summary"].items():
+            shortfall = target_amount(-stats["max_shortfall"], metric, signed=True) if stats["below"] else "—"
+            excess = target_amount(stats["max_excess"], metric, signed=True) if stats["above"] else "—"
+            cells.append(f"下限未満 {stats['below']} / 上限超過 {stats['above']} / 判定不可 {stats['unavailable']}"
+                         f"<small>最大下振れ {shortfall} / 最大上振れ {excess}</small>")
+        summary.append([year, row["teams"], targets["out_of_range_teams"], *cells])
+    out.append(table(["年度", "球団数", "範囲外球団数", *TARGET_LABELS.values()], summary))
+    for index, (row, year) in enumerate(reversed(list(zip(rows, years)))):
+        targets = row["team_targets"]
+        body = [[escape(club["name"]), club["games"],
+                 *[target_cell(metric, club["metrics"][metric]) for metric in TEAM_TARGETS]]
+                for club in targets["teams"]]
+        opened = " open" if index == 0 else ""
+        out.append(f"<details{opened}><summary>{year}年（範囲外 {targets['out_of_range_teams']}球団）</summary>"
+                   + table(["球団", "試合", *TARGET_LABELS.values()], body) + "</details>")
+    return "\n".join(out)
+
+
 def check_changes(trend, limits):
     checks = []
     for item in limits:
@@ -263,6 +405,7 @@ h2{margin:2em 0 .4em}div{overflow:auto}table{border-collapse:collapse;background
 td,th{padding:8px 10px;white-space:nowrap;text-align:right;border-bottom:1px solid #dee8ec}
 th{background:#16354d;color:white;font-size:13px}td:first-child{font-weight:bold;text-align:left}
 tbody tr:hover{background:#e2f3f1}small{display:block;color:#496472}i{display:block;height:5px;background:#04847b}
+details{margin:.7em 0}summary{cursor:pointer;font-weight:bold}.outside{color:#982a1a;font-weight:bold}
 </style>""", f"<h1>SaberBB　年度比較　{rows[0]['year']}–{rows[-1]['year']}</h1>",
            "公式戦・全球団合計。得点と本塁打は1球団1試合あたり。* は進行中、— は算出不可。"]
     if report.get("checks"):
@@ -293,6 +436,7 @@ tbody tr:hover{background:#e2f3f1}small{display:block;color:#496472}i{display:bl
          fmt(max(r["games_behind_by_league"].values(), default=None), ".1f")]
         for year, r in zip(years, rows)]))
     out.append("<p>自責点の未分類がある年は防御率を省略。最大ゲーム差は現在のリーグ区分で各リーグの勝敗差の幅を2で割り、最大値を表示。</p>")
+    out.append(team_targets_html(rows, years))
     out.append("<h2>若手起用と負傷</h2>25歳以下の担当割合は主力以外を含む。初期・不明は入団履歴がない主力人数。")
     out.append(table(["年度", "若手打席率", "若手投球アウト率", "初期・不明 打者", "同 先発", "同 救援", "負傷件数"], [
         [year, fmt(r["under26_pa_share"], ".1%"), fmt(r["under26_outs_share"], ".1%"),
