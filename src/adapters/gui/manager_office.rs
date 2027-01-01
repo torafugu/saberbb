@@ -30,6 +30,8 @@ enum Tab {
 mod fielders;
 mod fielders_policy;
 mod pitching;
+mod player_picker;
+use player_picker::PlayerPicker;
 
 #[component]
 pub(super) fn ManagerOffice(team: u16) -> Element {
@@ -187,23 +189,22 @@ fn OfficeEditor(team: u16, tab: Tab) -> Element {
                                 policy: None,
                             }), {tr("自動に戻す")} }
                         }
-                        {fielders::lineup(office, &order, disabled, edit_order)}
+                        {fielders::lineup(team, office, &order, disabled, edit_order)}
                         fieldset { class: "manager-office-pinch",
                             legend { {tr("代打の優先順位")} }
                             for index in 0..PINCH_HITTERS {
-                                label { class: "manager-office-pick", key: "{index}",
+                                div { class: "manager-office-pick", key: "{index}",
                                     span { "{index + 1}" }
-                                    select { id: "office-pinch-{index}", disabled, value: selection_value(pinch_hitters[index]),
-                                        onchange: move |event| {
+                                    PlayerPicker {
+                                        id: "office-pinch-{index}", team, disabled, selected: pinch_hitters[index], empty: tr("未指定"),
+                                        label: format!("{} {}", tr("代打の優先順位"), index + 1),
+                                        candidates: candidates(office, Position::PH, pinch_hitters[index], pinch_hitters.iter().flatten().copied()),
+                                        on_select: move |player| {
                                             let mut next = pinch_hitters;
-                                            next[index] = event.value().parse().ok();
+                                            next[index] = player;
                                             pinch_draft.set(Some(next));
                                             saved.set(None);
                                         },
-                                        option { value: "", {tr("未指定")} }
-                                        for (id, name) in candidates(office, Position::PH, pinch_hitters[index], pinch_hitters.iter().flatten().copied()) {
-                                            option { key: "{id}", value: "{id}", selected: pinch_hitters[index] == Some(id), "{name}" }
-                                        }
                                     }
                                 }
                             }
@@ -297,10 +298,6 @@ fn OfficeEditor(team: u16, tab: Tab) -> Element {
             }
         }
     }
-}
-
-fn selection_value(id: Option<i64>) -> String {
-    id.map(|id| id.to_string()).unwrap_or_default()
 }
 
 fn policy_field(
