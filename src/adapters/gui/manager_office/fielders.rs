@@ -1,4 +1,4 @@
-use super::{Office, candidates, selection_value, tr};
+use super::{Office, candidates, player_picker::PlayerPicker, tr};
 use crate::domain::{shared::player::Position, strategy::manager_office::BattingOrder};
 use dioxus::prelude::*;
 
@@ -15,6 +15,7 @@ const FIELD_POSITIONS: [(Position, &str); 9] = [
 ];
 
 pub(super) fn lineup(
+    team: u16,
     office: &Office,
     order: &BattingOrder,
     disabled: bool,
@@ -32,18 +33,16 @@ pub(super) fn lineup(
                                 let selection = order.clone();
                                 let label = position.long().to_string();
                                 rsx! {
-                                    label { class: "manager-office-fielder", key: "{position:?}", style: "grid-area: {area};",
+                                    div { class: "manager-office-fielder", key: "{position:?}", style: "grid-area: {area};",
                                         span { "{label}" }
-                                        select { id: "office-fielder-{position:?}", disabled, value: selection_value(slot.player),
-                                            onchange: move |event| {
+                                        PlayerPicker {
+                                            id: "office-fielder-{position:?}", team, disabled, label, selected: slot.player, empty: tr("自動"),
+                                            candidates: candidates(office, position, slot.player, order.0.iter().filter_map(|slot| slot.player)),
+                                            on_select: move |player| {
                                                 let mut next = selection.clone();
-                                                next.0[index].player = event.value().parse().ok();
+                                                next.0[index].player = player;
                                                 on_change.call(next);
                                             },
-                                            option { value: "", selected: slot.player.is_none(), {tr("自動")} }
-                                            for (id, name) in candidates(office, position, slot.player, order.0.iter().filter_map(|slot| slot.player)) {
-                                                option { key: "{id}", value: "{id}", selected: slot.player == Some(id), "{name}" }
-                                            }
                                         }
                                     }
                                 }

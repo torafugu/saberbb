@@ -2,6 +2,8 @@
 use dioxus::prelude::*;
 use dioxus::dioxus_core::{Mutation,Mutations,AttributeValue,ElementId};
 use dioxus::html::{EventData,SerializedMouseData,SerializedFormData,SerializedHtmlEventConverter};
+use dioxus::html::SerializedKeyboardData;
+use dioxus::html::input_data::keyboard_types::Location;
 use std::{collections::HashMap,path::Path};
 use chrono::Datelike;
 use crate::application::viewing;
@@ -46,6 +48,12 @@ impl Harness {
     }
     async fn input(&mut self,id:&str,event:&str,value:&str)->anyhow::Result<()> {
         self.event(id,event,EventData::Form(SerializedFormData::new(value.into(),vec![])))?;self.settle().await;Ok(())
+    }
+    async fn key(&mut self, id: &str, key: Key, code: Code) -> anyhow::Result<()> {
+        let data = SerializedKeyboardData::new(key, code, Location::Standard, false, Modifiers::empty(), false);
+        self.event(id, "keydown", EventData::Keyboard(data))?;
+        self.settle().await;
+        Ok(())
     }
     /// The language switch renders on the Management screen only, so switch from
     /// there and return to the tab that must be checked.
@@ -1323,14 +1331,43 @@ async fn snapshot_live_inner(output: &Path, office_only: bool) -> anyhow::Result
         button_disabled(&h.html(), "office-save-rotation"),
         "an incomplete pitching staff must not be saved"
     );
+    let picker_has_value = |html: &str, id: &str, value: &str| {
+        html.split_once(&format!("id=\"{id}\""))
+            .and_then(|(_, tail)| tail.split_once("</button>"))
+            .is_some_and(|(button, _)| button.contains(&format!(">{value}</span>")))
+    };
+    let mut pitcher_candidates = players.iter().filter(|p| registered_pitchers.contains(&p.info.id));
+    let first_pitcher = pitcher_candidates.next().unwrap();
+    let inspected_pitcher = pitcher_candidates.next().unwrap();
+    let picker = "office-pitcher-0";
+    h.key(picker, Key::ArrowDown, Code::ArrowDown).await?;
+    h.key(picker, Key::Home, Code::Home).await?;
+    h.key(picker, Key::ArrowDown, Code::ArrowDown).await?;
+    h.key(picker, Key::Enter, Code::Enter).await?;
+    anyhow::ensure!(picker_has_value(&h.html(), picker, &first_pitcher.info.full_name()));
+    h.click(picker).await?;
+    h.event(
+        &format!("choice-{picker}-{}", inspected_pitcher.info.id),
+        "contextmenu",
+        EventData::Mouse(SerializedMouseData::default()),
+    )?;
+    h.settle().await;
+    anyhow::ensure!(picker_has_value(&h.html(), picker, &first_pitcher.info.full_name()));
+    let mut inspected = Harness {
+        dom: windows.0.borrow_mut().take().ok_or_else(|| anyhow::anyhow!("missing pitcher detail window"))?,
+        ids: HashMap::new(),
+    };
+    let edits = inspected.dom.rebuild_to_vec();
+    inspected.apply(edits);
+    inspected.settle().await;
+    anyhow::ensure!(inspected.html().contains(&format!("<h2>{}</h2>", inspected_pitcher.info.full_name())));
     h.click("office-auto-rotation").await?;
     anyhow::ensure!(!button_disabled(&h.html(), "office-save-rotation"));
     let filled_pitching = h.html();
     anyhow::ensure!(filled_pitching.matches(other_select).count() == other_slots);
-    for slot in filled_pitching.split(other_select).skip(1) {
-        let options = slot.split_once("</select>").unwrap().0;
+    for index in 0..other_slots {
         anyhow::ensure!(
-            options.contains(" selected=true") && !options.contains("value=\"\" selected=true"),
+            !picker_has_value(&filled_pitching, &format!("office-other-{index}"), "未指定"),
             "auto-fill must select a pitcher in every Other slot"
         );
     }
@@ -1356,12 +1393,15 @@ async fn snapshot_live_inner(output: &Path, office_only: bool) -> anyhow::Result
     if let Some(&Some(other)) = auto.others.last() {
         let index = auto.others.len() - 1;
         if index > 0 {
-            h.input("office-other-0", "change", "").await?;
+            h.click("office-other-0").await?;
+            h.click("choice-office-other-0-empty").await?;
         }
         h.input(&format!("office-long-{index}"), "change", "true")
             .await?;
         h.input(&format!("office-mop-up-{index}"), "change", "true")
             .await?;
+        h.click(&format!("office-other-{index}")).await?;
+        h.click(&format!("choice-office-other-{index}-{}", other.id)).await?;
         h.click("office-save-rotation").await?;
         let conn = db.get_conn()?;
         let plan = crate::repositories::manager_office::load(&conn, team)?.unwrap();
@@ -1408,23 +1448,26 @@ async fn snapshot_live_inner(output: &Path, office_only: bool) -> anyhow::Result
     anyhow::ensure!(input_has_value(&h.html(), catcher_weight, "67"));
     let catcher = players.iter().find(|p| registered.contains(&p.info.id) && p.can_play(Position::C)).unwrap();
     let pinch = players.iter().rev().find(|p| p.info.id != catcher.info.id && registered.contains(&p.info.id) && p.can_play(Position::PH)).unwrap();
-    h.input("office-fielder-C", "change", &catcher.info.id.to_string())
-        .await?;
+    let catcher_choice = format!("choice-office-fielder-C-{}", catcher.info.id);
+    h.click("office-fielder-C").await?;
+    h.event(&catcher_choice, "contextmenu", EventData::Mouse(SerializedMouseData::default()))?;
+    h.settle().await;
+    inspected.settle().await;
+    anyhow::ensure!(windows.0.borrow().is_none(), "player detail window must be reused");
+    anyhow::ensure!(inspected.html().contains(&format!("<h2>{}</h2>", catcher.info.full_name())));
+    anyhow::ensure!(picker_has_value(&h.html(), "office-fielder-C", "自動"));
+    drop(inspected);
+    h.click("office-fielder-C").await?;
+    h.click(&catcher_choice).await?;
     h.click("office-batting-down-0").await?;
     let reordered = h.html();
     let (field, table) = reordered.split_once(order_table).unwrap();
-    let catcher_options = field
-        .split_once("id=\"office-fielder-C\"")
-        .unwrap()
-        .1
-        .split_once("</select>")
-        .unwrap()
-        .0;
-    anyhow::ensure!(catcher_options.contains(&format!("value=\"{}\" selected=true", catcher.info.id)));
+    anyhow::ensure!(picker_has_value(field, "office-fielder-C", &catcher.info.full_name()));
     let second = table.split_once("scope=\"row\">2</th>").unwrap().1.split_once("</tr>").unwrap().0;
     anyhow::ensure!(second.contains(&format!("<td>{}</td>", catcher.info.full_name())));
     anyhow::ensure!(reordered.matches("id=\"office-pinch-").count() == 3);
-    h.input("office-pinch-0", "change", &pinch.info.id.to_string()).await?;
+    h.click("office-pinch-0").await?;
+    h.click(&format!("choice-office-pinch-0-{}", pinch.info.id)).await?;
     h.click("office-save-order").await?;
     anyhow::ensure!(h.html().contains("設定を保存しました"));
     h.save(output, "office-batting-order")?;

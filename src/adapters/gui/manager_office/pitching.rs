@@ -1,4 +1,4 @@
-use super::{Change, blocking, manager_office, policy_field, selection_value, tr};
+use super::{Change, blocking, manager_office, player_picker::PlayerPicker, policy_field, tr};
 use crate::adapters::gui::locale::bilingual;
 use crate::domain::strategy::{
     bullpen::{Policy, Settings},
@@ -109,11 +109,13 @@ pub(super) fn Editor(
                     fieldset {
                         legend { {tr(title)} }
                         for index in range.clone() {
-                            label { class:"manager-office-pick", key:"{index}",
+                            div { class:"manager-office-pick", key:"{index}",
                                 span { "{index - range.start + 1}" }
-                                select { id:"office-pitcher-{index}", disabled, value:selection_value(slots[index]),
-                                    onchange:move |event| {
-                                        let value = event.value().parse().ok();
+                                PlayerPicker {
+                                    id:"office-pitcher-{index}", team, disabled, selected:slots[index], empty:tr("未指定"),
+                                    label:format!("{} {}", tr(title), index - range.start + 1),
+                                    candidates:roster.iter().filter(|(id, _)| slots[index] == Some(*id) || !slots.contains(&Some(*id))).cloned().collect(),
+                                    on_select:move |value| {
                                         edit.call(Box::new(move |next| {
                                             next.slots[index] = value;
                                             for slot in &mut next.others {
@@ -123,10 +125,6 @@ pub(super) fn Editor(
                                             }
                                         }));
                                     },
-                                    option { value:"", selected:slots[index].is_none(), {tr("未指定")} }
-                                    for (id, name) in roster.iter().filter(|(id, _)| slots[index] == Some(*id) || !slots.contains(&Some(*id))) {
-                                        option { key:"{id}", value:"{id}", selected:slots[index] == Some(*id), "{name}" }
-                                    }
                                 }
                             }
                         }
@@ -140,20 +138,18 @@ pub(super) fn Editor(
                         let selected = slot.map(|p| p.id);
                         rsx! {
                             div { class:"manager-office-other-row", key:"{index}",
-                                label { class:"manager-office-pick",
+                                div { class:"manager-office-pick",
                                     span { "{index + 1}" }
-                                    select { id:"office-other-{index}", disabled, value:selection_value(selected),
-                                        onchange:move |event| {
-                                            let id = event.value().parse().ok();
+                                    PlayerPicker {
+                                        id:"office-other-{index}", team, disabled, selected, empty:tr("未指定"),
+                                        label:format!("{} {}", tr("その他"), index + 1),
+                                        candidates:roster.iter().filter(|(id, _)| selected == Some(*id) || !used.contains(id)).cloned().collect(),
+                                        on_select:move |id: Option<i64>| {
                                             edit.call(Box::new(move |next| {
                                                 next.others.resize(next.others.len().max(index + 1), None);
                                                 next.others[index] = id.map(|id| OtherPitcher { id, long:false, mop_up:false });
                                             }));
                                         },
-                                        option { value:"", selected:selected.is_none(), {tr("未指定")} }
-                                        for (id, name) in roster.iter().filter(|(id, _)| selected == Some(*id) || !used.contains(id)) {
-                                            option { key:"{id}", value:"{id}", selected:selected == Some(*id), "{name}" }
-                                        }
                                     }
                                 }
                                 label {
