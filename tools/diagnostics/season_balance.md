@@ -28,6 +28,8 @@ python tools/diagnostics/season_balance.py --from-season 2026 --to-season 2035 -
 
 JSON の各年度の `team_targets` に、重複を除いた `out_of_range_teams`、指標別の `summary`、球団別の `teams` を出す。指標は `avg`、`hr`、`era`。球団別の `deviation` は下限割れが負、上限超過が正、範囲内が0、判定不可が `null`。本塁打の差は本数。集計側の `max_shortfall` と `max_excess` はともに外れ幅の大きさで、該当球団がなければ0。コマンドの終了コードには次節の `--check` の判定を使う。
 
+本塁打率の本拠地・敵地差は、同じセーブを使う[自軍・相手打線の比較](season_home_runs.md)で確認できる。
+
 ## 自動判定
 
 完了年度を時系列に並べ、両端からそれぞれ最大3年度の年平均を比較する。年度数を N とすると片側は min(3, floor(N/2)) 年度で、年度ごとの重みは等しい。10年度なら最初の3年と最後の3年になる。JSON の trend は first、last に対象年度を、rates と mean_age に両期間の平均と後期−前期を含む。
