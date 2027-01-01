@@ -22,6 +22,7 @@ pub(crate) mod personnel {
         player::{Player, PlayerInfo, Position},
         team::Team,
     };
+    use crate::domain::strategy::manager_office::{BenchRole, BenchRoles};
     use anyhow::{Context, ensure};
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +46,7 @@ pub(crate) mod personnel {
     pub struct Bench {
         // An out-of-position pinch player needs a fresh defender at the next change of sides.
         covers: Vec<(i64, i64, Position)>,
+        priorities: BenchRoles,
     }
 
     fn player(team: &Team, id: i64) -> Result<&Player> {
@@ -55,6 +57,13 @@ pub(crate) mod personnel {
     }
 
     impl Bench {
+        pub fn new(priorities: BenchRoles) -> Self {
+            Self {
+                priorities,
+                ..Self::default()
+            }
+        }
+
         pub fn has_pending_covers(&self) -> bool {
             !self.covers.is_empty()
         }
@@ -99,6 +108,7 @@ pub(crate) mod personnel {
                 })
                 .collect();
             let mut options = Vec::new();
+            let opposing_hand = state.current_pitcher().ok().map(|p| p.pitcher.throw_side);
             for slot in &lineup.players {
                 // Don't create zero-length appearances by replacing a just-entered player.
                 if entries
@@ -130,6 +140,7 @@ pub(crate) mod personnel {
                     .map(|c| c.2)
                     .or(slot.fielding_position)
                     .unwrap_or(Position::DH);
+                let first_option = options.len();
                 for p in &unused {
                     let cover = if p.can_play(pos) {
                         None
@@ -154,6 +165,16 @@ pub(crate) mod personnel {
                         cover,
                     });
                 }
+                options[first_option..].sort_by_key(|choice| {
+                    let id = choice.incoming.id;
+                    match role {
+                        Role::Hitter => opposing_hand
+                            .map_or(usize::MAX, |hand| self.priorities.hitter_priority(hand, id)),
+                        Role::Runner(_) => self.priorities.priority(BenchRole::Runner, id),
+                        Role::Defense(pos) => BenchRole::defender(pos)
+                            .map_or(usize::MAX, |role| self.priorities.priority(role, id)),
+                    }
+                });
             }
             options
         }
@@ -224,13 +245,15 @@ mod tests {
     use super::personnel::{Bench, Role};
     use crate::domain::{
         shared::player::Position,
+        strategy::manager_office::{BenchRole, BenchRoles},
         test_support::{game_schedule, game_state, player},
     };
 
     #[test]
     fn secondary_shortstop_stays_in_the_same_slot_after_pinch_hitting() -> anyhow::Result<()> {
         use crate::domain::{
-            shared::player::FielderType, strategy::position_player_usage::PositionPlayers,
+            shared::player::{FielderType, RL},
+            strategy::position_player_usage::PositionPlayers,
             test_support::fielder_info,
         };
         let mut s = game_state();
@@ -248,10 +271,10 @@ mod tests {
             entering: &Default::default(),
             opportunities: None,
             pending: None,
-            pinch_hitters: &[],
+            bench_roles: &Default::default(),
             policy: Default::default(),
         };
-        let choice = policy.pinch_hit(&s.game_result, active).unwrap();
+        let choice = policy.pinch_hit(&s.game_result, active, RL::Right).unwrap();
         assert_eq!((choice.hitter.info.id, choice.defender.info.id), (31, 31));
         let mut bench = Bench::default();
         s.away_lineup.current_index = usize::from(order - 1);
@@ -284,7 +307,10 @@ mod tests {
         let mut s = game_state();
         s.advance_half_inning()?;
         let mut game = game_schedule();
-        let mut bench = Bench::default();
+        let mut roles = BenchRoles::default();
+        roles.set(BenchRole::Runner, 0, Some(308));
+        roles.set(BenchRole::Runner, 1, Some(307));
+        let mut bench = Bench::new(roles);
         for (i, pos) in Position::ALL.into_iter().enumerate() {
             game.away_team
                 .players
@@ -303,6 +329,13 @@ mod tests {
         let home = &game.home_team;
         let options = bench.choices(&s, away, false);
         assert!(options.iter().all(|c| !matches!(c.role, Role::Defense(_))));
+        let runners: Vec<_> = options
+            .iter()
+            .filter(|c| c.role == Role::Runner(0))
+            .map(|c| c.incoming.id)
+            .take(2)
+            .collect();
+        assert_eq!(runners, [308, 307]);
         let hit = options
             .iter()
             .find(|c| c.role == Role::Hitter && c.cover.is_some() && c.incoming.id == 309)

@@ -1230,7 +1230,8 @@ pub async fn snapshot_office(output: &Path) -> anyhow::Result<()> {
 }
 
 async fn snapshot_live_inner(output: &Path, office_only: bool) -> anyhow::Result<()> {
-    use crate::application::management::live::{self, Command, Mode, Finish};
+    use crate::application::management::live::{self, Command, Finish, Mode};
+    use crate::domain::strategy::manager_office::BenchRole;
     use crate::repositories::{db::DbClient, game_mode};
     use std::time::Duration;
     let db = DbClient::new()?;
@@ -1447,7 +1448,27 @@ async fn snapshot_live_inner(output: &Path, office_only: bool) -> anyhow::Result
     h.click("office-reset-order").await?;
     anyhow::ensure!(input_has_value(&h.html(), catcher_weight, "67"));
     let catcher = players.iter().find(|p| registered.contains(&p.info.id) && p.can_play(Position::C)).unwrap();
-    let pinch = players.iter().rev().find(|p| p.info.id != catcher.info.id && registered.contains(&p.info.id) && p.can_play(Position::PH)).unwrap();
+    let hand = BenchRole::hitter(catcher.info.batting_side);
+    let pinch = players
+        .iter()
+        .rev()
+        .find(|p| {
+            p.info.id != catcher.info.id && registered.contains(&p.info.id) && hand.eligible(p)
+        })
+        .unwrap();
+    let pinch_picker = if hand == BenchRole::LeftHitter {
+        "office-pinch-left-0"
+    } else {
+        "office-pinch-right-0"
+    };
+    let reserve_catcher = players
+        .iter()
+        .find(|p| {
+            p.info.id != catcher.info.id
+                && registered.contains(&p.info.id)
+                && p.can_play(Position::C)
+        })
+        .unwrap();
     let catcher_choice = format!("choice-office-fielder-C-{}", catcher.info.id);
     h.click("office-fielder-C").await?;
     h.event(&catcher_choice, "contextmenu", EventData::Mouse(SerializedMouseData::default()))?;
@@ -1465,9 +1486,36 @@ async fn snapshot_live_inner(output: &Path, office_only: bool) -> anyhow::Result
     anyhow::ensure!(picker_has_value(field, "office-fielder-C", &catcher.info.full_name()));
     let second = table.split_once("scope=\"row\">2</th>").unwrap().1.split_once("</tr>").unwrap().0;
     anyhow::ensure!(second.contains(&format!("<td>{}</td>", catcher.info.full_name())));
-    anyhow::ensure!(reordered.matches("id=\"office-pinch-").count() == 3);
-    h.click("office-pinch-0").await?;
-    h.click(&format!("choice-office-pinch-0-{}", pinch.info.id)).await?;
+    for (group, limit) in [
+        ("pinch-left", 2),
+        ("pinch-right", 2),
+        ("runner", 2),
+        ("catcher", 1),
+        ("infield", 2),
+        ("outfield", 2),
+    ] {
+        anyhow::ensure!(reordered.matches(&format!("id=\"office-{group}-")).count() == limit);
+    }
+    h.click(pinch_picker).await?;
+    let open = h.html();
+    anyhow::ensure!(!open.contains(&format!("id=\"choice-{pinch_picker}-{}\"", catcher.info.id)));
+    for p in players
+        .iter()
+        .filter(|p| p.info.batting_side != pinch.info.batting_side)
+    {
+        anyhow::ensure!(!open.contains(&format!("id=\"choice-{pinch_picker}-{}\"", p.info.id)));
+    }
+    h.click(&format!("choice-{pinch_picker}-{}", pinch.info.id))
+        .await?;
+    h.click("office-runner-1").await?;
+    h.click(&format!("choice-office-runner-1-{}", pinch.info.id))
+        .await?;
+    h.click("office-catcher-0").await?;
+    h.click(&format!(
+        "choice-office-catcher-0-{}",
+        reserve_catcher.info.id
+    ))
+    .await?;
     h.click("office-save-order").await?;
     anyhow::ensure!(h.html().contains("設定を保存しました"));
     h.save(output, "office-batting-order")?;
@@ -1476,7 +1524,9 @@ async fn snapshot_live_inner(output: &Path, office_only: bool) -> anyhow::Result
     drop(conn);
     anyhow::ensure!(plan.rotation.complete() && plan.rotation.starters[0] == starter.info.id);
     anyhow::ensure!(plan.order.unwrap().0[1].player == Some(catcher.info.id));
-    anyhow::ensure!(plan.pinch_hitters == [pinch.info.id]);
+    anyhow::ensure!(plan.bench_roles.slots(hand) == [Some(pinch.info.id), None]);
+    anyhow::ensure!(plan.bench_roles.slots(BenchRole::Runner) == [None, Some(pinch.info.id)]);
+    anyhow::ensure!(plan.bench_roles.slots(BenchRole::Catcher) == [Some(reserve_catcher.info.id)]);
     let fielders = plan.fielder_policy.unwrap();
     anyhow::ensure!(fielders.lineup.catcher_defense == 0.67);
     anyhow::ensure!(fielders.defense.first_inning == 5 && fielders.pinch_hit.first_inning == 8);
@@ -1497,8 +1547,17 @@ async fn snapshot_live_inner(output: &Path, office_only: bool) -> anyhow::Result
     let preview = live::preview(team)?.unwrap();
     anyhow::ensure!(preview.recommended.contains(&starter.info.id) && preview.recommended.contains(&catcher.info.id));
     if office_only {
-        anyhow::ensure!(preview.recommended.contains(&pinch.info.id), "the nominated pinch hitter must be in the recommended bench");
-        println!("Manager office GUI checks passed: auto-fill, saved plans, promotion and demotion, and the recommended bench.");
+        anyhow::ensure!(
+            preview.recommended.contains(&pinch.info.id),
+            "the nominated pinch hitter must be in the recommended bench"
+        );
+        anyhow::ensure!(
+            preview.recommended.contains(&reserve_catcher.info.id),
+            "the nominated catcher must be in the recommended bench"
+        );
+        println!(
+            "Manager office GUI checks passed: auto-fill, saved plans, promotion and demotion, and the recommended bench."
+        );
         return Ok(());
     }
     let schedule = h.html();

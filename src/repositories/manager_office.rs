@@ -1,9 +1,8 @@
-#[cfg(feature = "gui")]
-use crate::domain::strategy::manager_office::BattingOrder;
 use crate::domain::{
-    shared::game::GameSchedule,
+    shared::{game::GameSchedule, player::RL},
     strategy::manager_office::{
-        GamePlan, PINCH_HITTERS, REST_DAYS, ROTATION_SIZE, Rotation, SETUP_SLOTS,
+        BattingOrder, BenchRole, BenchRoles, GamePlan, REST_DAYS, ROTATION_SIZE, Rotation,
+        SETUP_SLOTS,
     },
     strategy::position_player_usage::FielderPolicy,
 };
@@ -26,10 +25,16 @@ pub(crate) fn load(conn: &Connection, team: u16) -> Result<Option<GamePlan>> {
         } else {
             "NULL"
         };
+    let bench_roles = if super::fielding_scoring::has_column(conn, "manager_office", "bench_roles")?
+    {
+        "bench_roles"
+    } else {
+        "NULL"
+    };
     let row = conn
         .query_row(
             &format!(
-                "SELECT rotation,batting_order,{pinch_hitters},{fielder_policy} FROM manager_office WHERE team_id=?1"
+                "SELECT rotation,batting_order,{pinch_hitters},{fielder_policy},{bench_roles} FROM manager_office WHERE team_id=?1"
             ),
             [team],
             |row| {
@@ -38,11 +43,12 @@ pub(crate) fn load(conn: &Connection, team: u16) -> Result<Option<GamePlan>> {
                     row.get::<_, Option<String>>(1)?,
                     row.get::<_, Option<String>>(2)?,
                     row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
                 ))
             },
         )
         .optional()?;
-    let Some((rotation, order, pinch_hitters, fielder_policy)) = row else {
+    let Some((rotation, order, pinch_hitters, fielder_policy, bench_roles)) = row else {
         return Ok(None);
     };
     let mut rotation: Rotation = rotation
@@ -52,12 +58,38 @@ pub(crate) fn load(conn: &Connection, team: u16) -> Result<Option<GamePlan>> {
         .unwrap_or_default();
     rotation.starters.truncate(ROTATION_SIZE);
     rotation.setups.truncate(SETUP_SLOTS);
-    let mut pinch_hitters: Vec<i64> = pinch_hitters
-        .as_deref()
-        .map(serde_json::from_str)
-        .transpose()?
-        .unwrap_or_default();
-    pinch_hitters.truncate(PINCH_HITTERS);
+    let order: Option<BattingOrder> = order.as_deref().map(serde_json::from_str).transpose()?;
+    let bench_roles: BenchRoles = match bench_roles {
+        Some(json) => serde_json::from_str(&json)?,
+        None => {
+            let legacy: Vec<i64> = pinch_hitters
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?
+                .unwrap_or_default();
+            let mut roles = BenchRoles::default();
+            for id in legacy.into_iter().take(3) {
+                if order.as_ref().is_some_and(|order| order.contains(id)) {
+                    continue;
+                }
+                let side: Option<String> = conn
+                    .query_row(
+                        "SELECT batting_side FROM player_info WHERE team_id=?1 AND id=?2",
+                        (team, id),
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let Some(side) = side else { continue };
+                let role = BenchRole::hitter(side.parse::<RL>()?);
+                let index = roles.slots(role).iter().flatten().count();
+                if index < role.limit() && !roles.slots(role).contains(&Some(id)) {
+                    roles.set(role, index, Some(id));
+                }
+            }
+            roles
+        }
+    };
+    anyhow::ensure!(bench_roles.valid(), "Invalid bench priorities");
     let fielder_policy: Option<FielderPolicy> = fielder_policy
         .as_deref()
         .map(serde_json::from_str)
@@ -69,8 +101,8 @@ pub(crate) fn load(conn: &Connection, team: u16) -> Result<Option<GamePlan>> {
     Ok(Some(GamePlan {
         team,
         rotation,
-        order: order.as_deref().map(serde_json::from_str).transpose()?,
-        pinch_hitters,
+        order,
+        bench_roles,
         fielder_policy,
         ..Default::default()
     }))
@@ -162,7 +194,7 @@ pub(crate) enum Change {
     },
     Fielders {
         order: Option<BattingOrder>,
-        pinch_hitters: Vec<i64>,
+        bench_roles: BenchRoles,
         policy: Option<FielderPolicy>,
     },
 }
@@ -224,7 +256,7 @@ pub(crate) fn save(
         }
         Change::Fielders {
             order,
-            pinch_hitters,
+            bench_roles,
             policy,
         } => {
             ensure!(
@@ -248,27 +280,26 @@ pub(crate) fn save(
                     }
                 }
             }
-            ensure!(
-                pinch_hitters.len() <= PINCH_HITTERS,
-                "Too many pinch hitters"
-            );
-            selected.clear();
-            for &id in pinch_hitters {
+            ensure!(bench_roles.valid(), "Invalid bench priorities");
+            let mut belongs = tx.prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM player_info WHERE team_id=?1 AND id=?2)",
+            )?;
+            for (role, id) in bench_roles.assignments() {
                 ensure!(
-                    selected.insert(id) && eligible(id, Position::PH)?,
-                    "Select distinct pinch hitters from the managed team"
+                    !selected.contains(&id)
+                        && players.iter().any(|p| p.info.id == id && role.eligible(p))
+                        && belongs.query_row((team, id), |row| row.get::<_, bool>(0))?,
+                    "Assign eligible non-starters from the managed team to bench roles"
                 );
             }
-            if !super::fielding_scoring::has_column(&tx, "manager_office", "pinch_hitters")? {
-                tx.execute(
-                    "ALTER TABLE manager_office ADD COLUMN pinch_hitters TEXT",
-                    [],
-                )?;
+            drop(belongs);
+            if !super::fielding_scoring::has_column(&tx, "manager_office", "bench_roles")? {
+                tx.execute("ALTER TABLE manager_office ADD COLUMN bench_roles TEXT", [])?;
             }
             tx.execute(
-                "INSERT INTO manager_office(team_id,batting_order,pinch_hitters) VALUES(?1,?2,?3)
-                 ON CONFLICT(team_id) DO UPDATE SET batting_order=excluded.batting_order,pinch_hitters=excluded.pinch_hitters",
-                (team, order.as_ref().map(serde_json::to_string).transpose()?, serde_json::to_string(pinch_hitters)?),
+                "INSERT INTO manager_office(team_id,batting_order,bench_roles) VALUES(?1,?2,?3)
+                 ON CONFLICT(team_id) DO UPDATE SET batting_order=excluded.batting_order,bench_roles=excluded.bench_roles",
+                (team, order.as_ref().map(serde_json::to_string).transpose()?, serde_json::to_string(bench_roles)?),
             )?;
             if let Some(policy) = policy {
                 if !super::fielding_scoring::has_column(&tx, "manager_office", "fielder_policy")? {
@@ -304,7 +335,9 @@ mod tests {
              CREATE TABLE team_manager(team_id,manager_id); INSERT INTO team_manager VALUES(1,10);
              CREATE TABLE bullpen_policy(team_id,manager_id,policy,PRIMARY KEY(team_id,manager_id));
              INSERT INTO bullpen_policy VALUES(1,10,'Protect');
-             CREATE TABLE player_info(id,team_id); INSERT INTO player_info VALUES(11,1),(12,1),(13,1),(14,1),(15,1),(16,1),(17,1),(18,1),(19,1),(20,1),(21,2),(22,1);
+             CREATE TABLE player_info(id,team_id,batting_side TEXT NOT NULL DEFAULT 'Right');
+             INSERT INTO player_info(id,team_id) VALUES(11,1),(12,1),(13,1),(14,1),(15,1),(16,1),(17,1),(18,1),(19,1),(20,1),(21,2),(22,1),(23,1),(24,1);
+             UPDATE player_info SET batting_side='Left' WHERE id=24;
              CREATE TABLE game(id,season,seq,actual_date,home_team_id,away_team_id);
              INSERT INTO game VALUES(1,2026,1,'2026-04-01',1,2),(2,2026,1,'2026-04-05',2,1),
                 (3,2026,2,'2026-04-05',2,1),(4,2026,3,NULL,2,1),(5,2026,4,'2026-04-05',2,1);
@@ -322,6 +355,7 @@ mod tests {
             .map(|id| player(id, Position::P, None))
             .collect();
         roster.push(player(14, Position::C, None));
+        roster.push(player(23, Position::C, None));
         assert!(load(&conn, 1)?.is_none());
         conn.execute(
             "INSERT INTO manager_office(team_id,rotation) VALUES(1,?1)",
@@ -332,7 +366,7 @@ mod tests {
         assert!(loaded.rotation.setups.is_empty());
         assert_eq!(loaded.rotation.role(22), PitcherRole::Long);
         assert_eq!(loaded.rotation.role(19), PitcherRole::MopUp);
-        assert!(loaded.pinch_hitters.is_empty());
+        assert_eq!(loaded.bench_roles, BenchRoles::default());
         assert!(loaded.fielder_policy.is_none());
         assert_eq!(
             super::super::bullpen::settings(&conn, 1, 10)?,
@@ -401,6 +435,22 @@ mod tests {
         assert_eq!(super::super::bullpen::settings(&conn, 1, 10)?, policy);
         let mut order = BattingOrder::default();
         order.0[0].player = Some(14);
+        conn.execute(
+            "ALTER TABLE manager_office ADD COLUMN pinch_hitters TEXT",
+            [],
+        )?;
+        conn.execute(
+            "UPDATE manager_office SET batting_order=?1,pinch_hitters='[14,24,23]' WHERE team_id=1",
+            [serde_json::to_string(&order)?],
+        )?;
+        let mut bench = BenchRoles::default();
+        bench.set(BenchRole::RightHitter, 0, Some(23));
+        bench.set(BenchRole::LeftHitter, 0, Some(24));
+        assert_eq!(load(&conn, 1)?.unwrap().bench_roles, bench);
+        bench.set(BenchRole::LeftHitter, 0, None);
+        bench.set(BenchRole::Runner, 1, Some(23));
+        bench.set(BenchRole::Catcher, 0, Some(23));
+        let saved_order = order.clone();
         let mut fielders = crate::domain::strategy::position_player_usage::ManagerLineupStrategy::DefenseFirst.settings();
         fielders.defense.min_fatigue = 0.71;
         assert!(
@@ -410,7 +460,7 @@ mod tests {
                 &roster,
                 &Change::Fielders {
                     order: Some(order.clone()),
-                    pinch_hitters: vec![14],
+                    bench_roles: bench.clone(),
                     policy: Some(fielders),
                 }
             )
@@ -424,12 +474,36 @@ mod tests {
                 &roster,
                 &Change::Fielders {
                     order: Some(order),
-                    pinch_hitters: vec![],
+                    bench_roles: BenchRoles::default(),
                     policy: None,
                 }
             )
             .is_err()
         );
+        let mut invalid_roles = bench.clone();
+        invalid_roles.set(BenchRole::RightHitter, 1, Some(23));
+        for (role, id) in [
+            (BenchRole::RightHitter, 11),
+            (BenchRole::LeftHitter, 23),
+            (BenchRole::Outfielder, 23),
+            (BenchRole::RightHitter, 14),
+        ] {
+            let mut roles = bench.clone();
+            roles.set(role, 0, Some(id));
+            assert!(
+                save(
+                    &mut conn,
+                    1,
+                    &roster,
+                    &Change::Fielders {
+                        order: Some(saved_order.clone()),
+                        bench_roles: roles,
+                        policy: None,
+                    }
+                )
+                .is_err()
+            );
+        }
         assert!(
             save(
                 &mut conn,
@@ -437,20 +511,7 @@ mod tests {
                 &roster,
                 &Change::Fielders {
                     order: None,
-                    pinch_hitters: vec![11],
-                    policy: None,
-                }
-            )
-            .is_err()
-        );
-        assert!(
-            save(
-                &mut conn,
-                1,
-                &roster,
-                &Change::Fielders {
-                    order: None,
-                    pinch_hitters: vec![14, 14],
+                    bench_roles: invalid_roles,
                     policy: None,
                 }
             )
@@ -459,11 +520,17 @@ mod tests {
         let mut invalid = fielders;
         invalid.pinch_hit.max_margin = invalid.pinch_hit.development_margin;
         assert!(
-            save(&mut conn, 1, &roster, &Change::Fielders {
-                order: None,
-                pinch_hitters: vec![],
-                policy: Some(invalid),
-            }).is_err()
+            save(
+                &mut conn,
+                1,
+                &roster,
+                &Change::Fielders {
+                    order: None,
+                    bench_roles: BenchRoles::default(),
+                    policy: Some(invalid),
+                }
+            )
+            .is_err()
         );
 
         let mut game = game_schedule();
@@ -472,7 +539,7 @@ mod tests {
         game.planned_date = "2026-04-05".parse().unwrap();
         let pregame = for_game(&conn, &game)?.unwrap();
         assert_eq!(pregame.rotation, rotation);
-        assert_eq!(pregame.pinch_hitters, [14]);
+        assert_eq!(pregame.bench_roles, bench);
         assert_eq!(pregame.fielder_policy, Some(fielders));
         assert_eq!(pregame.order.unwrap().0[0].player, Some(14));
         assert_eq!(pregame.last_primary, Some(11));
@@ -490,12 +557,13 @@ mod tests {
             &roster,
             &Change::Fielders {
                 order: None,
-                pinch_hitters: vec![],
+                bench_roles: BenchRoles::default(),
                 policy: None,
             },
         )?;
         let reset = load(&conn, 1)?.unwrap();
         assert!(reset.order.is_none());
+        assert_eq!(reset.bench_roles, BenchRoles::default());
         assert_eq!(reset.rotation, rotation);
         assert_eq!(reset.fielder_policy, Some(fielders));
         conn.execute("DELETE FROM user_game_mode", [])?;

@@ -211,7 +211,10 @@ pub(crate) fn select(
         arms[..=index].rotate_right(1);
     }
     ids.extend(arms.iter().take(arm_count).map(|a| a.0));
-    for &id in office.into_iter().flat_map(|plan| &plan.pinch_hitters) {
+    for id in office
+        .into_iter()
+        .flat_map(|plan| plan.bench_roles.priority_order())
+    {
         if ids.len() < LIMIT && bats.iter().any(|b| b.0 == id) {
             ids.insert(id);
         }

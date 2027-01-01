@@ -331,10 +331,16 @@ pub fn play(
         service.process_game_round()?;
     }
     stat_cache::ensure_ready(&db)?;
+    let bench = {
+        let conn = db.get_conn()?;
+        let priorities = crate::repositories::manager_office::load(&conn, fixture.team)?
+            .map_or_else(Default::default, |plan| plan.bench_roles);
+        Bench::new(priorities)
+    };
     let mut session = Session {
         team: fixture.team,
         selected: if mode == Mode::Manual { selected } else { None },
-        bench: Bench::default(),
+        bench,
         commands,
         frames,
         prior: Pregame::load(&db, fixture.id)?,
