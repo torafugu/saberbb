@@ -85,6 +85,7 @@ pub(super) fn Editor(
     rsx! {
         section { class:"panel",
             p { {bilingual("先発6人、セットアッパー2人、抑え1人を指定してください。先発予定の投手が登板できないときは、登板可能なロングリリーフを上の枠から優先します。".into(), "Select six starters, two setup pitchers, and one closer. If the scheduled starter is unavailable, eligible long relievers are considered in slot order.".into())} }
+            p { class: "muted", {tr("候補リストで選手名を右クリックすると、選手の詳細情報が別ウィンドウに表示されます。")} }
             div { class:"manager-office-actions",
                 button { id:format!("office-auto-rotation"), disabled, onclick:move |_| {
                     filling.set(true);
