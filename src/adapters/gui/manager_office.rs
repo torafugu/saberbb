@@ -31,23 +31,30 @@ mod fielders;
 mod fielders_policy;
 mod pitching;
 mod player_picker;
-use player_picker::PlayerPicker;
+use player_picker::{OpenPlayerPicker, PlayerPicker};
 
 #[component]
 pub(super) fn ManagerOffice(team: u16) -> Element {
     let mut tab = use_signal(|| Tab::Rotation);
+    let mut open_picker = use_context_provider(|| OpenPlayerPicker(Signal::new(None))).0;
     rsx! {
-        div { class: "tabs", role: "group", aria_label: tr("監督室"),
-            for (choice, id, label) in [
-                (Tab::Rotation, "office-rotation", "投手起用"),
-                (Tab::Order, "office-batting-order", "野手起用"),
-                (Tab::Registration, "office-registration", "一軍・二軍の入れ替え"),
-            ] {
-                button { id, class: if tab() == choice { "active" } else { "" },
-                    aria_pressed: tab() == choice, onclick: move |_| tab.set(choice), {tr(label)} }
+        div { onmousedown: move |_| open_picker.set(None),
+            div { class: "tabs", role: "group", aria_label: tr("監督室"),
+                for (choice, id, label) in [
+                    (Tab::Rotation, "office-rotation", "投手起用"),
+                    (Tab::Order, "office-batting-order", "野手起用"),
+                    (Tab::Registration, "office-registration", "一軍・二軍の入れ替え"),
+                ] {
+                    button { id, class: if tab() == choice { "active" } else { "" },
+                        aria_pressed: tab() == choice, onclick: move |_| {
+                            open_picker.set(None);
+                            tab.set(choice);
+                        }, {tr(label)}
+                    }
+                }
             }
+            OfficeEditor { team, tab: tab() }
         }
-        OfficeEditor { team, tab: tab() }
     }
 }
 
@@ -187,7 +194,7 @@ fn OfficeEditor(team: u16, tab: Tab) -> Element {
                                 order: None,
                                 pinch_hitters: pinch_hitters.into_iter().flatten().collect(),
                                 policy: None,
-                            }), {tr("自動に戻す")} }
+                            }), {tr("デフォルトに戻す")} }
                         }
                         {fielders::lineup(team, office, &order, disabled, edit_order)}
                         fieldset { class: "manager-office-pinch",
