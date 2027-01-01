@@ -1,6 +1,11 @@
 use super::pitching_usage::PitcherRole;
 use super::position_player_usage::FielderPolicy;
-use crate::domain::shared::{coverage, player::Position};
+#[cfg(feature = "gui")]
+use crate::domain::shared::player::Player;
+use crate::domain::shared::{
+    coverage,
+    player::{Position, RL},
+};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -8,7 +13,6 @@ use std::collections::BTreeMap;
 pub(crate) const REST_DAYS: i64 = 4;
 pub(crate) const ROTATION_SIZE: usize = 6;
 pub(crate) const SETUP_SLOTS: usize = 2;
-pub(crate) const PINCH_HITTERS: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct OtherPitcher {
@@ -153,6 +157,10 @@ impl Default for BattingOrder {
 }
 
 impl BattingOrder {
+    pub fn contains(&self, id: i64) -> bool {
+        self.0.iter().any(|slot| slot.player == Some(id))
+    }
+
     pub fn assign(
         &self,
         positions: &[Position],
@@ -183,12 +191,137 @@ impl BattingOrder {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BenchRole {
+    LeftHitter,
+    RightHitter,
+    Runner,
+    Catcher,
+    Infielder,
+    Outfielder,
+}
+
+impl BenchRole {
+    pub const ALL: [Self; 6] = [
+        Self::LeftHitter,
+        Self::RightHitter,
+        Self::Runner,
+        Self::Catcher,
+        Self::Infielder,
+        Self::Outfielder,
+    ];
+
+    pub fn limit(self) -> usize {
+        if self == Self::Catcher { 1 } else { 2 }
+    }
+
+    pub fn hitter(side: RL) -> Self {
+        match side {
+            RL::Left => Self::LeftHitter,
+            RL::Right => Self::RightHitter,
+        }
+    }
+
+    pub fn defender(position: Position) -> Option<Self> {
+        match position {
+            Position::C => Some(Self::Catcher),
+            Position::FB | Position::SB | Position::TB | Position::SS => Some(Self::Infielder),
+            Position::LF | Position::CF | Position::RF => Some(Self::Outfielder),
+            _ => None,
+        }
+    }
+
+    #[cfg(feature = "gui")]
+    pub fn eligible(self, player: &Player) -> bool {
+        match self {
+            Self::LeftHitter | Self::RightHitter => {
+                player.can_play(Position::PH) && Self::hitter(player.info.batting_side) == self
+            }
+            Self::Runner => player.can_play(Position::PR),
+            _ => Position::ALL.into_iter().any(|position| {
+                Self::defender(position) == Some(self) && player.can_play(position)
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct BenchRoles(BTreeMap<BenchRole, Vec<Option<i64>>>);
+
+impl BenchRoles {
+    pub fn slots(&self, role: BenchRole) -> &[Option<i64>] {
+        self.0.get(&role).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn set(&mut self, role: BenchRole, index: usize, player: Option<i64>) {
+        let slots = self.0.entry(role).or_default();
+        slots.resize(role.limit(), None);
+        slots[index] = player;
+    }
+
+    #[cfg(feature = "gui")]
+    pub fn assignments(&self) -> impl Iterator<Item = (BenchRole, i64)> + '_ {
+        self.0
+            .iter()
+            .flat_map(|(&role, slots)| slots.iter().flatten().map(move |&id| (role, id)))
+    }
+
+    #[cfg(feature = "gui")]
+    pub fn retain(&mut self, mut eligible: impl FnMut(BenchRole, i64) -> bool) {
+        for (&role, slots) in &mut self.0 {
+            for slot in slots {
+                *slot = slot.filter(|&id| eligible(role, id));
+            }
+        }
+    }
+
+    pub fn valid(&self) -> bool {
+        self.0.iter().all(|(&role, slots)| {
+            slots.len() <= role.limit()
+                && slots.iter().flatten().count()
+                    == slots
+                        .iter()
+                        .flatten()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len()
+        })
+    }
+
+    pub fn priority_order(&self) -> impl Iterator<Item = i64> + '_ {
+        // Consider the first choice for each job before taking second choices.
+        (0..2).flat_map(move |rank| {
+            BenchRole::ALL
+                .into_iter()
+                .filter_map(move |role| self.slots(role).get(rank).copied().flatten())
+        })
+    }
+
+    pub fn priority(&self, role: BenchRole, id: i64) -> usize {
+        self.slots(role)
+            .iter()
+            .position(|slot| *slot == Some(id))
+            .unwrap_or(usize::MAX)
+    }
+
+    pub fn hitter_priority(&self, pitcher: RL, id: i64) -> usize {
+        let same = BenchRole::hitter(pitcher);
+        let opposite = match pitcher {
+            RL::Left => BenchRole::RightHitter,
+            RL::Right => BenchRole::LeftHitter,
+        };
+        self.priority(opposite, id)
+            .min(opposite.limit().saturating_add(self.priority(same, id)))
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct GamePlan {
     pub team: u16,
     pub rotation: Rotation,
     pub order: Option<BattingOrder>,
-    pub pinch_hitters: Vec<i64>,
+    pub bench_roles: BenchRoles,
     pub fielder_policy: Option<FielderPolicy>,
     pub last_primary: Option<i64>,
     pub spot_starts: usize,

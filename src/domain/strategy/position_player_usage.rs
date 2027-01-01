@@ -1,7 +1,8 @@
+use super::manager_office::{BenchRole, BenchRoles};
 use crate::domain::shared::{
     game::GameResult,
     game_state::ActivePlayer,
-    player::{Player, PlayerInfo, Position},
+    player::{Player, PlayerInfo, Position, RL},
     team::{Lineup, Team},
 };
 use crate::domain::util::sigmoid;
@@ -363,19 +364,12 @@ pub(crate) struct PositionPlayers<'a> {
     pub team: &'a Team,
     pub entering: &'a BTreeMap<i64, f64>,
     pub opportunities: Option<&'a std::collections::BTreeSet<i64>>,
-    pub pinch_hitters: &'a [i64],
+    pub bench_roles: &'a BenchRoles,
     pub policy: FielderPolicy,
     pub pending: Option<PinchHit<'a>>,
 }
 
 impl<'a> PositionPlayers<'a> {
-    fn pinch_priority(&self, id: i64) -> usize {
-        self.pinch_hitters
-            .iter()
-            .position(|&player| player == id)
-            .unwrap_or(usize::MAX)
-    }
-
     fn fatigue(&self, id: i64, game: &GameResult) -> f64 {
         position_player_fatigue(self.entering, game, id)
     }
@@ -391,16 +385,26 @@ impl<'a> PositionPlayers<'a> {
         })
     }
 
+    fn replacement_candidates<'g>(
+        &'g self,
+        game: &'g GameResult,
+        position: Position,
+        exclude: i64,
+    ) -> impl Iterator<Item = &'a Player> + 'g {
+        self.bench(game)
+            .filter(move |p| p.info.id != exclude && p.can_play(position))
+            .filter(move |p| {
+                self.fatigue(p.info.id, game) < self.policy.defense.replacement_max_fatigue
+            })
+    }
+
     fn best_replacement(
         &self,
         game: &GameResult,
         position: Position,
         exclude: i64,
     ) -> Option<&'a Player> {
-        self.bench(game)
-            .filter(|p| p.info.id != exclude)
-            .filter(|p| p.can_play(position))
-            .filter(|p| self.fatigue(p.info.id, game) < self.policy.defense.replacement_max_fatigue)
+        self.replacement_candidates(game, position, exclude)
             .max_by(|a, b| {
                 replacement_score(a, position, self.fatigue(a.info.id, game))
                     .total_cmp(&replacement_score(
@@ -428,12 +432,28 @@ impl<'a> PositionPlayers<'a> {
                     return None;
                 }
                 let outgoing = self.team.players.iter().find(|p| p.info.id == active.id)?;
-                let replacement = self.best_replacement(game, position, active.id)?;
-                let incoming_fatigue = self.fatigue(replacement.info.id, game);
-                let gain = replacement_score(replacement, position, incoming_fatigue)
-                    - replacement_score(outgoing, position, fatigue);
-                (incoming_fatigue + params.min_fatigue_drop < fatigue && gain > params.min_gain)
-                    .then_some((active.id, replacement, position, gain))
+                let qualifies = |replacement: &'a Player| {
+                    let incoming_fatigue = self.fatigue(replacement.info.id, game);
+                    let gain = replacement_score(replacement, position, incoming_fatigue)
+                        - replacement_score(outgoing, position, fatigue);
+                    (incoming_fatigue + params.min_fatigue_drop < fatigue && gain > params.min_gain)
+                        .then_some((active.id, replacement, position, gain))
+                };
+                let preferred = BenchRole::defender(position).and_then(|role| {
+                    self.bench_roles
+                        .slots(role)
+                        .iter()
+                        .flatten()
+                        .find_map(|&id| {
+                            self.replacement_candidates(game, position, active.id)
+                                .find(|p| p.info.id == id)
+                                .and_then(qualifies)
+                        })
+                });
+                preferred.or_else(|| {
+                    self.best_replacement(game, position, active.id)
+                        .and_then(qualifies)
+                })
             })
             .max_by(|a, b| a.3.total_cmp(&b.3))
             .map(|(id, replacement, position, _)| (id, replacement, position))
@@ -444,6 +464,7 @@ impl<'a> PositionPlayers<'a> {
         &self,
         game: &GameResult,
         active: &ActivePlayer,
+        pitcher: RL,
     ) -> Option<PinchHit<'a>> {
         let params = self.policy.pinch_hit;
         let max_age = u32::from(params.development_age);
@@ -475,8 +496,9 @@ impl<'a> PositionPlayers<'a> {
                     && self.fatigue(p.info.id, game) < params.development_max_fatigue
             })
             .max_by(|a, b| {
-                self.pinch_priority(b.info.id)
-                    .cmp(&self.pinch_priority(a.info.id))
+                self.bench_roles
+                    .hitter_priority(pitcher, b.info.id)
+                    .cmp(&self.bench_roles.hitter_priority(pitcher, a.info.id))
                     .then_with(|| batting_score(a).total_cmp(&batting_score(b)))
             })?;
         Some(PinchHit {
@@ -486,7 +508,12 @@ impl<'a> PositionPlayers<'a> {
         })
     }
 
-    pub fn pinch_hit(&self, game: &GameResult, active: &ActivePlayer) -> Option<PinchHit<'a>> {
+    pub fn pinch_hit(
+        &self,
+        game: &GameResult,
+        active: &ActivePlayer,
+        pitcher: RL,
+    ) -> Option<PinchHit<'a>> {
         let params = self.policy.pinch_hit;
         let outgoing = self.team.players.iter().find(|p| p.info.id == active.id)?;
         let position = active.fielding_position.unwrap_or(Position::DH);
@@ -521,8 +548,9 @@ impl<'a> PositionPlayers<'a> {
                 })
             })
             .max_by(|a, b| {
-                self.pinch_priority(b.hitter.info.id)
-                    .cmp(&self.pinch_priority(a.hitter.info.id))
+                self.bench_roles
+                    .hitter_priority(pitcher, b.hitter.info.id)
+                    .cmp(&self.bench_roles.hitter_priority(pitcher, a.hitter.info.id))
                     .then_with(|| rank(a.hitter).total_cmp(&rank(b.hitter)))
                     .then_with(|| b.hitter.info.id.cmp(&a.hitter.info.id))
             });
@@ -548,22 +576,31 @@ mod tests {
         let catcher = lineup.players.iter().find(|p| p.id == 2).unwrap();
         club.players.push(player(11, Position::C, None));
         club.players.push(player(12, Position::C, None));
+        club.players.last_mut().unwrap().info.batting_side = RL::Left;
+        let mut roles = BenchRoles::default();
+        roles.set(BenchRole::RightHitter, 0, Some(11));
+        roles.set(BenchRole::LeftHitter, 0, Some(12));
         let mut policy = PositionPlayers {
-            pinch_hitters: &[],
+            bench_roles: &BenchRoles::default(),
             policy: FielderPolicy::default(),
             team: &club,
             entering: &BTreeMap::new(),
             opportunities: None,
             pending: None,
         };
-        assert!(policy.pinch_hit(&game, catcher).is_none());
+        assert!(policy.pinch_hit(&game, catcher, RL::Right).is_none());
         let promoted = std::collections::BTreeSet::from([11, 12]);
         policy.opportunities = Some(&promoted);
-        let change = policy.pinch_hit(&game, catcher).unwrap();
+        let change = policy.pinch_hit(&game, catcher, RL::Right).unwrap();
         assert_eq!((change.hitter.info.id, change.defender.info.id), (11, 11));
-        policy.pinch_hitters = &[2, 12, 11];
-        let change = policy.pinch_hit(&game, catcher).unwrap();
-        assert_eq!((change.hitter.info.id, change.defender.info.id), (12, 12));
+        policy.bench_roles = &roles;
+        for (pitcher, preferred) in [(RL::Right, 12), (RL::Left, 11)] {
+            let change = policy.pinch_hit(&game, catcher, pitcher).unwrap();
+            assert_eq!(
+                (change.hitter.info.id, change.defender.info.id),
+                (preferred, preferred)
+            );
+        }
     }
 
     #[test]
@@ -591,7 +628,7 @@ mod tests {
             club.players.push(p);
         }
         let policy = PositionPlayers {
-            pinch_hitters: &[],
+            bench_roles: &BenchRoles::default(),
             policy: FielderPolicy::default(),
             team: &club,
             entering: &BTreeMap::new(),
@@ -600,13 +637,45 @@ mod tests {
         };
         assert_eq!(
             policy
-                .development_hit(&game, catcher)
+                .development_hit(&game, catcher, RL::Right)
                 .unwrap()
                 .hitter
                 .info
                 .id,
             13
         );
+    }
+
+    #[test]
+    fn defensive_substitution_prefers_an_available_nominated_catcher() {
+        use crate::domain::{
+            random_provider::FixedRng,
+            test_support::{team, test_date},
+        };
+        let mut club = team(1, "Home", 1);
+        let lineup = club.lineup(&mut FixedRng::new(0.)).unwrap();
+        let catcher = lineup.catcher().unwrap().id;
+        let game = GameResult::new(1, test_date(), &lineup.players, &[]);
+        club.players
+            .extend([player(11, Position::C, None), player(12, Position::C, None)]);
+        let mut roles = BenchRoles::default();
+        roles.set(BenchRole::Catcher, 0, Some(12));
+        for (fatigue, expected) in [(0., 12), (0.9, 11)] {
+            let entering = BTreeMap::from([(catcher, 0.9), (12, fatigue)]);
+            let policy = PositionPlayers {
+                bench_roles: &roles,
+                policy: FielderPolicy::default(),
+                team: &club,
+                entering: &entering,
+                opportunities: None,
+                pending: None,
+            };
+            let (out, incoming, position) = policy.defensive_change(&game, &lineup).unwrap();
+            assert_eq!(
+                (out, incoming.info.id, position),
+                (catcher, expected, Position::C)
+            );
+        }
     }
 
     #[test]

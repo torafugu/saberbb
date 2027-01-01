@@ -13,9 +13,7 @@ use crate::{
     domain::{
         registration::LIMIT,
         shared::{injury::PlayerInjury, player::Position},
-        strategy::manager_office::{
-            BattingOrder, PINCH_HITTERS,
-        },
+        strategy::manager_office::{BattingOrder, BenchRoles},
     },
 };
 use dioxus::prelude::*;
@@ -31,7 +29,7 @@ mod fielders;
 mod fielders_policy;
 mod pitching;
 mod player_picker;
-use player_picker::{OpenPlayerPicker, PlayerPicker};
+use player_picker::OpenPlayerPicker;
 
 #[component]
 pub(super) fn ManagerOffice(team: u16) -> Element {
@@ -68,7 +66,7 @@ fn OfficeEditor(team: u16, tab: Tab) -> Element {
         );
     let mut pitching = use_signal(|| None::<pitching::Draft>);
     let mut batting = use_signal(|| None::<BattingOrder>);
-    let mut pinch_draft = use_signal(|| None::<[Option<i64>; PINCH_HITTERS]>);
+    let mut bench_draft = use_signal(|| None::<BenchRoles>);
     let mut fielders_draft = use_signal(|| None::<fielders_policy::Draft>);
     let mut position_tab = use_signal(|| RosterTab::Pitchers);
     let mut first_team = use_signal(|| true);
@@ -95,7 +93,7 @@ fn OfficeEditor(team: u16, tab: Tab) -> Element {
                         Tab::Rotation => pitching.set(None),
                         Tab::Order => {
                             batting.set(None);
-                            pinch_draft.set(None);
+                            bench_draft.set(None);
                             if save_policy {
                                 fielders_draft.set(None);
                             }
@@ -167,12 +165,13 @@ fn OfficeEditor(team: u16, tab: Tab) -> Element {
                 for slot in &mut order.0 {
                     slot.player = slot.player.filter(|id| office.players.iter().any(|p| p.info.id == *id && p.can_play(slot.position)));
                 }
-                let pinch_hitters = pinch_draft().unwrap_or_else(|| {
-                    let mut slots = [None; PINCH_HITTERS];
-                    for (slot, &id) in slots.iter_mut().zip(&office.plan.pinch_hitters) {
-                        *slot = office.players.iter().any(|p| p.info.id == id && p.can_play(Position::PH)).then_some(id);
-                    }
-                    slots
+                let mut bench_roles = bench_draft().unwrap_or_else(|| office.plan.bench_roles.clone());
+                bench_roles.retain(|role, id| office.players.iter().any(|p| p.info.id == id && role.eligible(p)));
+                let reset_roles = bench_roles.clone();
+                bench_roles.retain(|_, id| !order.contains(id));
+                let edit_bench = Callback::new(move |next| {
+                    bench_draft.set(Some(next));
+                    saved.set(None);
                 });
                 rsx! {
                     section { class: "panel manager-office-fielders",
@@ -192,37 +191,19 @@ fn OfficeEditor(team: u16, tab: Tab) -> Element {
                                 }, {tr("自動設定")} }
                             button { id: format!("office-reset-order"), disabled, onclick: move |_| save(Change::Fielders {
                                 order: None,
-                                pinch_hitters: pinch_hitters.into_iter().flatten().collect(),
+                                bench_roles: reset_roles.clone(),
                                 policy: None,
                             }), {tr("デフォルトに戻す")} }
                         }
                         {fielders::lineup(team, office, &order, disabled, edit_order)}
-                        fieldset { class: "manager-office-pinch",
-                            legend { {tr("代打の優先順位")} }
-                            for index in 0..PINCH_HITTERS {
-                                div { class: "manager-office-pick", key: "{index}",
-                                    span { "{index + 1}" }
-                                    PlayerPicker {
-                                        id: "office-pinch-{index}", team, disabled, selected: pinch_hitters[index], empty: tr("未指定"),
-                                        label: format!("{} {}", tr("代打の優先順位"), index + 1),
-                                        candidates: candidates(office, Position::PH, pinch_hitters[index], pinch_hitters.iter().flatten().copied()),
-                                        on_select: move |player| {
-                                            let mut next = pinch_hitters;
-                                            next[index] = player;
-                                            pinch_draft.set(Some(next));
-                                            saved.set(None);
-                                        },
-                                    }
-                                }
-                            }
-                        }
+                        {fielders::bench_preferences(team, office, &order, &bench_roles, disabled, edit_bench)}
                     }
                     {fielders_policy::parameters(&draft, disabled, edit_policy)}
                     div { class: "manager-office-actions",
                         button { id: format!("office-save-order"), disabled: disabled || !valid_policy,
                             onclick: move |_| save(Change::Fielders {
                                 order: has_order.then(|| order.clone()),
-                                pinch_hitters: pinch_hitters.into_iter().flatten().collect(),
+                                bench_roles: bench_roles.clone(),
                                 policy: fielders_draft.peek().as_ref().map(|draft| draft.policy),
                             }), {tr("保存")} }
                     }

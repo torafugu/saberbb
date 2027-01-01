@@ -1,5 +1,8 @@
 use super::{Office, candidates, player_picker::PlayerPicker, tr};
-use crate::domain::{shared::player::Position, strategy::manager_office::BattingOrder};
+use crate::domain::{
+    shared::player::Position,
+    strategy::manager_office::{BattingOrder, BenchRole, BenchRoles},
+};
 use dioxus::prelude::*;
 
 const FIELD_POSITIONS: [(Position, &str); 9] = [
@@ -13,6 +16,59 @@ const FIELD_POSITIONS: [(Position, &str); 9] = [
     (Position::DH, "hitter"),
     (Position::C, "catcher"),
 ];
+
+pub(super) fn bench_preferences(
+    team: u16,
+    office: &Office,
+    order: &BattingOrder,
+    bench: &BenchRoles,
+    disabled: bool,
+    on_change: Callback<BenchRoles>,
+) -> Element {
+    rsx! {
+        h2 { {tr("控え選手の優先順位")} }
+        div { class: "manager-office-reserves",
+            for (role, name, id) in [
+                (BenchRole::LeftHitter, "代打（左打ち）", "pinch-left"),
+                (BenchRole::RightHitter, "代打（右打ち）", "pinch-right"),
+                (BenchRole::Runner, "代走", "runner"),
+                (BenchRole::Catcher, "守備固め（捕手）", "catcher"),
+                (BenchRole::Infielder, "守備固め（内野手）", "infield"),
+                (BenchRole::Outfielder, "守備固め（外野手）", "outfield"),
+            ] {
+                fieldset { key: "{id}",
+                    legend { {tr(name)} }
+                    for index in 0..role.limit() {
+                        {
+                            let slots = bench.slots(role);
+                            let selected = slots.get(index).copied().flatten();
+                            let selection = bench.clone();
+                            let choices = candidates(office, Position::PH, selected,
+                                slots.iter().flatten().copied().chain(order.0.iter().filter_map(|slot| slot.player)))
+                                .into_iter()
+                                .filter(|(id, _)| office.players.iter().any(|p| p.info.id == *id && role.eligible(p)))
+                                .collect();
+                            rsx! {
+                                div { class: "manager-office-pick", key: "{index}",
+                                    span { "{index + 1}" }
+                                    PlayerPicker {
+                                        id: "office-{id}-{index}", team, disabled, selected, empty: tr("未指定"),
+                                        label: format!("{} {}", tr(name), index + 1), candidates: choices,
+                                        on_select: move |player| {
+                                            let mut next = selection.clone();
+                                            next.set(role, index, player);
+                                            on_change.call(next);
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 pub(super) fn lineup(
     team: u16,

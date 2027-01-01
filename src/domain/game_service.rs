@@ -742,6 +742,7 @@ fn simulate_staffed_game(
     away.configure(away_plan, preferred(&schedule.away_team));
     home.configure(home_plan, preferred(&schedule.home_team));
     let office = |team| office_history.and_then(|history| bench::office(team, history));
+    let default_bench = crate::domain::strategy::manager_office::BenchRoles::default();
     let mut state = GameState::with_lineup_policy(
         rng,
         lineup_source.unwrap_or(&schedule),
@@ -811,7 +812,7 @@ fn simulate_staffed_game(
                             team,
                             entering: history.fatigue,
                             opportunities: history.opportunities,
-                            pinch_hitters: plan.map_or(&[], |plan| plan.pinch_hitters.as_slice()),
+                            bench_roles: plan.map_or(&default_bench, |plan| &plan.bench_roles),
                             policy: FielderPolicy::for_team(team, plan.and_then(|plan| plan.fielder_policy)),
                             pending: None,
                         }
@@ -1008,9 +1009,17 @@ fn manage_pinch_hit(
     } else {
         let margin = state.home_total_point.abs_diff(state.away_total_point);
         let change = if margin <= params.max_margin {
-            offense.pinch_hit(&state.game_result, active)
+            offense.pinch_hit(
+                &state.game_result,
+                active,
+                state.current_pitcher()?.pitcher.throw_side,
+            )
         } else if margin >= params.development_margin {
-            offense.development_hit(&state.game_result, active)
+            offense.development_hit(
+                &state.game_result,
+                active,
+                state.current_pitcher()?.pitcher.throw_side,
+            )
         } else {
             None
         };
@@ -1826,7 +1835,7 @@ mod tests {
             team: &schedule.away_team,
             entering: &loads,
             opportunities: None,
-            pinch_hitters: &[],
+            bench_roles: &Default::default(),
             policy: FielderPolicy::default(),
             pending: None,
         };

@@ -3,5 +3,6 @@ CREATE TABLE IF NOT EXISTS manager_office (
     rotation TEXT,
     batting_order TEXT,
     pinch_hitters TEXT,
-    fielder_policy TEXT
+    fielder_policy TEXT,
+    bench_roles TEXT
 );
