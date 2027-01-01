@@ -31,13 +31,39 @@ struct Args {
     #[arg(long)]
     season: u16,
     /// The two club IDs, in either order.
-    #[arg(long, num_args = 2, required = true, value_names = ["TEAM", "OPPONENT"])]
+    #[arg(long, num_args = 2, required_unless_present = "home_team", conflicts_with = "home_team",
+          value_names = ["TEAM", "OPPONENT"])]
     teams: Vec<u16>,
+    /// Replay this club's home games against every scheduled opponent at the selected park.
+    #[arg(long, requires = "home_stadium")]
+    home_team: Option<u16>,
+    /// Use only completed games hosted by the selected club at this stadium ID.
+    #[arg(long, requires = "home_team")]
+    home_stadium: Option<u16>,
     /// Copy this saved stadium's fence shape, and its height in the third condition.
     #[arg(long)]
     reference_stadium: u16,
     #[arg(long, value_delimiter = ',', default_value = "7,42,20261108")]
     seeds: Vec<u64>,
+}
+
+#[derive(Clone, Copy)]
+enum Scope {
+    HeadToHead([u16; 2]),
+    HomePark { team: u16, stadium: u16 },
+}
+
+impl Scope {
+    fn from_args(args: &Args) -> Result<Self> {
+        if let (Some(team), Some(stadium)) = (args.home_team, args.home_stadium) {
+            return Ok(Self::HomePark { team, stadium });
+        }
+        let [first, second] = args.teams.as_slice() else {
+            anyhow::bail!("provide two club IDs or a home club and stadium");
+        };
+        ensure!(first != second, "provide two distinct club IDs");
+        Ok(Self::HeadToHead([*first, *second]))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -68,9 +94,19 @@ fn load_schedule(
     conn: &Connection,
     repo: &SqlGameRepository,
     season: u16,
-    [first, second]: [u16; 2],
+    scope: Scope,
 ) -> Result<Vec<GameSchedule>> {
-    let mut statement = conn.prepare(
+    let (selection, first, second) = match scope {
+        Scope::HeadToHead([first, second]) => (
+            "((g.away_team_id=?2 AND g.home_team_id=?3) OR (g.away_team_id=?3 AND g.home_team_id=?2))",
+            first,
+            second,
+        ),
+        Scope::HomePark { team, stadium } => {
+            ("(g.home_team_id=?2 AND g.stadium_id=?3)", team, stadium)
+        }
+    };
+    let mut statement = conn.prepare(&format!(
         "SELECT g.id AS game_id,g.season,g.round_seq,g.seq,g.planned_date,g.away_team_id,
                 g.home_team_id AS game_home_team_id,a.name AS away_team_name,h.name AS home_team_name,
                 g.game_type,g.stadium_id,st.*,COALESCE(l.max_inning,12) AS max_inning,
@@ -78,9 +114,9 @@ fn load_schedule(
          FROM game g JOIN team a ON a.id=g.away_team_id JOIN team h ON h.id=g.home_team_id
          LEFT JOIN stadium st ON st.id=g.stadium_id LEFT JOIN league l ON l.id=a.league_id
          WHERE g.season=?1 AND g.game_type='Regular' AND g.actual_date>'1900-01-01'
-           AND ((g.away_team_id=?2 AND g.home_team_id=?3) OR (g.away_team_id=?3 AND g.home_team_id=?2))
+           AND {selection}
          ORDER BY g.planned_date,g.seq,g.id",
-    )?;
+    ))?;
     let mut rows = statement.query(params![season, first, second])?;
     let mut games = Vec::new();
     let mut teams = BTreeMap::<u16, Team>::new();
@@ -109,15 +145,23 @@ fn load_schedule(
         }
         games.push(game);
     }
-    ensure!(
-        !games.is_empty(),
-        "no completed regular-season matchups in {season} for teams {first} and {second}"
-    );
-    ensure!(
-        games.iter().any(|g| g.home_team.id == first)
-            && games.iter().any(|g| g.home_team.id == second),
-        "the selected season must contain completed matchups hosted by both clubs"
-    );
+    match scope {
+        Scope::HeadToHead([first, second]) => {
+            ensure!(
+                !games.is_empty(),
+                "no completed regular-season matchups in {season} for teams {first} and {second}"
+            );
+            ensure!(
+                games.iter().any(|g| g.home_team.id == first)
+                    && games.iter().any(|g| g.home_team.id == second),
+                "the selected season must contain completed matchups hosted by both clubs"
+            );
+        }
+        Scope::HomePark { team, stadium } => ensure!(
+            !games.is_empty(),
+            "team {team} has no completed regular-season home games at stadium {stadium} in {season}"
+        ),
+    }
     Ok(games)
 }
 
@@ -197,12 +241,70 @@ impl VenueTotals {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct HomeTotals {
+    games: u64,
+    own: BattingLine,
+    allowed: BattingLine,
+}
+
+impl HomeTotals {
+    fn record(&mut self, [away, home]: [BattingLine; 2]) {
+        self.games += 1;
+        self.own.add(home);
+        self.allowed.add(away);
+    }
+
+    fn add(&mut self, other: Self) {
+        self.games += other.games;
+        self.own.add(other.own);
+        self.allowed.add(other.allowed);
+    }
+}
+
+fn home_conditions(totals: [HomeTotals; 3]) -> [Value; 3] {
+    std::array::from_fn(|index| {
+        let line = totals[index];
+        json!({
+            "condition": CONDITIONS[index],
+            "games": line.games,
+            "own": line.own.report(line.games),
+            "allowed": line.allowed.report(line.games),
+        })
+    })
+}
+
+fn home_summary(
+    team: u16,
+    stadium: u16,
+    club_names: &BTreeMap<u16, &str>,
+    opponents: BTreeMap<u16, [HomeTotals; 3]>,
+) -> Value {
+    let mut all = [HomeTotals::default(); 3];
+    let by_opponent: Vec<_> = opponents
+        .into_iter()
+        .map(|(id, totals)| {
+            for (total, opponent) in all.iter_mut().zip(totals) {
+                total.add(opponent);
+            }
+            json!({
+                "opponent_id": id,
+                "opponent_name": club_names[&id],
+                "conditions": home_conditions(totals),
+            })
+        })
+        .collect();
+    json!({
+        "team_id": team,
+        "team_name": club_names[&team],
+        "stadium_id": stadium,
+        "total": home_conditions(all),
+        "by_opponent": by_opponent,
+    })
+}
+
 fn run(args: Args) -> Result<Value> {
-    let teams: [u16; 2] = args
-        .teams
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("provide two club IDs"))?;
-    ensure!(teams[0] != teams[1], "provide two distinct club IDs");
+    let scope = Scope::from_args(&args)?;
     ensure!(
         !args.seeds.is_empty()
             && args.seeds.iter().copied().collect::<BTreeSet<_>>().len() == args.seeds.len(),
@@ -219,13 +321,13 @@ fn run(args: Args) -> Result<Value> {
         let mut rows = statement.query([args.reference_stadium])?;
         Stadium::from_row(rows.next()?.context("reference stadium not found")?)?
     };
-    let games = load_schedule(&conn, &repo, args.season, teams)?;
+    let games = load_schedule(&conn, &repo, args.season, scope)?;
     let parks: BTreeMap<_, _> = games
         .iter()
         .map(|game| (game.stadium.id, &game.stadium))
         .collect();
     ensure!(
-        parks.len() >= 2,
+        !matches!(scope, Scope::HeadToHead(_)) || parks.len() >= 2,
         "the selected matchups must span at least two saved stadiums"
     );
     let pregame = SqlGameRepository::replay_pregame(&conn, &games)?;
@@ -240,6 +342,7 @@ fn run(args: Args) -> Result<Value> {
     });
     let mut pooled: [BTreeMap<u16, VenueTotals>; 3] = Default::default();
     let mut seed_results: [Vec<Value>; 3] = Default::default();
+    let mut home_opponents = BTreeMap::<u16, [HomeTotals; 3]>::new();
     for seed in args.seeds {
         let mut seeded_settings = settings.clone();
         seeded_settings.scheduled_game_seed = Some(seed);
@@ -270,6 +373,9 @@ fn run(args: Args) -> Result<Value> {
                     .entry(game.stadium.id)
                     .or_default()
                     .add(game, lines);
+                if matches!(scope, Scope::HomePark { .. }) {
+                    home_opponents.entry(game.away_team.id).or_default()[i].record(lines);
+                }
             }
             let venues: Vec<_> = by_venue
                 .iter()
@@ -295,12 +401,12 @@ fn run(args: Args) -> Result<Value> {
         "game_id": game.id, "planned_date": game.planned_date, "stadium_id": game.stadium.id,
         "away_team_id": game.away_team.id, "home_team_id": game.home_team.id,
     })).collect();
-    let first_game = &games[0];
-    let club_names = BTreeMap::from([
-        (first_game.away_team.id, &first_game.away_team.name),
-        (first_game.home_team.id, &first_game.home_team.name),
-    ]);
-    Ok(json!({
+    let club_names: BTreeMap<_, _> = games
+        .iter()
+        .flat_map(|game| [&game.away_team, &game.home_team])
+        .map(|team| (team.id, team.name.as_ref()))
+        .collect();
+    let mut report = json!({
         "season": args.season,
         "teams": club_names,
         "games_per_condition_per_seed": games.len(),
@@ -309,7 +415,11 @@ fn run(args: Args) -> Result<Value> {
         "engine_source_sha256": ENGINE,
         "schedule_and_rosters_sha256": sha(&serde_json::to_vec(&games)?),
         "conditions": conditions,
-    }))
+    });
+    if let Scope::HomePark { team, stadium } = scope {
+        report["home_team_comparison"] = home_summary(team, stadium, &club_names, home_opponents);
+    }
+    Ok(report)
 }
 
 fn main() -> Result<()> {
@@ -317,4 +427,81 @@ fn main() -> Result<()> {
     I18nManager::init("en-US");
     println!("{}", serde_json::to_string_pretty(&run(args)?)?);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_either_a_head_to_head_pair_or_a_home_club_and_stadium() {
+        let parse = |extra: &[&str]| {
+            Args::try_parse_from(
+                [
+                    "fence_comparison",
+                    "--season",
+                    "2056",
+                    "--reference-stadium",
+                    "7",
+                ]
+                .into_iter()
+                .chain(extra.iter().copied()),
+            )
+        };
+        let pair = parse(&["--teams", "2", "1"]).unwrap();
+        assert!(matches!(
+            Scope::from_args(&pair).unwrap(),
+            Scope::HeadToHead([2, 1])
+        ));
+        let home = parse(&["--home-team", "1", "--home-stadium", "2"]).unwrap();
+        assert!(matches!(
+            Scope::from_args(&home).unwrap(),
+            Scope::HomePark {
+                team: 1,
+                stadium: 2
+            }
+        ));
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--home-team", "1"]).is_err());
+        assert!(parse(&["--home-stadium", "2"]).is_err());
+        assert!(
+            parse(&[
+                "--teams",
+                "2",
+                "1",
+                "--home-team",
+                "1",
+                "--home-stadium",
+                "2"
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn home_comparison_preserves_batting_direction_and_pools_counts_by_condition() {
+        let mut opponents = BTreeMap::<u16, [HomeTotals; 3]>::new();
+        let first = opponents.entry(2).or_default();
+        first[0].record([BattingLine { pa: 30, hr: 3 }, BattingLine { pa: 40, hr: 1 }]);
+        first[1].record([BattingLine { pa: 32, hr: 2 }, BattingLine { pa: 42, hr: 3 }]);
+        let second = opponents.entry(3).or_default();
+        second[0].record([BattingLine { pa: 50, hr: 4 }, BattingLine { pa: 30, hr: 2 }]);
+        second[1].record([BattingLine { pa: 51, hr: 1 }, BattingLine { pa: 31, hr: 4 }]);
+        let names = BTreeMap::from([(1, "Kawasaki"), (2, "Sendai"), (3, "Tokyo")]);
+
+        let result = home_summary(1, 2, &names, opponents);
+        let total = &result["total"];
+        assert_eq!(total[0]["games"], 2);
+        assert_eq!(total[0]["own"]["home_runs"], 3);
+        assert_eq!(total[0]["allowed"]["home_runs"], 7);
+        assert_eq!(total[0]["own"]["home_run_rate"], json!(3.0 / 70.0));
+        assert_eq!(total[1]["condition"], "common_shape");
+        assert_eq!(total[1]["own"]["home_runs"], 7);
+        assert_eq!(total[1]["allowed"]["home_runs"], 3);
+        let sendai = &result["by_opponent"][0];
+        assert_eq!(sendai["opponent_name"], "Sendai");
+        assert_eq!(sendai["conditions"][0]["games"], 1);
+        assert_eq!(sendai["conditions"][0]["own"]["home_runs"], 1);
+        assert_eq!(sendai["conditions"][0]["allowed"]["home_runs"], 3);
+    }
 }

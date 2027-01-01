@@ -36,3 +36,13 @@ cargo run --release --example fence_comparison -- --season 2056 --teams 2 1 --re
 球場名・開催地・屋根と風の設定は各試合の元の球場に従う。3条件で同じ日程、セーブの現行ロスター・能力・監督設定を使う。各試合は読み取り専用で開いたセーブの試合前履歴から独立に再生する。指定したシードと試合IDから同じ試合開始時の乱数を用いる。試合途中の結果によって、その後のプレーや乱数の消費は分岐する。過年度を指定した場合にも選手は現行ロスター・能力を使う。
 
 `conditions` の各条件に、球場別のシード合算 `pooled_venues` とシード別の `seeds` がある。各球場で両打線の合計 `both_clubs` と球団ID別の `clubs` を確認できる。本塁打率（`home_run_rate`）は本塁打数 ÷ 打席数で、シード合算では本数と打席数を先に合計する。基準球場の設定と、日程・ロスターのハッシュもJSONに記録する。
+
+### 一つの本拠地で全球団との対戦を比較
+
+2056年に川崎（球団ID 1）が川崎ドーム（球場ID 2）で主催した実施済み公式戦を、対戦相手を問わず再生する。さいたまアローズ球場（球場ID 7）のフェンスを変更案に使う例。
+
+```sh
+cargo run --release --example fence_comparison -- --season 2056 --home-team 1 --home-stadium 2 --reference-stadium 7 --seeds 7,42,20261108 > fence_comparison_2056_kawasaki.json
+```
+
+`home_team_comparison.by_opponent` が対戦相手別、`home_team_comparison.total` が全相手の合計。各条件の `own.home_runs` は主催球団の本塁打数、`allowed.home_runs` は相手打線の本塁打数。いずれも指定したシードの合算で、打席数と本塁打率も確認できる。対象のホーム試合が実施済みの相手を表示する。
