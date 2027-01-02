@@ -74,8 +74,8 @@ pub(in crate::adapters::gui) fn open(team: u16, id: i64, name: &str) {
     }
     #[cfg(feature = "desktop")]
     {
-        use dioxus::desktop::{Config, LogicalSize, WindowBuilder, window};
-        let builder = WindowBuilder::new()
+        use dioxus::desktop::{Config, LogicalSize, window};
+        let builder = super::super::branding::window_builder()
             .with_title(format!("SABERBB — {name}"))
             .with_inner_size(LogicalSize::new(1040.0, 820.0));
         let config = Config::new().with_window(builder).with_menu(None);

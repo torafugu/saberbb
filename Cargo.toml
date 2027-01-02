@@ -5,13 +5,14 @@ edition = "2024"
 default-run = "saberbb"
 
 [build-dependencies]
+embed-resource = { version = "3", optional = true }
 sha2 = "0.10.9"
 
 [features]
 roster-trials = []
 default = []
-gui = ["dep:dioxus"]
-desktop = ["gui", "dioxus/desktop"]
+gui = ["dep:base64", "dep:dioxus"]
+desktop = ["gui", "dioxus/desktop", "dep:embed-resource", "dep:image", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
 gui-tests = ["gui", "dep:dioxus-ssr", "dep:dioxus-liveview", "dep:axum"]
 
 [dependencies]
@@ -21,6 +22,7 @@ dioxus-liveview = { version = "0.7", features = ["axum"], optional = true }
 axum = { version = "0.8", features = ["ws"], optional = true }
 
 anyhow = "1.0"
+base64 = { version = "0.22", optional = true }
 chacha20 = { version = "0.10", default-features = false, features = ["rng"] }
 chrono = { version = "0.4.44", features = ["serde"] }
 clap = { version = "4.6.1", features = ["derive"] }
@@ -51,6 +53,14 @@ tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "time"] }
 unic-langid = "0.9"
 validator = { version = "0.20.0", features = ["derive"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSImage", "NSResponder"], optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSData"], optional = true }
 
 [[example]]
 name = "gui_browser"
