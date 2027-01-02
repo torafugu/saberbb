@@ -1,5 +1,6 @@
 //! Dioxus is the single results/statistics UI. Desktop loads the same local DB as the CLI.
 mod app;
+mod branding;
 mod notices;
 mod balance_settings;
 mod management;
@@ -22,13 +23,17 @@ pub const LIVE_HEAD: &str = concat!(
 
 #[cfg(feature = "desktop")]
 pub fn launch() {
-    use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
-    let window = WindowBuilder::new()
+    use dioxus::desktop::{Config, LogicalSize};
+    let window = branding::window_builder()
         .with_title("SABERBB — Game & Statistics")
         .with_inner_size(LogicalSize::new(1440.0, 960.0));
-    dioxus::LaunchBuilder::desktop()
-        .with_cfg(Config::new().with_window(window).with_menu(None).with_custom_head(LIVE_HEAD.into()))
-        .launch(app::App);
+    let config = Config::new()
+        .with_window(window)
+        .with_menu(None)
+        .with_custom_head(LIVE_HEAD.into());
+    #[cfg(target_os = "macos")]
+    let config = config.with_on_window(|_, _| branding::set_dock_icon());
+    dioxus::LaunchBuilder::desktop().with_cfg(config).launch(app::App);
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> Result<T, String> {

@@ -8,6 +8,15 @@ fn collect(path:&Path,files:&mut Vec<PathBuf>) {
     }
 }
 fn main() {
+    #[cfg(feature = "desktop")]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rerun-if-changed=assets/saberbb.rc");
+        println!("cargo:rerun-if-changed=assets/saberbb.ico");
+        embed_resource::compile_for("assets/saberbb.rc", ["saberbb"], embed_resource::NONE)
+            .manifest_required()
+            .expect("embed the SaberBB Windows executable icon");
+    }
+
     let mut files=vec![PathBuf::from("Cargo.toml"),PathBuf::from("Cargo.lock"),PathBuf::from("build.rs")];
     collect(Path::new("src"),&mut files);files.sort();
     let mut hash=Sha256::new();

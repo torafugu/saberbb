@@ -1,4 +1,4 @@
-use super::locale::tr;
+use super::locale::{Language, tr};
 use super::{
     blocking,
     game::Games,
@@ -246,7 +246,18 @@ pub(super) fn Browser(catalog: Catalog, refresh: u32, onrefresh: EventHandler<()
     };
     rsx! {
         aside { class:"sidebar",
-            div { class:"brand", span { class:"brand-mark","S" } div { strong {"SABERBB"} small {"A BASEBALL WORLD," br {} "PITCH BY PITCH"} } }
+            div { class: "brand", lang: locale.code(),
+                img { class: "brand-mark", src: super::branding::icon_src(), alt: "" }
+                div {
+                    if locale == Language::Japanese {
+                        strong { "セイバー" wbr {} "野球シム" }
+                        small { "物理と統計で記録を生み出す" }
+                    } else {
+                        strong { "SABERBB" }
+                        small { "A BASEBALL WORLD," br {} "PITCH BY PITCH" }
+                    }
+                }
+            }
             nav {
                 for destination in navigation {
                     button { id: format!("nav-{destination}"), class: if view() == destination {"nav-item selected"} else {"nav-item"},
